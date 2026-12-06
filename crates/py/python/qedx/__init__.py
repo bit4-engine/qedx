@@ -1,0 +1,187 @@
+"""Microsecond STEM verifier, PRM scorer, and synthetic data bridge for Bit4 / RLVR."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def _find_library() -> Path:
+    env_path = os.environ.get("QEDX_LIB_PATH")
+    if env_path:
+        p = Path(env_path)
+        if p.exists():
+            return p
+
+    if sys.platform == "darwin":
+        lib_name = "libqedx_py.dylib"
+    elif sys.platform.startswith("win"):
+        lib_name = "qedx_py.dll"
+    else:
+        lib_name = "libqedx_py.so"
+
+    repo_root = Path(__file__).resolve().parents[4]
+    candidates = [
+        repo_root / "target" / "release" / lib_name,
+        repo_root / "target" / "debug" / lib_name,
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    raise FileNotFoundError(
+        f"Could not locate {lib_name}. Build with `cargo build -p qedx-py --release` or set QEDX_LIB_PATH."
+    )
+
+
+_LIB = ctypes.CDLL(str(_find_library()))
+
+_LIB.qedx_is_equiv.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_is_equiv.restype = ctypes.c_int
+
+_LIB.qedx_is_equiv_qty.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_double,
+    ctypes.c_double,
+    ctypes.c_int,
+]
+_LIB.qedx_is_equiv_qty.restype = ctypes.c_int
+
+_LIB.qedx_score_prm_json.argtypes = [ctypes.c_char_p]
+_LIB.qedx_score_prm_json.restype = ctypes.c_void_p
+
+_LIB.qedx_balance_reaction.argtypes = [ctypes.c_char_p]
+_LIB.qedx_balance_reaction.restype = ctypes.c_void_p
+
+_LIB.qedx_generate_jsonl.argtypes = [
+    ctypes.c_uint64,
+    ctypes.c_uint32,
+    ctypes.c_size_t,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_mine_hard_jsonl.argtypes = [
+    ctypes.c_uint64,
+    ctypes.c_uint32,
+    ctypes.c_size_t,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_mine_hard_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_tir_exec.argtypes = [ctypes.c_char_p]
+_LIB.qedx_tir_exec.restype = ctypes.c_void_p
+
+_LIB.qedx_diff.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_diff.restype = ctypes.c_void_p
+
+_LIB.qedx_free_str.argtypes = [ctypes.c_void_p]
+_LIB.qedx_free_str.restype = None
+
+
+def _take_c_str(ptr: int | None) -> str:
+    if not ptr:
+        return ""
+    try:
+        return ctypes.cast(ptr, ctypes.c_char_p).value.decode("utf-8")
+    finally:
+        _LIB.qedx_free_str(ptr)
+
+
+def is_equiv(lhs: str, rhs: str) -> bool:
+    rc = _LIB.qedx_is_equiv(lhs.encode("utf-8"), rhs.encode("utf-8"))
+    if rc < 0:
+        raise ValueError("Invalid input passed to qedx_is_equiv")
+    return rc == 1
+
+
+def is_equiv_qty(
+    lhs: str,
+    rhs: str,
+    rel_tol: float = 0.0,
+    abs_tol: float = 0.0,
+    check_sig_figs: bool = False,
+) -> bool:
+    rc = _LIB.qedx_is_equiv_qty(
+        lhs.encode("utf-8"),
+        rhs.encode("utf-8"),
+        rel_tol,
+        abs_tol,
+        int(check_sig_figs),
+    )
+    if rc < 0:
+        raise ValueError("Invalid input passed to qedx_is_equiv_qty")
+    return rc == 1
+
+
+def score_prm(steps: list[str]) -> dict[str, Any]:
+    joined = " || ".join(steps)
+    raw_json = _take_c_str(_LIB.qedx_score_prm_json(joined.encode("utf-8")))
+    return json.loads(raw_json)
+
+
+def balance_reaction(rxn: str) -> str:
+    out = _take_c_str(_LIB.qedx_balance_reaction(rxn.encode("utf-8")))
+    if out.startswith("ERR:"):
+        raise ValueError(out[4:])
+    return out
+
+
+def generate_samples(
+    count: int = 32,
+    seed: int = 42,
+    shard_id: int = 0,
+    domain: str = "mixed",
+) -> list[dict[str, Any]]:
+    raw = _take_c_str(
+        _LIB.qedx_generate_jsonl(seed, shard_id, count, domain.encode("utf-8"))
+    )
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def tir_exec(cmd: str) -> str:
+    return _take_c_str(_LIB.qedx_tir_exec(cmd.encode("utf-8")))
+
+
+def diff(expr: str, var: str = "x") -> str:
+    out = _take_c_str(_LIB.qedx_diff(expr.encode("utf-8"), var.encode("utf-8")))
+    if out.startswith("ERR:"):
+        raise ValueError(out[4:])
+    return out
+
+
+def mine_hard_examples(
+    failed_rules: dict[str, int] | None = None,
+    failed_domains: dict[str, int] | None = None,
+    count: int = 32,
+    seed: int = 42,
+    shard_id: int = 0,
+) -> list[dict[str, Any]]:
+    rules_csv = ",".join(f"{k}:{v}" for k, v in (failed_rules or {}).items())
+    doms_csv = ",".join(f"{k}:{v}" for k, v in (failed_domains or {}).items())
+    raw = _take_c_str(
+        _LIB.qedx_mine_hard_jsonl(
+            seed,
+            shard_id,
+            count,
+            rules_csv.encode("utf-8"),
+            doms_csv.encode("utf-8"),
+        )
+    )
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def tir_exec(cmd: str) -> str:
+    return _take_c_str(_LIB.qedx_tir_exec(cmd.encode("utf-8")))
+
+
+def diff(expr: str, var: str = "x") -> str:
+    out = _take_c_str(_LIB.qedx_diff(expr.encode("utf-8"), var.encode("utf-8")))
+    if out.startswith("ERR:"):
+        raise ValueError(out[4:])
+    return out

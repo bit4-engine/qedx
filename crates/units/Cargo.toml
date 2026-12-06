@@ -1,0 +1,12 @@
+[package]
+name = "qedx-units"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "7-dimensional SI unit algebra, exact rational affine conversions, and Quantity for qedx."
+
+[dependencies]
+qedx-core = { path = "../core" }
+
+[lints]
+workspace = true

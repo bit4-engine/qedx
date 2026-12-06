@@ -1,0 +1,13 @@
+[package]
+name = "qedx-chem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "118-element periodic table, ion/formula parser, RREF reaction balancing, and stoichiometry for qedx."
+
+[dependencies]
+qedx-core = { path = "../core" }
+qedx-units = { path = "../units" }
+
+[lints]
+workspace = true

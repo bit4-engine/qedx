@@ -1,0 +1,20 @@
+#![no_std]
+#![warn(clippy::all)]
+
+//! RLVR & PRM Verifier (`qedx-verify`, v0.1c):
+//! - Canonical symbolic + bounded expansion + sign-aware Schwartz-Zippel equivalence
+//!   (`is_equiv_expr`, `is_equiv_str`, `is_equiv_qty_str`)
+//! - 3-axis Process Reward Verifier (`score_math_steps`, `score_chem_reaction_step`)
+
+extern crate alloc;
+
+pub mod equiv;
+pub mod eval;
+pub mod prm;
+
+pub use equiv::{
+    EquivResult, EquivStatus, QtyTolerance, is_equiv_expr, is_equiv_qty_str, is_equiv_str,
+};
+pub use eval::{eval_exact_rat, eval_f64_strict, expand_bounded};
+pub use prm::{PrmErrorKind, PrmReport, StepScore, score_chem_reaction_step, score_math_steps};
+pub use qedx_core::{StepGraph, verify_graph};

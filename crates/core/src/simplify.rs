@@ -1,0 +1,926 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cmp::Ordering;
+
+use crate::ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, UnaryOp};
+use crate::budget::Budget;
+use crate::constraint::{Constraint, ConstraintSet};
+use crate::error::{QedxError, QedxResult};
+use crate::num::{ExactInt, ExactRat};
+use crate::step::{RuleId, Step, StepGraph, StepId, StepRelation};
+
+#[derive(Debug, Clone)]
+enum Frame {
+    Add { items: Vec<ExprId>, idx: usize },
+    Mul { items: Vec<ExprId>, idx: usize },
+    PowBase { exp: ExprId },
+    PowExp { base: ExprId },
+    Unary(UnaryOp),
+    RelLhs { op: RelOp, rhs: ExprId },
+    RelRhs { op: RelOp, lhs: ExprId },
+}
+
+struct TraceRecorder {
+    steps: Vec<Step>,
+    constraints: ConstraintSet,
+    stack: Vec<Frame>,
+}
+
+impl TraceRecorder {
+    const fn new() -> Self {
+        Self {
+            steps: Vec::new(),
+            constraints: ConstraintSet::new(),
+            stack: Vec::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        arena: &mut ExprArena,
+        old_sub: ExprId,
+        new_sub: ExprId,
+        rule_id: RuleId,
+        relation: StepRelation,
+        added_conditions: Vec<Constraint>,
+        cost: u16,
+        note: String,
+        budget: &mut Budget,
+    ) -> QedxResult<ExprId> {
+        if old_sub == new_sub {
+            return Ok(new_sub);
+        }
+        let before = rebuild(arena, &self.stack, old_sub, budget)?;
+        let after = rebuild(arena, &self.stack, new_sub, budget)?;
+        if before == after {
+            return Ok(new_sub);
+        }
+        self.constraints.extend(&added_conditions);
+        let id = StepId(self.steps.len() as u32);
+        let parents = if let Some(prev) = self.steps.last() {
+            vec![prev.id]
+        } else {
+            Vec::new()
+        };
+        self.steps.push(Step {
+            id,
+            parents,
+            rule_id,
+            relation,
+            before,
+            after,
+            added_conditions,
+            cost,
+            note,
+        });
+        Ok(new_sub)
+    }
+}
+
+fn rebuild(
+    arena: &mut ExprArena,
+    stack: &[Frame],
+    mut cur: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    for frame in stack.iter().rev() {
+        cur = match frame {
+            Frame::Add { items, idx } => {
+                let mut cloned = items.clone();
+                cloned[*idx] = cur;
+                arena.add(cloned, budget)?
+            }
+            Frame::Mul { items, idx } => {
+                let mut cloned = items.clone();
+                cloned[*idx] = cur;
+                arena.mul(cloned, budget)?
+            }
+            Frame::PowBase { exp } => arena.pow(cur, *exp, budget)?,
+            Frame::PowExp { base } => arena.pow(*base, cur, budget)?,
+            Frame::Unary(op) => arena.unary(*op, cur, budget)?,
+            Frame::RelLhs { op, rhs } => arena.rel(*op, cur, *rhs, budget)?,
+            Frame::RelRhs { op, lhs } => arena.rel(*op, *lhs, cur, budget)?,
+        };
+    }
+    Ok(cur)
+}
+
+/// Deterministically simplify `root` under `budget`, producing a proof-carrying [`StepGraph`].
+pub fn simplify(
+    arena: &mut ExprArena,
+    root: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<StepGraph> {
+    let mut rec = TraceRecorder::new();
+    let mut cur = root;
+    for _pass in 0..16 {
+        budget.consume(1)?;
+        let next = simplify_expr(arena, cur, budget, &mut rec)?;
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+
+    Ok(StepGraph {
+        root,
+        final_expr: cur,
+        steps: rec.steps,
+        constraints: rec.constraints,
+    })
+}
+
+fn simplify_expr(
+    arena: &mut ExprArena,
+    id: ExprId,
+    budget: &mut Budget,
+    rec: &mut TraceRecorder,
+) -> QedxResult<ExprId> {
+    budget.consume(1)?;
+    let node = arena.node(id).clone();
+    match node {
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => Ok(id),
+        ExprNode::Unary(op, arg) => simplify_unary(arena, id, op, arg, budget, rec),
+        ExprNode::Pow(base, exp) => simplify_pow(arena, id, base, exp, budget, rec),
+        ExprNode::Mul(items) => simplify_mul(arena, id, items, budget, rec),
+        ExprNode::Add(items) => simplify_add(arena, id, items, budget, rec),
+        ExprNode::Rel(op, lhs, rhs) => {
+            rec.stack.push(Frame::RelLhs { op, rhs });
+            let s_lhs = simplify_expr(arena, lhs, budget, rec)?;
+            rec.stack.pop();
+
+            rec.stack.push(Frame::RelRhs { op, lhs: s_lhs });
+            let s_rhs = simplify_expr(arena, rhs, budget, rec)?;
+            rec.stack.pop();
+
+            arena.rel(op, s_lhs, s_rhs, budget)
+        }
+    }
+}
+
+fn simplify_unary(
+    arena: &mut ExprArena,
+    orig: ExprId,
+    op: UnaryOp,
+    arg: ExprId,
+    budget: &mut Budget,
+    rec: &mut TraceRecorder,
+) -> QedxResult<ExprId> {
+    rec.stack.push(Frame::Unary(op));
+    let s_arg = simplify_expr(arena, arg, budget, rec)?;
+    rec.stack.pop();
+
+    let cur = arena.unary(op, s_arg, budget)?;
+    let _ = orig;
+
+    match op {
+        UnaryOp::Neg => match arena.node(s_arg).clone() {
+            ExprNode::Rat(r) => {
+                let neg_r = r.neg(budget)?;
+                let res = arena.rat(neg_r, budget)?;
+                rec.record(
+                    arena,
+                    cur,
+                    res,
+                    RuleId::ConstantFold,
+                    StepRelation::Equiv,
+                    Vec::new(),
+                    1,
+                    String::from("negate rational constant"),
+                    budget,
+                )
+            }
+            ExprNode::Unary(UnaryOp::Neg, inner) => rec.record(
+                arena,
+                cur,
+                inner,
+                RuleId::NegateSimplify,
+                StepRelation::Equiv,
+                Vec::new(),
+                1,
+                String::from("double negation"),
+                budget,
+            ),
+            _ => {
+                let minus_one = arena.int(-1, budget)?;
+                let rewritten = arena.mul(vec![minus_one, s_arg], budget)?;
+                rec.record(
+                    arena,
+                    cur,
+                    rewritten,
+                    RuleId::NegateSimplify,
+                    StepRelation::Equiv,
+                    Vec::new(),
+                    1,
+                    String::from("rewrite negation as multiplication by -1"),
+                    budget,
+                )
+            }
+        },
+        UnaryOp::Abs => match arena.node(s_arg).clone() {
+            ExprNode::Rat(r) => {
+                let abs_r = r.abs(budget)?;
+                let res = arena.rat(abs_r, budget)?;
+                rec.record(
+                    arena,
+                    cur,
+                    res,
+                    RuleId::ConstantFold,
+                    StepRelation::Equiv,
+                    Vec::new(),
+                    1,
+                    String::from("evaluate absolute value of rational"),
+                    budget,
+                )
+            }
+            _ => Ok(cur),
+        },
+        UnaryOp::Sqrt => match arena.node(s_arg).clone() {
+            ExprNode::Rat(r) => simplify_sqrt_rat(arena, cur, &r, budget, rec),
+            _ => Ok(cur),
+        },
+        UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tan | UnaryOp::Ln | UnaryOp::Exp => Ok(cur),
+    }
+}
+
+fn simplify_sqrt_rat(
+    arena: &mut ExprArena,
+    cur: ExprId,
+    r: &ExactRat,
+    budget: &mut Budget,
+    rec: &mut TraceRecorder,
+) -> QedxResult<ExprId> {
+    if r.is_neg() {
+        return Err(QedxError::DomainError("square root of negative rational"));
+    }
+    if r.is_zero() {
+        let zero = arena.int(0, budget)?;
+        return rec.record(
+            arena,
+            cur,
+            zero,
+            RuleId::SqrtSimplify,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("sqrt(0) = 0"),
+            budget,
+        );
+    }
+    if r.is_one() {
+        let one = arena.int(1, budget)?;
+        return rec.record(
+            arena,
+            cur,
+            one,
+            RuleId::SqrtSimplify,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("sqrt(1) = 1"),
+            budget,
+        );
+    }
+
+    let p = r.num();
+    let q = r.den();
+    let (a_num, rad_num) = extract_square_factor(&p, budget)?;
+    let (a_den, rad_den) = extract_square_factor(&q, budget)?;
+
+    // sqrt(p/q) = (a_num / (a_den * rad_den)) * sqrt(rad_num * rad_den)
+    let rad = rad_num.mul(&rad_den, budget)?;
+    let den_coeff = a_den.mul(&rad_den, budget)?;
+    let coeff = ExactRat::new(a_num, den_coeff, budget)?;
+
+    let target = if rad.is_one() {
+        arena.rat(coeff, budget)?
+    } else {
+        let rad_expr = arena.exact_int(rad, budget)?;
+        let sqrt_rad = arena.unary(UnaryOp::Sqrt, rad_expr, budget)?;
+        if coeff.is_one() {
+            sqrt_rad
+        } else {
+            let coeff_expr = arena.rat(coeff, budget)?;
+            arena.mul(vec![coeff_expr, sqrt_rad], budget)?
+        }
+    };
+
+    if target == cur {
+        return Ok(cur);
+    }
+
+    rec.record(
+        arena,
+        cur,
+        target,
+        RuleId::SqrtSimplify,
+        StepRelation::Equiv,
+        Vec::new(),
+        2,
+        String::from("extract square factors from radical"),
+        budget,
+    )
+}
+
+/// Decompose `n >= 1` into `(s, r)` such that `n = s^2 * r` with maximal square factor `s^2`
+/// found via exact integer square root plus bounded trial factoring.
+fn extract_square_factor(n: &ExactInt, budget: &mut Budget) -> QedxResult<(ExactInt, ExactInt)> {
+    if n.is_one() {
+        return Ok((ExactInt::one(), ExactInt::one()));
+    }
+    let root = n.isqrt(budget)?;
+    let sq = root.mul(&root, budget)?;
+    if sq == *n {
+        return Ok((root, ExactInt::one()));
+    }
+
+    let mut rem = n.clone();
+    let mut square = ExactInt::one();
+
+    // Factor out 2^2
+    let two = ExactInt::from_i64(2);
+    let four = ExactInt::from_i64(4);
+    loop {
+        budget.consume(1)?;
+        let (q, r) = rem.div_rem(&four, budget)?;
+        if r.is_zero() {
+            square = square.mul(&two, budget)?;
+            rem = q;
+        } else {
+            break;
+        }
+    }
+
+    // Factor out odd square factors d^2 up to min(isqrt(rem), 10_000)
+    let limit = rem.isqrt(budget)?;
+    let cap = ExactInt::from_i64(10_000);
+    let max_d = if limit < cap { limit } else { cap };
+    let mut d: i64 = 3;
+    while ExactInt::from_i64(d) <= max_d {
+        let d_int = ExactInt::from_i64(d);
+        let d_sq = ExactInt::from_i64(d * d);
+        if d_sq > rem {
+            break;
+        }
+        loop {
+            budget.consume(1)?;
+            let (q, r) = rem.div_rem(&d_sq, budget)?;
+            if r.is_zero() {
+                square = square.mul(&d_int, budget)?;
+                rem = q;
+            } else {
+                break;
+            }
+        }
+        // Also check if remaining rem became a perfect square after division
+        let rem_root = rem.isqrt(budget)?;
+        let rem_sq = rem_root.mul(&rem_root, budget)?;
+        if rem_sq == rem {
+            square = square.mul(&rem_root, budget)?;
+            rem = ExactInt::one();
+            break;
+        }
+        d += 2;
+    }
+
+    Ok((square, rem))
+}
+
+fn simplify_pow(
+    arena: &mut ExprArena,
+    _orig: ExprId,
+    base: ExprId,
+    exp: ExprId,
+    budget: &mut Budget,
+    rec: &mut TraceRecorder,
+) -> QedxResult<ExprId> {
+    rec.stack.push(Frame::PowBase { exp });
+    let s_base = simplify_expr(arena, base, budget, rec)?;
+    rec.stack.pop();
+
+    rec.stack.push(Frame::PowExp { base: s_base });
+    let s_exp = simplify_expr(arena, exp, budget, rec)?;
+    rec.stack.pop();
+
+    let cur = arena.pow(s_base, s_exp, budget)?;
+
+    // Check 0^exp
+    if let ExprNode::Rat(b_rat) = arena.node(s_base).clone() {
+        if b_rat.is_zero() {
+            if let ExprNode::Rat(e_rat) = arena.node(s_exp).clone() {
+                if e_rat.is_zero() {
+                    return Err(QedxError::DomainError("0^0 is undefined"));
+                }
+                if e_rat.is_neg() {
+                    return Err(QedxError::DivisionByZero);
+                }
+                let zero = arena.int(0, budget)?;
+                return rec.record(
+                    arena,
+                    cur,
+                    zero,
+                    RuleId::ConstantFold,
+                    StepRelation::Equiv,
+                    Vec::new(),
+                    1,
+                    String::from("0 raised to positive power is 0"),
+                    budget,
+                );
+            }
+        } else if b_rat.is_one() {
+            let one = arena.int(1, budget)?;
+            return rec.record(
+                arena,
+                cur,
+                one,
+                RuleId::PowOne,
+                StepRelation::Equiv,
+                Vec::new(),
+                1,
+                String::from("1^x = 1"),
+                budget,
+            );
+        }
+    }
+
+    // Check base^0 and base^1 and rational power folding
+    if let ExprNode::Rat(e_rat) = arena.node(s_exp).clone() {
+        if e_rat.is_zero() {
+            let provably_nonzero = is_provably_nonzero(arena, s_base);
+            let conds = if provably_nonzero {
+                Vec::new()
+            } else {
+                vec![Constraint::NonZero(s_base)]
+            };
+            let one = arena.int(1, budget)?;
+            return rec.record(
+                arena,
+                cur,
+                one,
+                RuleId::PowZero,
+                StepRelation::Equiv,
+                conds,
+                2,
+                String::from("x^0 = 1 (with x != 0)"),
+                budget,
+            );
+        }
+        if e_rat.is_one() {
+            return rec.record(
+                arena,
+                cur,
+                s_base,
+                RuleId::PowOne,
+                StepRelation::Equiv,
+                Vec::new(),
+                1,
+                String::from("x^1 = x"),
+                budget,
+            );
+        }
+        if let ExprNode::Rat(b_rat) = arena.node(s_base).clone()
+            && e_rat.is_int()
+                && let Some(e_i32) = e_rat.num().to_i32() {
+                    let folded = b_rat.pow_i32(e_i32, budget)?;
+                    let res = arena.rat(folded, budget)?;
+                    return rec.record(
+                        arena,
+                        cur,
+                        res,
+                        RuleId::ConstantFold,
+                        StepRelation::Equiv,
+                        Vec::new(),
+                        1,
+                        String::from("evaluate rational power"),
+                        budget,
+                    );
+                }
+        // (x^a)^k = x^(a*k) when both a and k are integers
+        if e_rat.is_int()
+            && let ExprNode::Pow(inner_base, inner_exp) = arena.node(s_base).clone()
+                && let ExprNode::Rat(inner_e) = arena.node(inner_exp).clone()
+                    && inner_e.is_int() {
+                        let combined = inner_e.mul(&e_rat, budget)?;
+                        let mut conds = Vec::new();
+                        if inner_e.is_neg()
+                            && !e_rat.is_neg()
+                            && !is_provably_nonzero(arena, inner_base)
+                        {
+                            conds.push(Constraint::NonZero(inner_base));
+                        }
+                        let new_exp = arena.rat(combined, budget)?;
+                        let res = arena.pow(inner_base, new_exp, budget)?;
+                        return rec.record(
+                            arena,
+                            cur,
+                            res,
+                            RuleId::CombinePowers,
+                            StepRelation::Equiv,
+                            conds,
+                            2,
+                            String::from("combine nested integer exponents"),
+                            budget,
+                        );
+                    }
+        // (a * b)^k = a^k * b^k when k is an integer
+        if e_rat.is_int()
+            && let ExprNode::Mul(factors) = arena.node(s_base).clone()
+        {
+            let mut pow_factors = Vec::with_capacity(factors.len());
+            for f in factors {
+                pow_factors.push(arena.pow(f, s_exp, budget)?);
+            }
+            let res = arena.mul(pow_factors, budget)?;
+            return rec.record(
+                arena,
+                cur,
+                res,
+                RuleId::CombinePowers,
+                StepRelation::Equiv,
+                Vec::new(),
+                2,
+                String::from("distribute integer exponent over product"),
+                budget,
+            );
+        }
+    }
+
+    Ok(cur)
+}
+
+fn simplify_mul(
+    arena: &mut ExprArena,
+    _orig: ExprId,
+    mut items: Vec<ExprId>,
+    budget: &mut Budget,
+    rec: &mut TraceRecorder,
+) -> QedxResult<ExprId> {
+    for i in 0..items.len() {
+        rec.stack.push(Frame::Mul {
+            items: items.clone(),
+            idx: i,
+        });
+        let s = simplify_expr(arena, items[i], budget, rec)?;
+        rec.stack.pop();
+        items[i] = s;
+    }
+
+    let mut cur = arena.mul(items.clone(), budget)?;
+
+    // 1. Flatten nested Mul
+    if items
+        .iter()
+        .any(|&f| matches!(arena.node(f), ExprNode::Mul(_)))
+    {
+        let mut flat = Vec::new();
+        for f in &items {
+            if let ExprNode::Mul(sub) = arena.node(*f) {
+                flat.extend(sub.iter().copied());
+            } else {
+                flat.push(*f);
+            }
+        }
+        let next = arena.mul(flat.clone(), budget)?;
+        cur = rec.record(
+            arena,
+            cur,
+            next,
+            RuleId::FlattenAssoc,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("flatten associative multiplication"),
+            budget,
+        )?;
+        items = flat;
+    }
+
+    // 2. Fold rational factors & handle 0 / 1
+    let mut num_coeff = ExactRat::one();
+    let mut rat_count = 0usize;
+    let mut non_rat: Vec<ExprId> = Vec::new();
+    for &f in &items {
+        if let ExprNode::Rat(r) = arena.node(f) {
+            rat_count += 1;
+            if r.is_zero() {
+                let zero = arena.int(0, budget)?;
+                return rec.record(
+                    arena,
+                    cur,
+                    zero,
+                    RuleId::MulZero,
+                    StepRelation::Equiv,
+                    Vec::new(),
+                    1,
+                    String::from("multiplication by zero"),
+                    budget,
+                );
+            }
+            num_coeff = num_coeff.mul(r, budget)?;
+        } else {
+            non_rat.push(f);
+        }
+    }
+
+    if rat_count > 1 || (rat_count == 1 && num_coeff.is_one() && !non_rat.is_empty()) {
+        let mut next_items = Vec::new();
+        let rule = if num_coeff.is_one() && !non_rat.is_empty() {
+            RuleId::MulIdentity
+        } else {
+            next_items.push(arena.rat(num_coeff.clone(), budget)?);
+            RuleId::ConstantFold
+        };
+        next_items.extend(non_rat.iter().copied());
+        let next = arena.mul(next_items.clone(), budget)?;
+        cur = rec.record(
+            arena,
+            cur,
+            next,
+            rule,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("fold rational factors in product"),
+            budget,
+        )?;
+        items = next_items;
+    }
+
+    // 3. Combine powers of matching bases
+    let mut grouped: Vec<(ExprId, ExactRat, bool, usize)> = Vec::new();
+    let mut leading_rat: Option<ExactRat> = None;
+    for &f in &items {
+        if let ExprNode::Rat(r) = arena.node(f) {
+            leading_rat = Some(match leading_rat {
+                Some(prev) => prev.mul(r, budget)?,
+                None => r.clone(),
+            });
+            continue;
+        }
+        let (base, exp_rat) = match arena.node(f) {
+            ExprNode::Pow(b, e) => match arena.node(*e) {
+                ExprNode::Rat(er) => (*b, er.clone()),
+                _ => (f, ExactRat::one()),
+            },
+            _ => (f, ExactRat::one()),
+        };
+        let had_neg = exp_rat.is_neg();
+        if let Some(entry) = grouped.iter_mut().find(|(b, _, _, _)| *b == base) {
+            entry.1 = entry.1.add(&exp_rat, budget)?;
+            entry.2 |= had_neg;
+            entry.3 += 1;
+        } else {
+            grouped.push((base, exp_rat, had_neg, 1));
+        }
+    }
+
+    if grouped.iter().any(|(_, _, _, count)| *count > 1) {
+        let mut conds = Vec::new();
+        let mut combined_non_rat = Vec::new();
+        for (base, sum_exp, had_neg, _) in &grouped {
+            if *had_neg && !sum_exp.is_neg() && !is_provably_nonzero(arena, *base) {
+                conds.push(Constraint::NonZero(*base));
+            }
+            if sum_exp.is_zero() {
+                continue;
+            }
+            if sum_exp.is_one() {
+                combined_non_rat.push(*base);
+            } else {
+                let e_node = arena.rat(sum_exp.clone(), budget)?;
+                combined_non_rat.push(arena.pow(*base, e_node, budget)?);
+            }
+        }
+        let mut next_items = Vec::new();
+        if let Some(r) = &leading_rat
+            && (!r.is_one() || combined_non_rat.is_empty()) {
+                next_items.push(arena.rat(r.clone(), budget)?);
+            }
+        next_items.extend(combined_non_rat);
+        let next = arena.mul(next_items.clone(), budget)?;
+        cur = rec.record(
+            arena,
+            cur,
+            next,
+            RuleId::CombinePowers,
+            StepRelation::Equiv,
+            conds,
+            2,
+            String::from("combine powers with identical base"),
+            budget,
+        )?;
+        items = next_items;
+    }
+
+    // 4. Canonical sort (rational coefficient first, then cmp_expr)
+    if let ExprNode::Mul(mut sorted) = arena.node(cur).clone() {
+        let orig_order = sorted.clone();
+        sorted.sort_by(|&a, &b| match (arena.node(a), arena.node(b)) {
+            (ExprNode::Rat(_), ExprNode::Rat(_)) => arena.cmp_expr(a, b),
+            (ExprNode::Rat(_), _) => Ordering::Less,
+            (_, ExprNode::Rat(_)) => Ordering::Greater,
+            _ => arena.cmp_expr(a, b),
+        });
+        if sorted != orig_order {
+            let next = arena.mul(sorted, budget)?;
+            cur = rec.record(
+                arena,
+                cur,
+                next,
+                RuleId::SortCanonical,
+                StepRelation::Equiv,
+                Vec::new(),
+                1,
+                String::from("canonically order product factors"),
+                budget,
+            )?;
+        }
+    }
+
+    let _ = items;
+    Ok(cur)
+}
+
+fn simplify_add(
+    arena: &mut ExprArena,
+    _orig: ExprId,
+    mut items: Vec<ExprId>,
+    budget: &mut Budget,
+    rec: &mut TraceRecorder,
+) -> QedxResult<ExprId> {
+    for i in 0..items.len() {
+        rec.stack.push(Frame::Add {
+            items: items.clone(),
+            idx: i,
+        });
+        let s = simplify_expr(arena, items[i], budget, rec)?;
+        rec.stack.pop();
+        items[i] = s;
+    }
+
+    let mut cur = arena.add(items.clone(), budget)?;
+
+    // 1. Flatten nested Add
+    if items
+        .iter()
+        .any(|&t| matches!(arena.node(t), ExprNode::Add(_)))
+    {
+        let mut flat = Vec::new();
+        for t in &items {
+            if let ExprNode::Add(sub) = arena.node(*t) {
+                flat.extend(sub.iter().copied());
+            } else {
+                flat.push(*t);
+            }
+        }
+        let next = arena.add(flat.clone(), budget)?;
+        cur = rec.record(
+            arena,
+            cur,
+            next,
+            RuleId::FlattenAssoc,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("flatten associative addition"),
+            budget,
+        )?;
+        items = flat;
+    }
+
+    // 2. Fold constant terms & remove 0 identity
+    let mut const_sum = ExactRat::zero();
+    let mut rat_count = 0usize;
+    let mut non_rat = Vec::new();
+    for &t in &items {
+        if let ExprNode::Rat(r) = arena.node(t) {
+            rat_count += 1;
+            const_sum = const_sum.add(r, budget)?;
+        } else {
+            non_rat.push(t);
+        }
+    }
+
+    if rat_count > 1 || (rat_count == 1 && const_sum.is_zero() && !non_rat.is_empty()) {
+        let mut next_items = non_rat.clone();
+        let rule = if const_sum.is_zero() && !non_rat.is_empty() {
+            RuleId::AddIdentity
+        } else {
+            next_items.push(arena.rat(const_sum.clone(), budget)?);
+            RuleId::ConstantFold
+        };
+        let next = arena.add(next_items.clone(), budget)?;
+        cur = rec.record(
+            arena,
+            cur,
+            next,
+            rule,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("fold rational terms in sum"),
+            budget,
+        )?;
+        items = next_items;
+    }
+
+    // 3. Combine like terms
+    let mut groups: Vec<(Vec<ExprId>, ExactRat, usize)> = Vec::new();
+    let mut trailing_rat: Option<ExactRat> = None;
+    for &t in &items {
+        if let ExprNode::Rat(r) = arena.node(t) {
+            trailing_rat = Some(match trailing_rat {
+                Some(prev) => prev.add(r, budget)?,
+                None => r.clone(),
+            });
+            continue;
+        }
+        let (coeff, core) = split_term_coeff(arena, t);
+        if let Some(entry) = groups.iter_mut().find(|(k, _, _)| *k == core) {
+            entry.1 = entry.1.add(&coeff, budget)?;
+            entry.2 += 1;
+        } else {
+            groups.push((core, coeff, 1));
+        }
+    }
+
+    if groups.iter().any(|(_, _, count)| *count > 1) {
+        let mut rebuilt = Vec::new();
+        for (core, coeff, _) in groups {
+            if coeff.is_zero() {
+                continue;
+            }
+            if coeff.is_one() {
+                rebuilt.push(arena.mul(core, budget)?);
+            } else {
+                let mut factors = Vec::with_capacity(core.len() + 1);
+                factors.push(arena.rat(coeff, budget)?);
+                factors.extend(core);
+                rebuilt.push(arena.mul(factors, budget)?);
+            }
+        }
+        if let Some(r) = trailing_rat
+            && (!r.is_zero() || rebuilt.is_empty()) {
+                rebuilt.push(arena.rat(r, budget)?);
+            }
+        let next = arena.add(rebuilt.clone(), budget)?;
+        let note = format!("combine like terms -> {} terms", rebuilt.len());
+        cur = rec.record(
+            arena,
+            cur,
+            next,
+            RuleId::CombineLikeTerms,
+            StepRelation::Equiv,
+            Vec::new(),
+            2,
+            note,
+            budget,
+        )?;
+    }
+
+    // 4. Canonical sort of sum terms
+    if let ExprNode::Add(mut sorted) = arena.node(cur).clone() {
+        let orig_order = sorted.clone();
+        sorted.sort_by(|&a, &b| arena.cmp_expr(a, b));
+        if sorted != orig_order {
+            let next = arena.add(sorted, budget)?;
+            cur = rec.record(
+                arena,
+                cur,
+                next,
+                RuleId::SortCanonical,
+                StepRelation::Equiv,
+                Vec::new(),
+                1,
+                String::from("canonically order sum terms"),
+                budget,
+            )?;
+        }
+    }
+
+    Ok(cur)
+}
+
+fn split_term_coeff(arena: &ExprArena, term: ExprId) -> (ExactRat, Vec<ExprId>) {
+    match arena.node(term) {
+        ExprNode::Mul(factors) if !factors.is_empty() => {
+            if let ExprNode::Rat(r) = arena.node(factors[0]) {
+                (r.clone(), factors[1..].to_vec())
+            } else {
+                (ExactRat::one(), factors.clone())
+            }
+        }
+        _ => (ExactRat::one(), vec![term]),
+    }
+}
+
+fn is_provably_nonzero(arena: &ExprArena, id: ExprId) -> bool {
+    match arena.node(id) {
+        ExprNode::Rat(r) => !r.is_zero(),
+        ExprNode::Const(ConstKind::Pi | ConstKind::E | ConstKind::ImagI) => true,
+        _ => false,
+    }
+}

@@ -1,0 +1,9 @@
+/target
+*.pyc
+__pycache__/
+.venv/
+pkg/
+.DS_Store
+web/node_modules/
+web/dist/
+web/.astro/

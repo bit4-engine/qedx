@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --paper: #FAF9F6;
+    --surface: #FFFFFF;
+    --surface-muted: #F3F1EC;
+    --border-hair: #E4E2DC;
+    --ink: #18181B;
+    --ink-muted: #52525B;
+    --cobalt: #1E40AF;
+    --emerald: #047857;
+    --crimson: #B91C1C;
+    --amber: #B45309;
+  }
+
+  html {
+    background-color: var(--paper);
+    color: var(--ink);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .font-serif-display {
+    font-family: 'Newsreader', Georgia, Cambria, 'Times New Roman', serif;
+  }
+
+  .font-mono-code {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+/* Clean editorial scrollbar and subtle KaTeX scaling inside narrow cards */
+.katex-display {
+  margin: 0.45rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+}
+
+.katex {
+  font-size: 1.02em;
+}

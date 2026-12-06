@@ -1,0 +1,9 @@
+[package]
+name = "qedx-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-drift exact arithmetic, hash-consed arena AST, StepGraph, and ProofKernel for qedx."
+
+[lints]
+workspace = true

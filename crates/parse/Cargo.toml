@@ -1,0 +1,12 @@
+[package]
+name = "qedx-parse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dual-mode Strict/Lenient LaTeX parser and multi-format StepGraph emitter for qedx."
+
+[dependencies]
+qedx-core = { path = "../core" }
+
+[lints]
+workspace = true

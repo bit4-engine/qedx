@@ -1,0 +1,16 @@
+[package]
+name = "qedx-verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Microsecond RLVR equivalence (is_equiv / is_equiv_qty) and 3-axis PRM verifier for qedx."
+
+[dependencies]
+qedx-core = { path = "../core" }
+qedx-units = { path = "../units" }
+qedx-parse = { path = "../parse" }
+qedx-chem = { path = "../chem" }
+qedx-phys = { path = "../phys" }
+
+[lints]
+workspace = true

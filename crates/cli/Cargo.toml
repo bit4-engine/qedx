@@ -1,0 +1,19 @@
+[package]
+name = "qedx-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI evaluator, solver, chemist, physicist, unit converter, and verification runner for qedx."
+
+[dependencies]
+qedx-core = { path = "../core" }
+qedx-units = { path = "../units" }
+qedx-parse = { path = "../parse" }
+qedx-chem = { path = "../chem" }
+qedx-phys = { path = "../phys" }
+qedx-verify = { path = "../verify" }
+qedx-gen = { path = "../gen" }
+qedx-wasm = { path = "../wasm" }
+
+[lints]
+workspace = true

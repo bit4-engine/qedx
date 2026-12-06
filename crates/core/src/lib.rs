@@ -1,0 +1,53 @@
+#![no_std]
+#![warn(clippy::all)]
+
+extern crate alloc;
+
+pub mod ast;
+pub mod budget;
+pub mod calculus;
+pub mod combinatorics;
+pub mod constraint;
+pub mod error;
+pub mod identities;
+pub mod kernel;
+pub mod linalg;
+pub mod num;
+pub mod num_theory;
+pub mod poly;
+pub mod proof;
+pub mod simplify;
+pub mod solve;
+pub mod step;
+
+pub use ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
+pub use budget::Budget;
+pub use calculus::{
+    IntegralResult, LimitPoint, LimitValue, definite_integral, diff, diff_n, integrate, limit,
+    substitute, taylor_series,
+};
+pub use combinatorics::{
+    binomial_prob, catalan, combinations, factorial, hypergeometric_prob, multinomial, permutations,
+};
+pub use constraint::{Constraint, ConstraintSet};
+pub use error::{QedxError, QedxResult};
+pub use identities::simplify_identities;
+pub use kernel::verify_graph;
+pub use linalg::{ExactMatrix, LinearSolution, RowOp, RrefResult, solve_linear_system};
+pub use num::{BigInt, ExactInt, ExactRat};
+pub use num_theory::{
+    CongruenceSolution, DiophantineSolution, ExtGcd, extended_gcd, is_prime, lcm, mod_euclid,
+    mod_inv, mod_pow, prime_factorize, solve_crt, solve_linear_congruence,
+    solve_linear_diophantine,
+};
+pub use poly::{Factorization, UniPoly};
+pub use proof::{
+    InductionProof, InequalityProof, Prop, PropProofResult, SosTerm, parse_prop,
+    prove_cauchy_schwarz, prove_poly_nonneg, prove_prop, prove_sum_induction,
+};
+pub use simplify::simplify;
+pub use solve::{
+    Bound, EquationSolution, Interval, IntervalSet, QuadMethod, SolveResult, SolveStep,
+    extract_poly_deg3, solve_equation, solve_inequality,
+};
+pub use step::{RuleId, Step, StepGraph, StepId, StepRelation, Verbosity};

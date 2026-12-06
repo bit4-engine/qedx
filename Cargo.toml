@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/units",
+    "crates/phys",
+    "crates/chem",
+    "crates/parse",
+    "crates/verify",
+    "crates/gen",
+    "crates/wasm",
+    "crates/py",
+    "crates/cli",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+panic = "abort"
+strip = true

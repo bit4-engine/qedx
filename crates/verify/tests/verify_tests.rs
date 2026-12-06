@@ -1,0 +1,78 @@
+use qedx_core::Budget;
+use qedx_verify::{
+    PrmErrorKind, QtyTolerance, is_equiv_qty_str, is_equiv_str, score_chem_reaction_step,
+    score_math_steps,
+};
+
+#[test]
+fn rlvr_equivalence_and_anti_reward_hacking() {
+    let mut budget = Budget::default_native();
+
+    // Boxed LaTeX + fraction + like-term equivalence
+    assert!(is_equiv_str(r"\boxed{\frac12 x + \frac13 x}", "5/6 * x", &mut budget).equivalent);
+    // Distributive expansion equivalence
+    assert!(is_equiv_str("(x + 1)*(x - 1)", "x^2 - 1", &mut budget).equivalent);
+    assert!(is_equiv_str("(x + 2)^3", "x^3 + 6*x^2 + 12*x + 8", &mut budget).equivalent);
+
+    // Unordered solution sets
+    assert!(is_equiv_str("x in {2, 1/3}", r"\boxed{1/3, 2}", &mut budget).equivalent);
+
+    // Anti-reward-hacking: branch cuts & domain mismatches MUST return false!
+    assert!(!is_equiv_str("sqrt(x^2)", "x", &mut budget).equivalent);
+    assert!(!is_equiv_str("ln(a * b)", "ln(a) + ln(b)", &mut budget).equivalent);
+    assert!(!is_equiv_str("x + 1", "x + 2", &mut budget).equivalent);
+}
+
+#[test]
+fn quantity_equivalence_units_affine_and_sig_figs() {
+    let mut budget = Budget::default_native();
+    let exact = QtyTolerance::exact();
+
+    assert!(is_equiv_qty_str("1000 m", "1 km", exact, &mut budget).equivalent);
+    assert!(is_equiv_qty_str("25 °C", "298.15 K", exact, &mut budget).equivalent);
+    assert!(is_equiv_qty_str("72 km/h", "20 m/s", exact, &mut budget).equivalent);
+    assert!(is_equiv_qty_str("1 J", "1 kg*m^2/s^2", exact, &mut budget).equivalent);
+    assert!(!is_equiv_qty_str("1 m", "1 s", exact, &mut budget).equivalent);
+
+    // Significant figure check
+    let sig = QtyTolerance {
+        rel_tol: 1e-3,
+        abs_tol: 1e-9,
+        check_sig_figs: true,
+    };
+    assert!(!is_equiv_qty_str("2.50 m", "2.5 m", sig, &mut budget).equivalent);
+    assert!(is_equiv_qty_str("2.50 m", "0.00250 km", sig, &mut budget).equivalent);
+}
+
+#[test]
+fn prm_detects_first_error_step_extraneous_roots_and_chem_conservation() {
+    let mut budget = Budget::default_native();
+
+    // Clean valid trace
+    let good = score_math_steps(&["2*x + 4 = 10", "2*x = 6", "x = 3"], &mut budget);
+    assert_eq!(good.first_error_step, None);
+    assert!(good.overall_score > 0.7);
+
+    // Sign mistake at step 1 -> 2
+    let bad = score_math_steps(&["2*x + 4 = 10", "2*x = 14", "x = 7"], &mut budget);
+    assert_eq!(bad.first_error_step, Some(0));
+
+    // Extraneous root introduced by squaring x = 3 -> x^2 = 9
+    let ext = score_math_steps(&["x = 3", "x^2 = 9"], &mut budget);
+    assert_eq!(ext.first_error_step, Some(0));
+    assert_eq!(ext.step_scores[0].error_kind, PrmErrorKind::ExtraneousRoot);
+
+    // Redundant no-op step
+    let noop = score_math_steps(&["x + 1", "x + 1"], &mut budget);
+    assert_eq!(noop.step_scores[0].error_kind, PrmErrorKind::NoProgress);
+    assert_eq!(noop.step_scores[0].progress, 0.0);
+
+    // Chemistry conservation check
+    let chem_ok = score_chem_reaction_step("MnO4^- + 5 Fe^2+ + 8 H^+ -> Mn^2+ + 5 Fe^3+ + 4 H2O", &mut budget);
+    assert_eq!(chem_ok.soundness, 1.0);
+    assert_eq!(chem_ok.error_kind, PrmErrorKind::None);
+
+    let chem_bad = score_chem_reaction_step("H2 + O2 -> H2O", &mut budget);
+    assert_eq!(chem_bad.soundness, 0.0);
+    assert_eq!(chem_bad.error_kind, PrmErrorKind::ConservationViolation);
+}

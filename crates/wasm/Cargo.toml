@@ -1,0 +1,26 @@
+[package]
+name = "qedx-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight WASM live TIR runtime for Bit4 browser demos."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["phys", "chem"]
+phys = ["dep:qedx-phys"]
+chem = ["dep:qedx-chem"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+qedx-core = { path = "../core" }
+qedx-units = { path = "../units" }
+qedx-parse = { path = "../parse" }
+qedx-verify = { path = "../verify" }
+qedx-phys = { path = "../phys", optional = true }
+qedx-chem = { path = "../chem", optional = true }
+
+[lints.rust]
+unsafe_code = "allow"

@@ -1,0 +1,18 @@
+[package]
+name = "qedx-gen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic Rayon synthetic data factory (backward synthesis, Multi-Path, Backtrack, TIR) for qedx."
+
+[dependencies]
+rayon = "1.12"
+qedx-core = { path = "../core" }
+qedx-units = { path = "../units" }
+qedx-phys = { path = "../phys" }
+qedx-chem = { path = "../chem" }
+qedx-parse = { path = "../parse" }
+qedx-verify = { path = "../verify" }
+
+[lints]
+workspace = true

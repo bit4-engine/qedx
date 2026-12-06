@@ -1,0 +1,155 @@
+use qedx_core::{Budget, ExactInt, ExactRat, QedxResult};
+
+/// Static chemical element entry (`mass_ten_thousandths` = molar mass in g/mol * 10,000).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Element {
+    pub z: u8,
+    pub symbol: &'static str,
+    pub name: &'static str,
+    pub mass_ten_thousandths: u32,
+}
+
+impl Element {
+    /// Exact rational molar mass in `g/mol`.
+    pub fn molar_mass_rat(&self, budget: &mut Budget) -> QedxResult<ExactRat> {
+        ExactRat::new(
+            ExactInt::from_u64(u64::from(self.mass_ten_thousandths)),
+            ExactInt::from_i64(10_000),
+            budget,
+        )
+    }
+}
+
+/// Complete static 118-element periodic table (`H`..`Og`).
+pub const ELEMENTS: [Element; 118] = [
+    Element { z: 1, symbol: "H", name: "Hydrogen", mass_ten_thousandths: 10_080 },
+    Element { z: 2, symbol: "He", name: "Helium", mass_ten_thousandths: 40_026 },
+    Element { z: 3, symbol: "Li", name: "Lithium", mass_ten_thousandths: 69_400 },
+    Element { z: 4, symbol: "Be", name: "Beryllium", mass_ten_thousandths: 90_122 },
+    Element { z: 5, symbol: "B", name: "Boron", mass_ten_thousandths: 108_100 },
+    Element { z: 6, symbol: "C", name: "Carbon", mass_ten_thousandths: 120_110 },
+    Element { z: 7, symbol: "N", name: "Nitrogen", mass_ten_thousandths: 140_070 },
+    Element { z: 8, symbol: "O", name: "Oxygen", mass_ten_thousandths: 159_990 },
+    Element { z: 9, symbol: "F", name: "Fluorine", mass_ten_thousandths: 189_984 },
+    Element { z: 10, symbol: "Ne", name: "Neon", mass_ten_thousandths: 201_797 },
+    Element { z: 11, symbol: "Na", name: "Sodium", mass_ten_thousandths: 229_898 },
+    Element { z: 12, symbol: "Mg", name: "Magnesium", mass_ten_thousandths: 243_050 },
+    Element { z: 13, symbol: "Al", name: "Aluminum", mass_ten_thousandths: 269_815 },
+    Element { z: 14, symbol: "Si", name: "Silicon", mass_ten_thousandths: 280_850 },
+    Element { z: 15, symbol: "P", name: "Phosphorus", mass_ten_thousandths: 309_738 },
+    Element { z: 16, symbol: "S", name: "Sulfur", mass_ten_thousandths: 320_600 },
+    Element { z: 17, symbol: "Cl", name: "Chlorine", mass_ten_thousandths: 354_500 },
+    Element { z: 18, symbol: "Ar", name: "Argon", mass_ten_thousandths: 399_480 },
+    Element { z: 19, symbol: "K", name: "Potassium", mass_ten_thousandths: 390_983 },
+    Element { z: 20, symbol: "Ca", name: "Calcium", mass_ten_thousandths: 400_780 },
+    Element { z: 21, symbol: "Sc", name: "Scandium", mass_ten_thousandths: 449_559 },
+    Element { z: 22, symbol: "Ti", name: "Titanium", mass_ten_thousandths: 478_670 },
+    Element { z: 23, symbol: "V", name: "Vanadium", mass_ten_thousandths: 509_415 },
+    Element { z: 24, symbol: "Cr", name: "Chromium", mass_ten_thousandths: 519_961 },
+    Element { z: 25, symbol: "Mn", name: "Manganese", mass_ten_thousandths: 549_380 },
+    Element { z: 26, symbol: "Fe", name: "Iron", mass_ten_thousandths: 558_450 },
+    Element { z: 27, symbol: "Co", name: "Cobalt", mass_ten_thousandths: 589_332 },
+    Element { z: 28, symbol: "Ni", name: "Nickel", mass_ten_thousandths: 586_934 },
+    Element { z: 29, symbol: "Cu", name: "Copper", mass_ten_thousandths: 635_460 },
+    Element { z: 30, symbol: "Zn", name: "Zinc", mass_ten_thousandths: 653_800 },
+    Element { z: 31, symbol: "Ga", name: "Gallium", mass_ten_thousandths: 697_230 },
+    Element { z: 32, symbol: "Ge", name: "Germanium", mass_ten_thousandths: 726_300 },
+    Element { z: 33, symbol: "As", name: "Arsenic", mass_ten_thousandths: 749_216 },
+    Element { z: 34, symbol: "Se", name: "Selenium", mass_ten_thousandths: 789_710 },
+    Element { z: 35, symbol: "Br", name: "Bromine", mass_ten_thousandths: 799_040 },
+    Element { z: 36, symbol: "Kr", name: "Krypton", mass_ten_thousandths: 837_980 },
+    Element { z: 37, symbol: "Rb", name: "Rubidium", mass_ten_thousandths: 854_678 },
+    Element { z: 38, symbol: "Sr", name: "Strontium", mass_ten_thousandths: 876_200 },
+    Element { z: 39, symbol: "Y", name: "Yttrium", mass_ten_thousandths: 889_058 },
+    Element { z: 40, symbol: "Zr", name: "Zirconium", mass_ten_thousandths: 912_240 },
+    Element { z: 41, symbol: "Nb", name: "Niobium", mass_ten_thousandths: 929_064 },
+    Element { z: 42, symbol: "Mo", name: "Molybdenum", mass_ten_thousandths: 959_500 },
+    Element { z: 43, symbol: "Tc", name: "Technetium", mass_ten_thousandths: 980_000 },
+    Element { z: 44, symbol: "Ru", name: "Ruthenium", mass_ten_thousandths: 1_010_700 },
+    Element { z: 45, symbol: "Rh", name: "Rhodium", mass_ten_thousandths: 1_029_055 },
+    Element { z: 46, symbol: "Pd", name: "Palladium", mass_ten_thousandths: 1_064_200 },
+    Element { z: 47, symbol: "Ag", name: "Silver", mass_ten_thousandths: 1_078_682 },
+    Element { z: 48, symbol: "Cd", name: "Cadmium", mass_ten_thousandths: 1_124_140 },
+    Element { z: 49, symbol: "In", name: "Indium", mass_ten_thousandths: 1_148_180 },
+    Element { z: 50, symbol: "Sn", name: "Tin", mass_ten_thousandths: 1_187_100 },
+    Element { z: 51, symbol: "Sb", name: "Antimony", mass_ten_thousandths: 1_217_600 },
+    Element { z: 52, symbol: "Te", name: "Tellurium", mass_ten_thousandths: 1_276_000 },
+    Element { z: 53, symbol: "I", name: "Iodine", mass_ten_thousandths: 1_269_045 },
+    Element { z: 54, symbol: "Xe", name: "Xenon", mass_ten_thousandths: 1_312_930 },
+    Element { z: 55, symbol: "Cs", name: "Cesium", mass_ten_thousandths: 1_329_055 },
+    Element { z: 56, symbol: "Ba", name: "Barium", mass_ten_thousandths: 1_373_270 },
+    Element { z: 57, symbol: "La", name: "Lanthanum", mass_ten_thousandths: 1_389_055 },
+    Element { z: 58, symbol: "Ce", name: "Cerium", mass_ten_thousandths: 1_401_160 },
+    Element { z: 59, symbol: "Pr", name: "Praseodymium", mass_ten_thousandths: 1_409_077 },
+    Element { z: 60, symbol: "Nd", name: "Neodymium", mass_ten_thousandths: 1_442_420 },
+    Element { z: 61, symbol: "Pm", name: "Promethium", mass_ten_thousandths: 1_450_000 },
+    Element { z: 62, symbol: "Sm", name: "Samarium", mass_ten_thousandths: 1_503_600 },
+    Element { z: 63, symbol: "Eu", name: "Europium", mass_ten_thousandths: 1_519_640 },
+    Element { z: 64, symbol: "Gd", name: "Gadolinium", mass_ten_thousandths: 1_572_500 },
+    Element { z: 65, symbol: "Tb", name: "Terbium", mass_ten_thousandths: 1_589_254 },
+    Element { z: 66, symbol: "Dy", name: "Dysprosium", mass_ten_thousandths: 1_625_000 },
+    Element { z: 67, symbol: "Ho", name: "Holmium", mass_ten_thousandths: 1_649_303 },
+    Element { z: 68, symbol: "Er", name: "Erbium", mass_ten_thousandths: 1_672_590 },
+    Element { z: 69, symbol: "Tm", name: "Thulium", mass_ten_thousandths: 1_689_342 },
+    Element { z: 70, symbol: "Yb", name: "Ytterbium", mass_ten_thousandths: 1_730_450 },
+    Element { z: 71, symbol: "Lu", name: "Lutetium", mass_ten_thousandths: 1_749_668 },
+    Element { z: 72, symbol: "Hf", name: "Hafnium", mass_ten_thousandths: 1_784_900 },
+    Element { z: 73, symbol: "Ta", name: "Tantalum", mass_ten_thousandths: 1_809_479 },
+    Element { z: 74, symbol: "W", name: "Tungsten", mass_ten_thousandths: 1_838_400 },
+    Element { z: 75, symbol: "Re", name: "Rhenium", mass_ten_thousandths: 1_862_070 },
+    Element { z: 76, symbol: "Os", name: "Osmium", mass_ten_thousandths: 1_902_300 },
+    Element { z: 77, symbol: "Ir", name: "Iridium", mass_ten_thousandths: 1_922_170 },
+    Element { z: 78, symbol: "Pt", name: "Platinum", mass_ten_thousandths: 1_950_840 },
+    Element { z: 79, symbol: "Au", name: "Gold", mass_ten_thousandths: 1_969_666 },
+    Element { z: 80, symbol: "Hg", name: "Mercury", mass_ten_thousandths: 2_005_920 },
+    Element { z: 81, symbol: "Tl", name: "Thallium", mass_ten_thousandths: 2_043_800 },
+    Element { z: 82, symbol: "Pb", name: "Lead", mass_ten_thousandths: 2_072_000 },
+    Element { z: 83, symbol: "Bi", name: "Bismuth", mass_ten_thousandths: 2_089_804 },
+    Element { z: 84, symbol: "Po", name: "Polonium", mass_ten_thousandths: 2_090_000 },
+    Element { z: 85, symbol: "At", name: "Astatine", mass_ten_thousandths: 2_100_000 },
+    Element { z: 86, symbol: "Rn", name: "Radon", mass_ten_thousandths: 2_220_000 },
+    Element { z: 87, symbol: "Fr", name: "Francium", mass_ten_thousandths: 2_230_000 },
+    Element { z: 88, symbol: "Ra", name: "Radium", mass_ten_thousandths: 2_260_000 },
+    Element { z: 89, symbol: "Ac", name: "Actinium", mass_ten_thousandths: 2_270_000 },
+    Element { z: 90, symbol: "Th", name: "Thorium", mass_ten_thousandths: 2_320_377 },
+    Element { z: 91, symbol: "Pa", name: "Protactinium", mass_ten_thousandths: 2_310_359 },
+    Element { z: 92, symbol: "U", name: "Uranium", mass_ten_thousandths: 2_380_289 },
+    Element { z: 93, symbol: "Np", name: "Neptunium", mass_ten_thousandths: 2_370_000 },
+    Element { z: 94, symbol: "Pu", name: "Plutonium", mass_ten_thousandths: 2_440_000 },
+    Element { z: 95, symbol: "Am", name: "Americium", mass_ten_thousandths: 2_430_000 },
+    Element { z: 96, symbol: "Cm", name: "Curium", mass_ten_thousandths: 2_470_000 },
+    Element { z: 97, symbol: "Bk", name: "Berkelium", mass_ten_thousandths: 2_470_000 },
+    Element { z: 98, symbol: "Cf", name: "Californium", mass_ten_thousandths: 2_510_000 },
+    Element { z: 99, symbol: "Es", name: "Einsteinium", mass_ten_thousandths: 2_520_000 },
+    Element { z: 100, symbol: "Fm", name: "Fermium", mass_ten_thousandths: 2_570_000 },
+    Element { z: 101, symbol: "Md", name: "Mendelevium", mass_ten_thousandths: 2_580_000 },
+    Element { z: 102, symbol: "No", name: "Nobelium", mass_ten_thousandths: 2_590_000 },
+    Element { z: 103, symbol: "Lr", name: "Lawrencium", mass_ten_thousandths: 2_660_000 },
+    Element { z: 104, symbol: "Rf", name: "Rutherfordium", mass_ten_thousandths: 2_670_000 },
+    Element { z: 105, symbol: "Db", name: "Dubnium", mass_ten_thousandths: 2_680_000 },
+    Element { z: 106, symbol: "Sg", name: "Seaborgium", mass_ten_thousandths: 2_690_000 },
+    Element { z: 107, symbol: "Bh", name: "Bohrium", mass_ten_thousandths: 2_700_000 },
+    Element { z: 108, symbol: "Hs", name: "Hassium", mass_ten_thousandths: 2_770_000 },
+    Element { z: 109, symbol: "Mt", name: "Meitnerium", mass_ten_thousandths: 2_780_000 },
+    Element { z: 110, symbol: "Ds", name: "Darmstadtium", mass_ten_thousandths: 2_810_000 },
+    Element { z: 111, symbol: "Rg", name: "Roentgenium", mass_ten_thousandths: 2_820_000 },
+    Element { z: 112, symbol: "Cn", name: "Copernicium", mass_ten_thousandths: 2_850_000 },
+    Element { z: 113, symbol: "Nh", name: "Nihonium", mass_ten_thousandths: 2_860_000 },
+    Element { z: 114, symbol: "Fl", name: "Flerovium", mass_ten_thousandths: 2_890_000 },
+    Element { z: 115, symbol: "Mc", name: "Moscovium", mass_ten_thousandths: 2_900_000 },
+    Element { z: 116, symbol: "Lv", name: "Livermorium", mass_ten_thousandths: 2_930_000 },
+    Element { z: 117, symbol: "Ts", name: "Tennessine", mass_ten_thousandths: 2_940_000 },
+    Element { z: 118, symbol: "Og", name: "Oganesson", mass_ten_thousandths: 2_940_000 },
+];
+
+pub fn element_by_symbol(sym: &str) -> Option<&'static Element> {
+    ELEMENTS.iter().find(|e| e.symbol == sym)
+}
+
+pub fn element_by_z(z: u8) -> Option<&'static Element> {
+    if (1..=118).contains(&z) {
+        Some(&ELEMENTS[(z - 1) as usize])
+    } else {
+        None
+    }
+}

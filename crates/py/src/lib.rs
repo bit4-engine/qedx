@@ -1,0 +1,173 @@
+#![warn(clippy::all)]
+
+//! Python C-ABI bridge (`qedx-py`, v0.1c) for `sft_rlvr_6l.py` and STEM RLVR training loops.
+
+pub mod api;
+
+use std::ffi::{CStr, CString, c_char};
+use std::panic::catch_unwind;
+
+pub use qedx_core::Budget;
+
+unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }.to_str().ok()
+}
+
+fn into_c_ptr(s: String) -> *mut c_char {
+    match CString::new(s) {
+        Ok(cs) => cs.into_raw(),
+        Err(_) => CString::new("ERR:nul_byte_in_output")
+            .expect("static string has no nul")
+            .into_raw(),
+    }
+}
+
+/// # Safety
+/// `lhs` and `rhs` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_is_equiv(lhs: *const c_char, rhs: *const c_char) -> i32 {
+    catch_unwind(|| {
+        let Some(a) = (unsafe { cstr_to_str(lhs) }) else {
+            return -1;
+        };
+        let Some(b) = (unsafe { cstr_to_str(rhs) }) else {
+            return -1;
+        };
+        i32::from(api::is_equiv(a, b))
+    })
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// `lhs` and `rhs` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_is_equiv_qty(
+    lhs: *const c_char,
+    rhs: *const c_char,
+    rel_tol: f64,
+    abs_tol: f64,
+    check_sig_figs: i32,
+) -> i32 {
+    catch_unwind(|| {
+        let Some(a) = (unsafe { cstr_to_str(lhs) }) else {
+            return -1;
+        };
+        let Some(b) = (unsafe { cstr_to_str(rhs) }) else {
+            return -1;
+        };
+        i32::from(api::is_equiv_qty(
+            a,
+            b,
+            rel_tol,
+            abs_tol,
+            check_sig_figs != 0,
+        ))
+    })
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// `steps_joined` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_score_prm_json(steps_joined: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(raw) = (unsafe { cstr_to_str(steps_joined) }) else {
+            return into_c_ptr(String::from("{\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let steps: Vec<&str> = raw.split("||").map(str::trim).filter(|s| !s.is_empty()).collect();
+        into_c_ptr(api::score_prm_json(&steps))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"error\":\"panic\"}")))
+}
+
+/// # Safety
+/// `rxn` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_balance_reaction(rxn: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(raw) = (unsafe { cstr_to_str(rxn) }) else {
+            return into_c_ptr(String::from("ERR:invalid_utf8_or_null"));
+        };
+        match api::balance_reaction_str(raw) {
+            Ok(s) => into_c_ptr(s),
+            Err(e) => into_c_ptr(format!("ERR:{e}")),
+        }
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("ERR:panic")))
+}
+
+/// # Safety
+/// `domain` must be NULL or a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_jsonl(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    domain: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let dom = unsafe { cstr_to_str(domain) }.unwrap_or("mixed");
+        into_c_ptr(api::generate_jsonl(seed, shard_id, count, dom))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `failed_rules_csv` and `failed_domains_csv` must be NULL or valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_mine_hard_jsonl(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    failed_rules_csv: *const c_char,
+    failed_domains_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let rules = unsafe { cstr_to_str(failed_rules_csv) }.unwrap_or("");
+        let doms = unsafe { cstr_to_str(failed_domains_csv) }.unwrap_or("");
+        into_c_ptr(api::mine_hard_jsonl(seed, shard_id, count, rules, doms))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `cmd` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_tir_exec(cmd: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(raw) = (unsafe { cstr_to_str(cmd) }) else {
+            return into_c_ptr(String::from("<err code=\"InvalidUtf8\">invalid input</err>"));
+        };
+        into_c_ptr(api::tir_exec(raw))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("<err code=\"Panic\">panic</err>")))
+}
+
+/// # Safety
+/// `expr` and `var` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_diff(expr: *const c_char, var: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(e) = (unsafe { cstr_to_str(expr) }) else {
+            return into_c_ptr(String::from("ERR:invalid_utf8_or_null"));
+        };
+        let v = unsafe { cstr_to_str(var) }.unwrap_or("x");
+        match api::diff_str(e, v) {
+            Ok(s) => into_c_ptr(s),
+            Err(err) => into_c_ptr(format!("ERR:{err}")),
+        }
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("ERR:panic")))
+}
+
+/// # Safety
+/// `ptr` must have been allocated by `qedx_*` and not previously freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_free_str(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        drop(unsafe { CString::from_raw(ptr) });
+    }
+}

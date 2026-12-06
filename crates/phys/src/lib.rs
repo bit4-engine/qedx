@@ -1,0 +1,33 @@
+#![no_std]
+#![warn(clippy::all)]
+
+//! Physics layer (`qedx-phys`, v0.1 + v0.2 + v0.3):
+//! - Exact CODATA 2018/2019 constants (`constants`)
+//! - Dimensional consistency proofs (`dim_proof`)
+//! - Multi-Path `FormulaGraph` solver with physical domain pruning (`formula_graph`)
+//! - Thermodynamics, waves, optics, fluids, and electromagnetism (`v02`)
+//! - Symbolic RC/RLC and harmonic oscillator ODEs (`ode`)
+
+extern crate alloc;
+
+pub mod constants;
+pub mod dim_proof;
+pub mod formula_graph;
+pub mod ode;
+pub mod v02;
+
+pub use constants::{
+    PhysicalConstant, avogadro, boltzmann, elementary_charge, gas_constant, gravitational_const,
+    planck, speed_of_light, standard_gravity,
+};
+pub use dim_proof::{DimProofResult, infer_dim, parse_dim_name, prove_dimensional_consistency};
+pub use formula_graph::{LawId, PhysDerivation, PhysError, PhysStep, PhysVar, solve_physics};
+pub use ode::{
+    RcCircuitSolution, RlcAnalysis, RlcDamping, ShoSolution, classify_rlc,
+    solve_harmonic_oscillator, solve_rc_charging, solve_rc_discharging,
+};
+pub use v02::{
+    IdealGasQuery, SnellResult, ThinLensResult, buoyant_force, capacitor_energy, carnot_efficiency,
+    coulomb_force, heat_transfer, hydrostatic_pressure, solve_ideal_gas, solve_snell,
+    solve_thin_lens, wave_speed,
+};

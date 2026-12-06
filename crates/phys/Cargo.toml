@@ -1,0 +1,16 @@
+[package]
+name = "qedx-phys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CODATA constants, dimensional proofs, and multi-hop FormulaGraph physics solver for qedx."
+
+[dependencies]
+qedx-core = { path = "../core" }
+qedx-units = { path = "../units" }
+
+[dev-dependencies]
+qedx-parse = { path = "../parse" }
+
+[lints]
+workspace = true
