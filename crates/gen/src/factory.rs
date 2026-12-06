@@ -1,15 +1,29 @@
 use rayon::prelude::*;
 
-use crate::config::{Domain, FailureTelemetry, GenConfig, SyntheticSample};
-use crate::generators::{generate_for_tag, generate_one};
+use crate::config::{
+    CurriculumProfile, Domain, FailureTelemetry, GenConfig, SyntheticSample, TraceMode,
+};
+use crate::families::{generate_for_tag_v2, generate_one_v2};
+use crate::quota::QuotaTracker;
 use crate::rng::SplitMix64;
 
 /// Deterministically generate `config.count` verified STEM samples across all CPU cores.
-///
-/// Every item uses `(config.seed, config.shard_id, index)` for reproducible output independent
-/// of Rayon thread scheduling, and passes independent verification before emission.
 pub fn generate_batch(config: &GenConfig) -> Vec<SyntheticSample> {
-    (0..config.count)
+    let trace_mode = if config.difficulty.include_tir {
+        TraceMode::Mixed
+    } else {
+        TraceMode::PureCoT
+    };
+    generate_batch_with(config, trace_mode, CurriculumProfile::Balanced)
+}
+
+/// Generate a verified batch with explicit trace mode (`PureCoT`/`Tir`/`Mixed`) and curriculum profile.
+pub fn generate_batch_with(
+    config: &GenConfig,
+    trace_mode: TraceMode,
+    curriculum: CurriculumProfile,
+) -> Vec<SyntheticSample> {
+    let raw: Vec<SyntheticSample> = (0..config.count)
         .into_par_iter()
         .map(|i| {
             let id = i as u64;
@@ -19,18 +33,50 @@ pub fn generate_batch(config: &GenConfig) -> Vec<SyntheticSample> {
                     config.shard_id,
                     id,
                 );
-                if let Some(sample) = generate_one(id, config.domain, &config.difficulty, &mut rng)
-                    && sample.verified
+                if let Some(sample) = generate_one_v2(
+                    id,
+                    config.domain,
+                    &config.difficulty,
+                    trace_mode,
+                    curriculum,
+                    &mut rng,
+                ) && sample.verified
                 {
                     return sample;
                 }
             }
-            // Fallback guaranteed-verified sample
             let mut rng = SplitMix64::from_coords(config.seed, config.shard_id, id ^ 0xface);
-            generate_for_tag(id, "quadratic", &config.difficulty, &mut rng)
+            generate_for_tag_v2(id, "quadratic", &config.difficulty, trace_mode, &mut rng)
                 .expect("quadratic fallback always succeeds")
         })
-        .collect()
+        .collect();
+
+    // Soft-enforce quota/dedup while always preserving requested batch length cleanly
+    let mut tracker = QuotaTracker::new(((config.count / 12) as u64).max(8), config.count.max(1024));
+    let mut out = Vec::with_capacity(raw.len());
+    for (idx, item) in raw.into_iter().enumerate() {
+        if tracker.try_accept(&item) {
+            out.push(item);
+        } else {
+            // Re-roll once to maximize diversity on quota/dedup collision
+            let mut rng = SplitMix64::from_coords(config.seed ^ 0x9999, config.shard_id, idx as u64);
+            if let Some(alt) = generate_one_v2(
+                idx as u64,
+                config.domain,
+                &config.difficulty,
+                trace_mode,
+                curriculum,
+                &mut rng,
+            ) && alt.verified
+            {
+                let _ = tracker.try_accept(&alt);
+                out.push(alt);
+            } else {
+                out.push(item);
+            }
+        }
+    }
+    out
 }
 
 /// Online Hard-Example Mining: generate a targeted training batch weighted toward
@@ -39,6 +85,12 @@ pub fn mine_hard_examples(
     telemetry: &FailureTelemetry,
     base_config: &GenConfig,
 ) -> Vec<SyntheticSample> {
+    let trace_mode = if base_config.difficulty.include_tir {
+        TraceMode::Mixed
+    } else {
+        TraceMode::PureCoT
+    };
+
     let mut weighted_tags: Vec<&str> = Vec::new();
     for (rule, weight) in &telemetry.failed_rules {
         let w = (*weight).clamp(1, 20) as usize;
@@ -75,14 +127,21 @@ pub fn mine_hard_examples(
                 );
                 let sample = if !weighted_tags.is_empty() && rng.chance(75) {
                     let tag = *rng.choose(&weighted_tags);
-                    generate_for_tag(id, tag, &base_config.difficulty, &mut rng)
+                    generate_for_tag_v2(id, tag, &base_config.difficulty, trace_mode, &mut rng)
                 } else {
                     let dom = if weighted_domains.is_empty() {
                         base_config.domain
                     } else {
                         *rng.choose(&weighted_domains)
                     };
-                    generate_one(id, dom, &base_config.difficulty, &mut rng)
+                    generate_one_v2(
+                        id,
+                        dom,
+                        &base_config.difficulty,
+                        trace_mode,
+                        CurriculumProfile::Hard,
+                        &mut rng,
+                    )
                 };
                 if let Some(s) = sample
                     && s.verified
@@ -91,7 +150,7 @@ pub fn mine_hard_examples(
                 }
             }
             let mut rng = SplitMix64::from_coords(base_config.seed, base_config.shard_id, id ^ 0xbeef);
-            generate_for_tag(id, "quadratic", &base_config.difficulty, &mut rng)
+            generate_for_tag_v2(id, "quadratic", &base_config.difficulty, trace_mode, &mut rng)
                 .expect("quadratic fallback always succeeds")
         })
         .collect()

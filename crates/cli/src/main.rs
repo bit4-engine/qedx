@@ -13,7 +13,10 @@ use qedx_core::{
     solve_inequality, taylor_series, verify_graph,
 };
 use qedx_core::linalg::{LinearSolution, solve_linear_system};
-use qedx_gen::{DifficultyVec, Domain, GenConfig, generate_batch};
+use qedx_gen::{
+    Compression, CurriculumProfile, DifficultyVec, Domain, FilterConfig, GenConfig, OutputFormat,
+    StreamGenConfig, TraceMode, filter_dataset, generate_batch_with, generate_stream,
+};
 use qedx_parse::{FormatKind, ParseMode, format_expr, format_step_graph, parse_expr};
 use qedx_phys::{
     PhysVar, classify_rlc, parse_dim_name, prove_dimensional_consistency,
@@ -52,7 +55,8 @@ fn print_usage() {
          \tqedx-cli dimcheck \"<lhs = rhs>\" --dims \"F=force,m=mass,a=accel\"\n\
          \tqedx-cli equiv \"<lhs>\" \"<rhs>\" [--qty] [--rel-tol <f64>]\n\
          \tqedx-cli prm \"<step1> || <step2> || ...\"\n\
-         \tqedx-cli gen --count <N> [--seed <u64>] [--domain math|phys|chem|mixed] [--format chatml|jsonl]\n\
+         \tqedx-cli gen --count <N> [--seed <u64>] [--shard <u32>] [--domain math|phys|chem|mixed] [--format textbook|chatml|jsonl] [--no-tir|--tir] [--curriculum pretrain|balanced|hard] [--out-dir <dir> --target-tokens <T> --shard-tokens <S> --compress zstd|none]\n\
+         \tqedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error]\n\
          \tqedx-cli tir \"<cmd1>; <cmd2>\""
     );
 }
@@ -74,6 +78,7 @@ fn main() {
         "equiv" => run_equiv(&args[2..]),
         "prm" => run_prm(&args[2..]),
         "gen" => run_gen(&args[2..]),
+        "filter" => run_filter(&args[2..]),
         "tir" => run_tir(&args[2..]),
         "factor" => run_factor(&args[2..]),
         "expand" => run_expand(&args[2..]),
@@ -633,8 +638,16 @@ fn run_prm(args: &[String]) {
 fn run_gen(args: &[String]) {
     let mut count = 5usize;
     let mut seed = 42u64;
+    let mut shard_id = 0u32;
     let mut domain = Domain::Mixed;
-    let mut jsonl = false;
+    let mut format = OutputFormat::ChatMl;
+    let mut trace_mode = TraceMode::Mixed;
+    let mut curriculum = CurriculumProfile::Balanced;
+    let mut out_dir: Option<String> = None;
+    let mut target_tokens = 10_000_000u64;
+    let mut shard_tokens = 5_000_000u64;
+    let mut compression = Compression::Zstd;
+    let mut max_samples: Option<u64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -645,11 +658,19 @@ fn run_gen(args: &[String]) {
                     eprintln!("--count requires a positive integer");
                     process::exit(2);
                 });
+                max_samples = Some(count as u64);
             }
             "--seed" => {
                 i += 1;
                 seed = args.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
                     eprintln!("--seed requires a u64");
+                    process::exit(2);
+                });
+            }
+            "--shard" => {
+                i += 1;
+                shard_id = args.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("--shard requires a u32");
                     process::exit(2);
                 });
             }
@@ -672,14 +693,62 @@ fn run_gen(args: &[String]) {
             }
             "--format" => {
                 i += 1;
-                match args.get(i).map(String::as_str) {
-                    Some("chatml") => jsonl = false,
-                    Some("jsonl") => jsonl = true,
+                format = match args.get(i).map(String::as_str) {
+                    Some("textbook") => OutputFormat::Textbook,
+                    Some("chatml") => OutputFormat::ChatMl,
+                    Some("jsonl") => OutputFormat::Jsonl,
                     _ => {
-                        eprintln!("--format must be chatml or jsonl");
+                        eprintln!("--format must be textbook, chatml, or jsonl");
                         process::exit(2);
                     }
+                };
+            }
+            "--no-tir" => trace_mode = TraceMode::PureCoT,
+            "--tir" => trace_mode = TraceMode::Tir,
+            "--curriculum" => {
+                i += 1;
+                curriculum = match args.get(i).map(String::as_str) {
+                    Some("pretrain") => CurriculumProfile::Pretrain,
+                    Some("balanced") => CurriculumProfile::Balanced,
+                    Some("hard") => CurriculumProfile::Hard,
+                    _ => {
+                        eprintln!("--curriculum must be pretrain, balanced, or hard");
+                        process::exit(2);
+                    }
+                };
+            }
+            "--out-dir" => {
+                i += 1;
+                out_dir = args.get(i).cloned();
+                if out_dir.is_none() {
+                    eprintln!("--out-dir requires a directory path");
+                    process::exit(2);
                 }
+            }
+            "--target-tokens" => {
+                i += 1;
+                target_tokens = args.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("--target-tokens requires a u64");
+                    process::exit(2);
+                });
+            }
+            "--shard-tokens" => {
+                i += 1;
+                shard_tokens = args.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("--shard-tokens requires a u64");
+                    process::exit(2);
+                });
+            }
+            "--compress" => {
+                i += 1;
+                compression = match args.get(i).map(String::as_str) {
+                    Some("zstd") => Compression::Zstd,
+                    Some("none") => Compression::None,
+                    _ => {
+                        eprintln!("--compress must be zstd or none");
+                        process::exit(2);
+                    }
+                };
             }
             other => {
                 eprintln!("Unknown option: {other}");
@@ -689,20 +758,150 @@ fn run_gen(args: &[String]) {
         i += 1;
     }
 
+    if let Some(dir) = out_dir {
+        let stream_cfg = StreamGenConfig {
+            out_dir: dir,
+            seed,
+            start_shard_id: shard_id,
+            target_tokens,
+            shard_tokens,
+            chunk_size: 16_384,
+            domain,
+            format,
+            trace_mode,
+            curriculum,
+            compression,
+            max_samples,
+        };
+        match generate_stream(&stream_cfg) {
+            Ok(m) => {
+                let boxed_cnt = m.by_answer_style.get("boxed").copied().unwrap_or(0);
+                let boxed_pct = if m.total_samples == 0 {
+                    0.0
+                } else {
+                    100.0 * (boxed_cnt as f64) / (m.total_samples as f64)
+                };
+                println!(
+                    "stream done: samples={} approx_tokens={} shards={} elapsed={:.2}s ({:.0} tok/s) boxed={:.1}% dedup_rej={} quota_rej={}",
+                    m.total_samples,
+                    m.total_approx_tokens,
+                    m.shards.len(),
+                    m.elapsed_secs,
+                    m.tokens_per_sec,
+                    boxed_pct,
+                    m.dedup_rejects,
+                    m.quota_rejects
+                );
+            }
+            Err(err) => {
+                eprintln!("Stream generation failed: {err}");
+                process::exit(1);
+            }
+        }
+        return;
+    }
+
     let cfg = GenConfig {
         seed,
-        shard_id: 0,
+        shard_id,
         count,
         domain,
-        difficulty: DifficultyVec::default(),
+        difficulty: DifficultyVec {
+            include_tir: trace_mode != TraceMode::PureCoT,
+            ..DifficultyVec::default()
+        },
     };
-    let batch = generate_batch(&cfg);
+    let batch = generate_batch_with(&cfg, trace_mode, curriculum);
     for sample in batch {
-        if jsonl {
-            println!("{}", sample.to_jsonl());
-        } else {
-            println!("--- #{} [{} / {}] ---", sample.id, sample.domain, sample.style);
-            println!("{}", sample.to_chatml());
+        match format {
+            OutputFormat::Jsonl => println!("{}", sample.to_jsonl()),
+            OutputFormat::Textbook => {
+                println!(
+                    "--- #{} [{} / {} / tier={} / {}] ---",
+                    sample.id, sample.domain, sample.family, sample.difficulty_tier, sample.answer_style
+                );
+                println!("{}\n", sample.to_textbook());
+            }
+            OutputFormat::ChatMl => {
+                println!(
+                    "--- #{} [{} / {} / {}] ---",
+                    sample.id, sample.domain, sample.family, sample.style
+                );
+                println!("{}\n", sample.to_chatml());
+            }
+        }
+    }
+}
+
+fn run_filter(args: &[String]) {
+    let mut input_path: Option<String> = None;
+    let mut out_pass: Option<String> = None;
+    let mut out_reject: Option<String> = None;
+    let mut min_prm = 0.85_f64;
+    let mut reject_first_error = false;
+    let mut max_records: Option<usize> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--input" => {
+                i += 1;
+                input_path = args.get(i).cloned();
+            }
+            "--out-pass" => {
+                i += 1;
+                out_pass = args.get(i).cloned();
+            }
+            "--out-reject" => {
+                i += 1;
+                out_reject = args.get(i).cloned();
+            }
+            "--min-prm" => {
+                i += 1;
+                min_prm = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.85);
+            }
+            "--reject-first-error" => reject_first_error = true,
+            "--max-records" => {
+                i += 1;
+                max_records = args.get(i).and_then(|s| s.parse().ok());
+            }
+            other => {
+                eprintln!("Unknown filter option: {other}");
+                process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    let (Some(input_path), Some(out_pass)) = (input_path, out_pass) else {
+        eprintln!(
+            "Usage: qedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error]"
+        );
+        process::exit(2);
+    };
+
+    let cfg = FilterConfig {
+        input_path,
+        out_pass,
+        out_reject,
+        min_prm,
+        reject_first_error,
+        max_records,
+    };
+    match filter_dataset(&cfg) {
+        Ok(rep) => {
+            println!(
+                "filter done: total={} passed={} rejected={} elapsed={:.2}s reasons={:?}",
+                rep.total_records,
+                rep.passed_records,
+                rep.rejected_records,
+                rep.elapsed_secs,
+                rep.reject_reasons
+            );
+        }
+        Err(err) => {
+            eprintln!("Filter error: {err}");
+            process::exit(1);
         }
     }
 }

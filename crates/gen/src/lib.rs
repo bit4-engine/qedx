@@ -1,17 +1,26 @@
 #![warn(clippy::all)]
 
-//! Synthetic STEM data factory (`qedx-gen`, v0.1c):
-//! - Parallel deterministic Rayon backward synthesis across Math, Physics, and Chemistry
-//! - Multi-Path, Backtrack, TIR, Tool-Error-Recovery, Proof/Refutation, and Unsolvable traces
-//! - Online Hard-Example Mining driven by RLVR failure telemetry
+//! Synthetic STEM data factory (`qedx-gen` v2):
+//! - Parallel deterministic Rayon Dense-Step synthesis across Math, Equivalence, Physics, Chemistry,
+//!   Cross-Domain chains, Distractor traps, Unsolvable/Mismatch, and Backtrack traces
+//! - `(family, difficulty_tier, template_id)` quota control + bounded-RAM `O(1)` `.jsonl.zst` streaming
+//! - Layer-B verification & PRM filter pipeline (`filter_dataset`) for external datasets
 
 pub mod config;
 pub mod factory;
-pub mod generators;
+pub mod families;
+pub mod filter;
+pub mod format_helpers;
+pub mod quota;
 pub mod rng;
+pub mod streaming;
 
 pub use config::{
-    DifficultyVec, Domain, FailureTelemetry, GenConfig, SyntheticSample, TraceStyle,
+    AnswerStyle, Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry,
+    GenConfig, OutputFormat, StreamGenConfig, SyntheticSample, TraceMode, TraceStyle,
+    estimate_tokens,
 };
-pub use factory::{generate_batch, mine_hard_examples};
+pub use factory::{generate_batch, generate_batch_with, mine_hard_examples};
+pub use filter::{FilterConfig, FilterReport, filter_dataset};
 pub use qedx_core::StepGraph;
+pub use streaming::{StreamManifest, generate_stream};

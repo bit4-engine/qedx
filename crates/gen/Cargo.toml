@@ -7,6 +7,7 @@ description = "Deterministic Rayon synthetic data factory (backward synthesis, M
 
 [dependencies]
 rayon = "1.12"
+zstd = "0.13"
 qedx-core = { path = "../core" }
 qedx-units = { path = "../units" }
 qedx-phys = { path = "../phys" }

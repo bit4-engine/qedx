@@ -1,0 +1,167 @@
+use std::fs;
+use std::io::{BufRead, BufReader};
+
+use qedx_gen::{
+    Compression, CurriculumProfile, DifficultyVec, Domain, FilterConfig, GenConfig, OutputFormat,
+    StreamGenConfig, TraceMode, filter_dataset, generate_batch_with, generate_stream,
+};
+
+#[test]
+fn answer_style_distribution_and_pure_cot_textbook_formats() {
+    let cfg = GenConfig {
+        seed: 2027,
+        shard_id: 1,
+        count: 800,
+        domain: Domain::Mixed,
+        difficulty: DifficultyVec {
+            include_tir: false,
+            ..DifficultyVec::default()
+        },
+    };
+    let batch = generate_batch_with(&cfg, TraceMode::PureCoT, CurriculumProfile::Balanced);
+    assert_eq!(batch.len(), 800);
+
+    let mut boxed = 0usize;
+    let mut natural = 0usize;
+    let mut labeled = 0usize;
+
+    for s in &batch {
+        assert!(s.verified);
+        // PureCoT rule: never emit tool tags
+        assert!(!s.response.contains("<c>"), "unexpected <c> tag in PureCoT: {}", s.response);
+        assert!(!s.response.contains("<r>"), "unexpected <r> tag in PureCoT: {}", s.response);
+        assert!(!s.response.contains("<err"), "unexpected <err tag in PureCoT: {}", s.response);
+
+        let tb = s.to_textbook();
+        assert!(!tb.contains("<|im_start|>"), "textbook format must omit ChatML tags");
+
+        match s.answer_style {
+            "boxed" => boxed += 1,
+            "natural" => natural += 1,
+            "labeled" => labeled += 1,
+            other => panic!("unexpected answer_style {other}"),
+        }
+    }
+
+    assert!((95..=195).contains(&boxed), "boxed={boxed} out of 800 (target ~18%)");
+    assert!((240..=390).contains(&natural), "natural={natural} out of 800 (target ~40%)");
+    assert!((240..=390).contains(&labeled), "labeled={labeled} out of 800 (target ~40%)");
+}
+
+#[test]
+fn v2_equivalence_cross_domain_and_adversarial_families_coverage() {
+    let cfg = GenConfig {
+        seed: 99,
+        shard_id: 0,
+        count: 900,
+        domain: Domain::Mixed,
+        difficulty: DifficultyVec {
+            include_tir: false,
+            ..DifficultyVec::default()
+        },
+    };
+    let batch = generate_batch_with(&cfg, TraceMode::PureCoT, CurriculumProfile::Balanced);
+    let families: std::collections::HashSet<&str> = batch.iter().map(|s| s.family).collect();
+
+    for req in [
+        "equiv_frac_decimal",
+        "prime_cancel_ratio",
+        "algebraic_equiv_judge",
+        "adv_distractor",
+        "adv_unsolvable_mismatch",
+        "adv_backtrack",
+    ] {
+        assert!(
+            families.contains(req),
+            "expected family '{req}' in mixed batch; got: {families:?}"
+        );
+    }
+
+    assert!(
+        batch.iter().any(|s| s.rule_tags.iter().any(|t| t == "cross_domain")),
+        "expected cross_domain chains"
+    );
+}
+
+#[test]
+fn streaming_zstd_shard_and_manifest_roundtrip() {
+    let tmp = std::env::temp_dir().join(format!("qedx_stream_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+
+    let cfg = StreamGenConfig {
+        out_dir: tmp.to_string_lossy().to_string(),
+        seed: 555,
+        start_shard_id: 0,
+        target_tokens: 30_000,
+        shard_tokens: 20_000,
+        chunk_size: 256,
+        domain: Domain::Mixed,
+        format: OutputFormat::Jsonl,
+        trace_mode: TraceMode::PureCoT,
+        curriculum: CurriculumProfile::Pretrain,
+        compression: Compression::Zstd,
+        max_samples: Some(300),
+    };
+
+    let manifest = generate_stream(&cfg).expect("stream generation succeeds");
+    assert!(manifest.total_samples >= 200);
+    assert!(manifest.total_approx_tokens > 0);
+    assert!(!manifest.shards.is_empty());
+    assert!(tmp.join("manifest.json").exists());
+
+    // Decompress first zst shard and validate JSONL lines
+    let shard_path = tmp.join(&manifest.shards[0]);
+    assert!(shard_path.exists());
+    let f = fs::File::open(shard_path).unwrap();
+    let dec = zstd::stream::read::Decoder::new(BufReader::new(f)).unwrap();
+    let lines: Vec<String> = BufReader::new(dec).lines().map(|l| l.unwrap()).collect();
+    assert!(!lines.is_empty());
+    assert!(lines.iter().all(|l| l.contains("\"verified\":true") && !l.contains("<c>")));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn layer_b_filter_gates_pass_and_reject_reasons() {
+    let tmp = std::env::temp_dir().join(format!("qedx_filter_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let in_path = tmp.join("input.jsonl");
+    let pass_path = tmp.join("pass.jsonl.zst");
+    let rej_path = tmp.join("reject.jsonl");
+
+    let input_data = concat!(
+        "{\"prompt\":\"Expand (x+1)^2\",\"steps\":[\"(x + 1)^2\",\"x^2 + 2*x + 1\"],\"final_answer\":\"x^2 + 2*x + 1\",\"reference\":\"x^2 + 2*x + 1\"}\n",
+        "{\"prompt\":\"Bad algebra\",\"steps\":[\"(x + 1)^2\",\"x^2 + 2*x + 2\"],\"final_answer\":\"x^2 + 2*x + 2\"}\n",
+        "{\"prompt\":\"Balance\",\"domain\":\"chemistry\",\"final_answer\":\"2 H2 + O2 -> 2 H2O\"}\n",
+        "{\"prompt\":\"Bad balance\",\"domain\":\"chemistry\",\"final_answer\":\"H2 + O2 -> H2O\"}\n",
+        "{\"prompt\":\"Wrong answer\",\"final_answer\":\"5\",\"reference\":\"6\"}\n"
+    );
+    fs::write(&in_path, input_data).unwrap();
+
+    let rep = filter_dataset(&FilterConfig {
+        input_path: in_path.to_string_lossy().to_string(),
+        out_pass: pass_path.to_string_lossy().to_string(),
+        out_reject: Some(rej_path.to_string_lossy().to_string()),
+        min_prm: 0.80,
+        reject_first_error: true,
+        max_records: None,
+    })
+    .unwrap();
+
+    assert_eq!(rep.total_records, 5);
+    assert_eq!(rep.passed_records, 2, "reasons: {:?}", rep.reject_reasons);
+    assert_eq!(rep.rejected_records, 3);
+    assert_eq!(rep.reject_reasons.get("AlgebraicMismatch").copied(), Some(1));
+    assert_eq!(rep.reject_reasons.get("ConservationViolation").copied(), Some(1));
+    assert_eq!(rep.reject_reasons.get("AnswerMismatch").copied(), Some(1));
+
+    let f = fs::File::open(&pass_path).unwrap();
+    let dec = zstd::stream::read::Decoder::new(BufReader::new(f)).unwrap();
+    let passed_lines: Vec<String> = BufReader::new(dec).lines().map(|l| l.unwrap()).collect();
+    assert_eq!(passed_lines.len(), 2);
+    assert!(passed_lines[0].contains("qedx_prm_score"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
