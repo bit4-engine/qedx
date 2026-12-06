@@ -169,3 +169,15 @@ pub fn wasm_plot_surface_3d(
 ) -> String {
     api::plot_surface_3d_json(expr, params_str, xmin, xmax, ymin, ymax, grid_n)
 }
+
+#[wasm_bindgen]
+pub fn wasm_plot_parametric(
+    x_expr: &str,
+    y_expr: &str,
+    params_str: &str,
+    tmin: f64,
+    tmax: f64,
+    samples: usize,
+) -> String {
+    api::plot_parametric_json(x_expr, y_expr, params_str, tmin, tmax, samples)
+}

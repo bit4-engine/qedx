@@ -319,4 +319,17 @@ fn v05_wasm_tir_and_json_endpoints() {
     assert!(stats_j.contains("\"kind\":\"stats\"") && stats_j.contains("\"mean\":5"));
     let linreg_j = numeric_json("linreg", "1, 2, 3, 4; 3, 5, 7, 9");
     assert!(linreg_j.contains("\"kind\":\"linreg\"") && linreg_j.contains("\"slope\":2"));
+
+    let param_j = qedx_wasm::api::plot_parametric_json(
+        "a*cos(t)",
+        "a*sin(t)",
+        "a=2",
+        0.0,
+        std::f64::consts::TAU,
+        64,
+    );
+    assert!(
+        param_j.contains("\"ok\":true") && param_j.contains("\"free_params\":[\"a\"]"),
+        "param_j: {param_j}"
+    );
 }

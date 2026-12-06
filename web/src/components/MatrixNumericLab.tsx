@@ -4,6 +4,7 @@ import { MathTex } from './MathTex';
 import {
   type MatrixOpKind,
   type MatrixOpResult,
+  type NumericOpKind,
   type NumericOpResult,
   type QedxRuntime,
   matrixOp,
@@ -53,6 +54,15 @@ const MATRIX_PRESETS: { label: string; rows: string[][]; extraB?: string }[] = [
     ],
     extraB: '[8, -11, -3]',
   },
+  {
+    label: 'Overdetermined 3×2',
+    rows: [
+      ['1', '1'],
+      ['1', '2'],
+      ['1', '3'],
+    ],
+    extraB: '[2, 3, 4]',
+  },
 ];
 
 function serializeGrid(rows: string[][]): string {
@@ -97,9 +107,15 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
   };
 
   // --- Numeric & RK4 State ---
-  const [numKind, setNumKind] = React.useState<'nintegrate' | 'nroots' | 'rk4_1' | 'rk4_2' | 'fft'>('rk4_2');
+  const [numKind, setNumKind] = React.useState<NumericOpKind>('rk4_2');
   const [exprStr, setExprStr] = React.useState('sin(x)*exp(-0.2*x)');
   const [fftStr, setFftStr] = React.useState('1, 0, -1, 0, 1, 0, -1, 0');
+  const [statsData, setStatsData] = React.useState('2, 4, 4, 4, 5, 5, 7, 9');
+  const [linregX, setLinregX] = React.useState('1, 2, 3, 4, 5');
+  const [linregY, setLinregY] = React.useState('2.1, 3.9, 6.2, 7.8, 10.1');
+  const [normX, setNormX] = React.useState('1.96');
+  const [normMu, setNormMu] = React.useState('0');
+  const [normSigma, setNormSigma] = React.useState('1');
   const [boundsA, setBoundsA] = React.useState('0');
   const [boundsB, setBoundsB] = React.useState('3.14159');
   const [rk1Rhs, setRk1Rhs] = React.useState('-y');
@@ -114,6 +130,7 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
   } | null>(null);
   const plotCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const fftCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const linregCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
   const runNumeric = React.useCallback(
     (kind = numKind) => {
@@ -122,6 +139,12 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
         paramStr = `${exprStr}; x; ${boundsA}; ${boundsB}`;
       } else if (kind === 'fft') {
         paramStr = fftStr;
+      } else if (kind === 'stats') {
+        paramStr = statsData;
+      } else if (kind === 'linreg') {
+        paramStr = `${linregX}; ${linregY}`;
+      } else if (kind === 'normal_cdf') {
+        paramStr = `${normX}; ${normMu}; ${normSigma}`;
       } else if (kind === 'rk4_1') {
         paramStr = `${rk1Rhs}; t; y; ${t0Str}; ${y0Str}; ${t1Str}; 140`;
       } else {
@@ -129,7 +152,26 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
       }
       setNumOut(numericOp(rt, kind, paramStr));
     },
-    [rt, numKind, exprStr, fftStr, boundsA, boundsB, rk1Rhs, rk2Rhs, t0Str, y0Str, v0Str, t1Str]
+    [
+      rt,
+      numKind,
+      exprStr,
+      fftStr,
+      statsData,
+      linregX,
+      linregY,
+      normX,
+      normMu,
+      normSigma,
+      boundsA,
+      boundsB,
+      rk1Rhs,
+      rk2Rhs,
+      t0Str,
+      y0Str,
+      v0Str,
+      t1Str,
+    ]
   );
 
   React.useEffect(() => {
@@ -285,6 +327,102 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
     ctx.restore();
   }, [subTab, numOut]);
 
+  // Draw Linear Regression scatter + OLS fit line when active
+  React.useEffect(() => {
+    if (subTab !== 'numeric' || !numOut?.data.ok || numOut.data.kind !== 'linreg') return;
+    const canvas = linregCanvasRef.current;
+    if (!canvas) return;
+    const w = 640;
+    const h = 210;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const parseNums = (s: string) =>
+      s
+        .replace(/^\[|\]$/g, '')
+        .split(/[\s,;]+/)
+        .map((v) => Number(v))
+        .filter((v) => Number.isFinite(v));
+    const xs = parseNums(linregX);
+    const ys = parseNums(linregY);
+    const n = Math.min(xs.length, ys.length);
+    if (n === 0) return;
+
+    const { slope, intercept } = numOut.data;
+    let xMin = Math.min(...xs.slice(0, n));
+    let xMax = Math.max(...xs.slice(0, n));
+    const padX = Math.max(0.5, (xMax - xMin) * 0.12);
+    xMin -= padX;
+    xMax += padX;
+
+    const fitY0 = slope * xMin + intercept;
+    const fitY1 = slope * xMax + intercept;
+    let yMin = Math.min(...ys.slice(0, n), fitY0, fitY1);
+    let yMax = Math.max(...ys.slice(0, n), fitY0, fitY1);
+    const padY = Math.max(0.5, (yMax - yMin) * 0.15);
+    yMin -= padY;
+    yMax += padY;
+
+    const cs = getComputedStyle(document.documentElement);
+    const bg = cs.getPropertyValue('--surface').trim() || '#FFFFFF';
+    const grid = cs.getPropertyValue('--border-hair').trim() || '#E4E2DC';
+    const cobalt = cs.getPropertyValue('--cobalt').trim() || '#1E40AF';
+    const crimson = cs.getPropertyValue('--crimson').trim() || '#DC2626';
+    const inkMuted = cs.getPropertyValue('--ink-muted').trim() || '#52525B';
+
+    const mapX = (x: number) => 36 + ((x - xMin) / (xMax - xMin)) * (w - 56);
+    const mapY = (y: number) => h - 26 - ((y - yMin) / (yMax - yMin)) * (h - 42);
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle axes
+    ctx.strokeStyle = grid;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(36, 16, w - 56, h - 42);
+
+    // Fitted line
+    ctx.strokeStyle = crimson;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(mapX(xMin), mapY(fitY0));
+    ctx.lineTo(mapX(xMax), mapY(fitY1));
+    ctx.stroke();
+
+    // Scatter points & vertical residual hairlines
+    for (let i = 0; i < n; i++) {
+      const px = mapX(xs[i]!);
+      const py = mapY(ys[i]!);
+      const pyHat = mapY(slope * xs[i]! + intercept);
+      ctx.strokeStyle = grid;
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px, pyHat);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = cobalt;
+      ctx.beginPath();
+      ctx.arc(px, py, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = inkMuted;
+    ctx.font = '11px "JetBrains Mono", monospace';
+    ctx.fillText(
+      `y = ${slope.toFixed(4)}x ${intercept >= 0 ? '+' : '-'} ${Math.abs(intercept).toFixed(4)}`,
+      42,
+      h - 8
+    );
+    ctx.restore();
+  }, [subTab, numOut, linregX, linregY]);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-hair)] pb-3">
@@ -429,6 +567,8 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                     ['eig', 'eig'],
                     ['lu', 'LU'],
                     ['qr', 'QR'],
+                    ['svd', 'SVD'],
+                    ['lstsq', 'LSTSQ'],
                     ['linsolve', 'Ax = b'],
                     ['matmul', 'A * B'],
                   ] as [MatrixOpKind, string][]
@@ -604,6 +744,41 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                       <MathTex tex={`R = ${matOutput.data.r_latex}`} displayMode />
                     </div>
                   )}
+
+                  {matOutput.data.op === 'svd' && (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center gap-2 font-mono-code text-xs text-[var(--ink-muted)]">
+                        <span>Singular values σ:</span>
+                        {matOutput.data.s.map((sv, idx) => (
+                          <span
+                            key={idx}
+                            className="rounded border border-[var(--border-hair)] bg-[var(--surface-muted)] px-2 py-0.5 text-[var(--ink)]"
+                          >
+                            σ_{idx + 1} = {sv.toFixed(6)}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap gap-6">
+                        <MathTex tex={`U = ${matOutput.data.u_latex}`} displayMode />
+                        <MathTex tex={`V^T = ${matOutput.data.vt_latex}`} displayMode />
+                      </div>
+                    </div>
+                  )}
+
+                  {matOutput.data.op === 'lstsq' && (
+                    <div className="space-y-2">
+                      <MathTex
+                        tex={`\\hat{x} = \\begin{bmatrix} ${matOutput.data.x
+                          .map((v) => v.toFixed(6))
+                          .join(' \\\\ ')} \\end{bmatrix}`}
+                        displayMode
+                      />
+                      <div className="flex flex-wrap gap-4 font-mono-code text-xs text-[var(--ink-muted)]">
+                        <span>Rank: {matOutput.data.rank}</span>
+                        <span>Residual ‖Ax − b‖₂ = {matOutput.data.residual_norm.toExponential(4)}</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -620,6 +795,9 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                   ['nintegrate', 'Simpson Integral'],
                   ['nroots', 'Root Finder'],
                   ['fft', '1D FFT'],
+                  ['stats', 'Stats'],
+                  ['linreg', 'LinReg'],
+                  ['normal_cdf', 'Normal CDF'],
                 ] as const
               ).map(([k, lbl]) => (
                 <button
@@ -668,6 +846,64 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                   >
                     8-pt Cosine
                   </button>
+                </div>
+              </div>
+            ) : numKind === 'stats' ? (
+              <div className="space-y-2 text-xs font-mono-code">
+                <label className="block text-[var(--ink-muted)] mb-1">
+                  Sample values (comma or space separated)
+                </label>
+                <textarea
+                  rows={3}
+                  value={statsData}
+                  onChange={(e) => setStatsData(e.target.value)}
+                  className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-1.5 text-[var(--ink)]"
+                />
+              </div>
+            ) : numKind === 'linreg' ? (
+              <div className="space-y-2 text-xs font-mono-code">
+                <div>
+                  <label className="block text-[var(--ink-muted)] mb-1">x vector</label>
+                  <input
+                    value={linregX}
+                    onChange={(e) => setLinregX(e.target.value)}
+                    className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-1.5 text-[var(--ink)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[var(--ink-muted)] mb-1">y vector</label>
+                  <input
+                    value={linregY}
+                    onChange={(e) => setLinregY(e.target.value)}
+                    className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-1.5 text-[var(--ink)]"
+                  />
+                </div>
+              </div>
+            ) : numKind === 'normal_cdf' ? (
+              <div className="grid grid-cols-3 gap-2 text-xs font-mono-code">
+                <div>
+                  <label className="block text-[var(--ink-muted)] mb-1">x</label>
+                  <input
+                    value={normX}
+                    onChange={(e) => setNormX(e.target.value)}
+                    className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-1 text-[var(--ink)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[var(--ink-muted)] mb-1">μ</label>
+                  <input
+                    value={normMu}
+                    onChange={(e) => setNormMu(e.target.value)}
+                    className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-1 text-[var(--ink)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[var(--ink-muted)] mb-1">σ</label>
+                  <input
+                    value={normSigma}
+                    onChange={(e) => setNormSigma(e.target.value)}
+                    className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-1 text-[var(--ink)]"
+                  />
                 </div>
               </div>
             ) : numKind === 'nintegrate' || numKind === 'nroots' ? (
@@ -845,6 +1081,73 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                     </span>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {numOut?.data.ok && numOut.data.kind === 'stats' && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono-code text-xs">
+                {[
+                  ['n', String(numOut.data.count)],
+                  ['Mean', numOut.data.mean.toPrecision(6)],
+                  ['Median', numOut.data.median.toPrecision(6)],
+                  ['Q1 / Q3', `${numOut.data.q1.toPrecision(5)} / ${numOut.data.q3.toPrecision(5)}`],
+                  ['Min / Max', `${numOut.data.min.toPrecision(5)} / ${numOut.data.max.toPrecision(5)}`],
+                  ['Std (sample)', numOut.data.std_sample.toPrecision(6)],
+                  ['Std (pop)', numOut.data.std_pop.toPrecision(6)],
+                  ['Var (sample)', numOut.data.variance_sample.toPrecision(6)],
+                  ['Var (pop)', numOut.data.variance_pop.toPrecision(6)],
+                ].map(([label, val]) => (
+                  <div
+                    key={label}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface-muted)]/60 p-2"
+                  >
+                    <div className="text-[10px] uppercase text-[var(--ink-muted)]">{label}</div>
+                    <div className="font-semibold text-[var(--ink)]">{val}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {numOut?.data.ok && numOut.data.kind === 'linreg' && (
+              <div className="space-y-3">
+                <canvas
+                  ref={linregCanvasRef}
+                  className="w-full h-[210px] rounded border border-[var(--border-hair)]"
+                />
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-code text-xs">
+                  {[
+                    ['Slope m', numOut.data.slope.toPrecision(6)],
+                    ['Intercept b', numOut.data.intercept.toPrecision(6)],
+                    ['R²', numOut.data.r_squared.toPrecision(6)],
+                    ['RMSE', numOut.data.rmse.toPrecision(5)],
+                  ].map(([label, val]) => (
+                    <div
+                      key={label}
+                      className="rounded border border-[var(--border-hair)] bg-[var(--surface-muted)]/60 p-2"
+                    >
+                      <div className="text-[10px] uppercase text-[var(--ink-muted)]">{label}</div>
+                      <div className="font-semibold text-[var(--ink)]">{val}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {numOut?.data.ok && numOut.data.kind === 'normal_cdf' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono-code text-xs">
+                {[
+                  ['CDF Φ(x)', numOut.data.cdf.toPrecision(8)],
+                  ['PDF φ(x)', numOut.data.pdf.toPrecision(8)],
+                  ['erf(z)', numOut.data.erf.toPrecision(8)],
+                ].map(([label, val]) => (
+                  <div
+                    key={label}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface-muted)]/60 p-2.5"
+                  >
+                    <div className="text-[10px] uppercase text-[var(--ink-muted)]">{label}</div>
+                    <div className="text-base font-semibold text-[var(--ink)]">{val}</div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

@@ -52,7 +52,7 @@ export const StudioApp: React.FC = () => {
                 qedx Studio
               </span>
               <span className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--ink-muted)]">
-                v0.6.0
+                v0.7.0
               </span>
             </div>
           </div>

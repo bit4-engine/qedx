@@ -292,6 +292,8 @@ export type MatrixOpKind =
   | 'eig'
   | 'lu'
   | 'qr'
+  | 'svd'
+  | 'lstsq'
   | 'matmul'
   | 'linsolve';
 
@@ -381,6 +383,22 @@ export type MatrixOpResult =
       r_latex: string;
     }
   | {
+      ok: true;
+      op: 'svd';
+      s: number[];
+      u_plain: string;
+      u_latex: string;
+      vt_plain: string;
+      vt_latex: string;
+    }
+  | {
+      ok: true;
+      op: 'lstsq';
+      x: number[];
+      residual_norm: number;
+      rank: number;
+    }
+  | {
       ok: false;
       error: string;
       char_poly_plain?: string | null;
@@ -423,6 +441,40 @@ export type NumericOpResult =
       n: number;
       bins: { k: number; re: number; im: number; mag: number; phase: number }[];
     }
+  | {
+      ok: true;
+      kind: 'stats';
+      count: number;
+      mean: number;
+      median: number;
+      q1: number;
+      q3: number;
+      min: number;
+      max: number;
+      variance_pop: number;
+      variance_sample: number;
+      std_pop: number;
+      std_sample: number;
+    }
+  | {
+      ok: true;
+      kind: 'linreg';
+      slope: number;
+      intercept: number;
+      r: number;
+      r_squared: number;
+      rmse: number;
+    }
+  | {
+      ok: true;
+      kind: 'normal_cdf';
+      x: number;
+      mu: number;
+      sigma: number;
+      erf: number;
+      pdf: number;
+      cdf: number;
+    }
   | { ok: false; error: string };
 
 export interface PlotSampleResult {
@@ -457,6 +509,15 @@ export interface Surface3DResult {
   zs?: (number | null)[];
   z_min?: number;
   z_max?: number;
+}
+
+export interface ParametricPlotResult {
+  ok: boolean;
+  error?: string;
+  x_latex?: string;
+  y_latex?: string;
+  free_params?: string[];
+  segments?: [number, number][][];
 }
 
 export function matrixOp(
@@ -499,9 +560,19 @@ export function solveComplexWasm(
   );
 }
 
+export type NumericOpKind =
+  | 'nintegrate'
+  | 'nroots'
+  | 'rk4_1'
+  | 'rk4_2'
+  | 'fft'
+  | 'stats'
+  | 'linreg'
+  | 'normal_cdf';
+
 export function numericOp(
   rt: QedxRuntime,
-  kind: 'nintegrate' | 'nroots' | 'rk4_1' | 'rk4_2' | 'fft',
+  kind: NumericOpKind,
   params: string
 ): { data: NumericOpResult; elapsedMs: number } {
   return timedCall(() => JSON.parse(rt.wasm.wasm_numeric(kind, params)) as NumericOpResult);
@@ -556,5 +627,22 @@ export function sampleSurface3d(
       JSON.parse(
         rt.wasm.wasm_plot_surface_3d(expr, paramsStr, xmin, xmax, ymin, ymax, gridN)
       ) as Surface3DResult
+  );
+}
+
+export function sampleParametric2d(
+  rt: QedxRuntime,
+  xExpr: string,
+  yExpr: string,
+  paramsStr: string,
+  tmin: number,
+  tmax: number,
+  samples = 360
+): { data: ParametricPlotResult; elapsedMs: number } {
+  return timedCall(
+    () =>
+      JSON.parse(
+        rt.wasm.wasm_plot_parametric(xExpr, yExpr, paramsStr, tmin, tmax, samples)
+      ) as ParametricPlotResult
   );
 }

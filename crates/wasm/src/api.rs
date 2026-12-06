@@ -1,6 +1,6 @@
 use qedx_core::{
     Budget, Constraint, EquationSolution, ExactRat, ExprArena, InequalityProof, PropProofResult,
-    QuadMethod, UniPoly, Verbosity, erf_f64, expand_expr, fft_1d, linear_regression,
+    QuadMethod, UniPoly, Verbosity, erf_f64, eval_expr_f64, expand_expr, fft_1d, linear_regression,
     nintegrate_simpson, normal_cdf, normal_pdf, nroots_interval, ode_rk4_1st, ode_rk4_2nd,
     parse_prop, partial_fractions, prove_poly_nonneg, prove_prop, prove_sum_induction,
     sample_implicit_2d, sample_plot_2d, sample_surface_3d, simplify_identities,
@@ -1561,4 +1561,116 @@ pub fn plot_surface_3d_json(
             free_params.join(",")
         ),
     }
+}
+
+fn strip_assigned_lhs<'a>(expr_str: &'a str, lhs_names: &[&str]) -> &'a str {
+    if let Some((lhs, rhs)) = expr_str.split_once('=') {
+        let l = lhs.trim();
+        if lhs_names.contains(&l) {
+            return rhs.trim();
+        }
+    }
+    expr_str.trim()
+}
+
+pub fn plot_parametric_json(
+    x_expr: &str,
+    y_expr: &str,
+    params_str: &str,
+    tmin: f64,
+    tmax: f64,
+    samples: usize,
+) -> String {
+    if !tmin.is_finite() || !tmax.is_finite() || tmax <= tmin {
+        return format!(
+            "{{\"ok\":false,\"error\":{}}}",
+            json_str("parametric plot requires finite tmin < tmax")
+        );
+    }
+
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+
+    let clean_x = strip_assigned_lhs(x_expr, &["x", "x(t)"]);
+    let clean_y = strip_assigned_lhs(y_expr, &["y", "y(t)"]);
+
+    let x_id = match parse_expr(clean_x, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let y_id = match parse_expr(clean_y, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+
+    let t_sym = arena.intern_sym("t");
+    let x_latex = format_expr(&arena, x_id, FormatKind::LaTeX);
+    let y_latex = format_expr(&arena, y_id, FormatKind::LaTeX);
+
+    let mut free_syms = arena.free_vars(x_id);
+    for sym in arena.free_vars(y_id) {
+        if !free_syms.contains(&sym) {
+            free_syms.push(sym);
+        }
+    }
+    let mut free_params = Vec::new();
+    for sym in free_syms {
+        if sym != t_sym {
+            free_params.push(json_str(arena.sym_name(sym)));
+        }
+    }
+
+    let bound_params = parse_bound_params(&mut arena, params_str);
+    let n = samples.clamp(8, 2000);
+    let mut env = Vec::with_capacity(bound_params.len() + 1);
+    env.push((t_sym, tmin));
+    env.extend_from_slice(&bound_params);
+
+    let mut segments: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut cur: Vec<(f64, f64)> = Vec::new();
+    let mut prev: Option<(f64, f64)> = None;
+
+    for i in 0..n {
+        let t = tmin + (tmax - tmin) * (i as f64) / ((n - 1) as f64);
+        env[0].1 = t;
+        let xv = eval_expr_f64(&arena, x_id, &env);
+        let yv = eval_expr_f64(&arena, y_id, &env);
+        match (xv, yv) {
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x.abs() <= 1e5 && y.abs() <= 1e5 => {
+                if let Some((px, py)) = prev
+                    && (x - px).hypot(y - py) > 1e3
+                    && !cur.is_empty()
+                {
+                    segments.push(core::mem::take(&mut cur));
+                }
+                cur.push((x, y));
+                prev = Some((x, y));
+            }
+            _ => {
+                if !cur.is_empty() {
+                    segments.push(core::mem::take(&mut cur));
+                }
+                prev = None;
+            }
+        }
+    }
+    if !cur.is_empty() {
+        segments.push(cur);
+    }
+
+    let segs_json: Vec<String> = segments
+        .iter()
+        .map(|seg| {
+            let pts: Vec<String> = seg.iter().map(|(x, y)| format!("[{x},{y}]")).collect();
+            format!("[{}]", pts.join(","))
+        })
+        .collect();
+
+    format!(
+        "{{\"ok\":true,\"x_latex\":{},\"y_latex\":{},\"free_params\":[{}],\"segments\":[{}]}}",
+        json_str(&x_latex),
+        json_str(&y_latex),
+        free_params.join(","),
+        segs_json.join(",")
+    )
 }

@@ -34,6 +34,8 @@ export function wasm_partial_fractions(numer: string, denom: string, _var: strin
 
 export function wasm_plot_implicit(expr: string, params_str: string, xmin: number, xmax: number, ymin: number, ymax: number, grid_n: number): string;
 
+export function wasm_plot_parametric(x_expr: string, y_expr: string, params_str: string, tmin: number, tmax: number, samples: number): string;
+
 export function wasm_plot_sample(expr: string, params_str: string, xmin: number, xmax: number, samples: number): string;
 
 export function wasm_plot_surface_3d(expr: string, params_str: string, xmin: number, xmax: number, ymin: number, ymax: number, grid_n: number): string;
@@ -67,6 +69,7 @@ export interface InitOutput {
     readonly wasm_numeric: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_partial_fractions: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly wasm_plot_implicit: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly wasm_plot_parametric: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly wasm_plot_sample: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly wasm_plot_surface_3d: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly wasm_prove: (a: number, b: number, c: number, d: number) => [number, number];

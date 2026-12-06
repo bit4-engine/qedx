@@ -37,7 +37,7 @@ use qedx_wasm::matrix_api::{
 
 fn print_usage() {
     eprintln!(
-        "qedx-cli v0.5\n\
+        "qedx-cli v0.7.0\n\
          Usage:\n\
          \tqedx-cli eval \"<expr>\" [--mode strict|lenient] [--verbosity compact|standard|pedagogic] [--format plain|latex|json|chatml]\n\
          \tqedx-cli convert <value> <from_unit> <to_unit>\n\

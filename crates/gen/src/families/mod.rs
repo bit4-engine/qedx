@@ -6,6 +6,7 @@ pub mod math_calculus;
 pub mod math_competition;
 pub mod math_equiv_arith;
 pub mod math_linalg_nt;
+pub mod math_v07;
 pub mod physics;
 
 use crate::config::{CurriculumProfile, DifficultyVec, Domain, SyntheticSample, TraceMode};
@@ -50,11 +51,12 @@ pub fn generate_one_v2(
 
     match domain {
         Domain::Math => match rng.next_u64() % 100 {
-            0..=26 => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng),
-            27..=52 => math_algebra::gen_math_algebra(id, tier, diff, trace_mode, rng),
-            53..=70 => math_calculus::gen_math_calculus(id, tier, diff, trace_mode, rng),
-            71..=81 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, trace_mode, rng),
-            82..=94 => math_competition::gen_math_competition(id, tier, diff, trace_mode, rng),
+            0..=23 => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng),
+            24..=47 => math_algebra::gen_math_algebra(id, tier, diff, trace_mode, rng),
+            48..=63 => math_calculus::gen_math_calculus(id, tier, diff, trace_mode, rng),
+            64..=73 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, trace_mode, rng),
+            74..=85 => math_competition::gen_math_competition(id, tier, diff, trace_mode, rng),
+            86..=94 => math_v07::gen_math_v07(id, tier, diff, trace_mode, rng),
             _ => adversarial::gen_adversarial(id, tier, diff, trace_mode, rng),
         },
         Domain::Physics => match rng.next_u64() % 100 {
@@ -68,14 +70,15 @@ pub fn generate_one_v2(
             _ => adversarial::gen_adversarial(id, tier, diff, trace_mode, rng),
         },
         Domain::Mixed => match rng.next_u64() % 100 {
-            0..=15 => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng),
-            16..=30 => math_algebra::gen_math_algebra(id, tier, diff, trace_mode, rng),
-            31..=41 => math_calculus::gen_math_calculus(id, tier, diff, trace_mode, rng),
-            42..=49 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, trace_mode, rng),
-            50..=57 => math_competition::gen_math_competition(id, tier, diff, trace_mode, rng),
-            58..=73 => physics::gen_physics(id, tier, diff, trace_mode, rng),
-            74..=87 => chemistry::gen_chemistry(id, tier, diff, trace_mode, rng),
-            88..=93 => cross_domain::gen_cross_domain(id, tier, rng),
+            0..=13 => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng),
+            14..=27 => math_algebra::gen_math_algebra(id, tier, diff, trace_mode, rng),
+            28..=37 => math_calculus::gen_math_calculus(id, tier, diff, trace_mode, rng),
+            38..=47 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, trace_mode, rng),
+            48..=56 => math_competition::gen_math_competition(id, tier, diff, trace_mode, rng),
+            57..=63 => math_v07::gen_math_v07(id, tier, diff, trace_mode, rng),
+            64..=77 => physics::gen_physics(id, tier, diff, trace_mode, rng),
+            78..=89 => chemistry::gen_chemistry(id, tier, diff, trace_mode, rng),
+            90..=94 => cross_domain::gen_cross_domain(id, tier, rng),
             _ => adversarial::gen_adversarial(id, tier, diff, trace_mode, rng),
         },
     }
@@ -118,6 +121,9 @@ pub fn generate_for_tag_v2(
         "vieta" | "telescoping" | "am_gm" | "cauchy_schwarz" | "mod_pow" | "ode2" | "grad"
         | "sys2" | "deg4" | "competition" => {
             math_competition::gen_math_competition(id, tier, diff, trace_mode, rng)
+        }
+        "combinatorics" | "stats" | "linreg" | "critical2d" | "radical" | "v07" => {
+            math_v07::gen_math_v07(id, tier, diff, trace_mode, rng)
         }
         "cross_domain" => cross_domain::gen_cross_domain(id, tier, rng),
         "counterexample" | "unsolvable" | "backtrack" | "distractor" | "tir_error_recovery" => {

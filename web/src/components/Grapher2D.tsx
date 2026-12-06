@@ -12,7 +12,13 @@ import {
   Download,
 } from 'lucide-react';
 import { MathTex } from './MathTex';
-import { type PlotSampleResult, type QedxRuntime, samplePlot2d } from '../lib/qedxWasm';
+import {
+  type ParametricPlotResult,
+  type PlotSampleResult,
+  type QedxRuntime,
+  sampleParametric2d,
+  samplePlot2d,
+} from '../lib/qedxWasm';
 
 interface CurveSpec {
   id: string;
@@ -37,21 +43,111 @@ interface ViewBox {
   yMax: number;
 }
 
+type CurveMode = 'cartesian' | 'parametric' | 'polar' | 'inequality';
+type IneqOp = '<=' | '>=' | '<' | '>';
+
 interface SampledCurve {
   spec: CurveSpec;
+  mode: CurveMode;
+  ineqOp?: IneqOp;
   result: PlotSampleResult;
+  paramResult?: ParametricPlotResult;
   elapsedMs: number;
+}
+
+type ClassifiedCurve =
+  | { mode: 'cartesian'; expr: string }
+  | { mode: 'inequality'; op: IneqOp; expr: string }
+  | { mode: 'polar'; rExpr: string; xExpr: string; yExpr: string }
+  | { mode: 'parametric'; xExpr: string; yExpr: string };
+
+function classifyCurveExpr(raw: string): ClassifiedCurve {
+  const s = raw.trim();
+
+  // Inequality: y <= expr, y < expr, y >= expr, y > expr
+  const ineqMatch = s.match(/^y\s*(<=|>=|<|>)\s*(.+)$/);
+  if (ineqMatch) {
+    return {
+      mode: 'inequality',
+      op: ineqMatch[1] as IneqOp,
+      expr: ineqMatch[2].trim(),
+    };
+  }
+
+  // Polar: r = expr, r(theta) = expr, r(t) = expr
+  const polarMatch = s.match(/^(?:r|r\(theta\)|r\(θ\)|r\(t\))\s*=\s*(.+)$/);
+  if (polarMatch) {
+    const rExpr = polarMatch[1].trim().replace(/θ/g, 'theta').replace(/\btheta\b/g, 't');
+    return {
+      mode: 'polar',
+      rExpr,
+      xExpr: `(${rExpr})*cos(t)`,
+      yExpr: `(${rExpr})*sin(t)`,
+    };
+  }
+
+  // Parametric: (x(t), y(t))
+  if (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let splitIdx = -1;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      else if (ch === ',' && depth === 1) {
+        splitIdx = i;
+        break;
+      }
+    }
+    if (splitIdx > 1 && depth === 0) {
+      const xExpr = s.slice(1, splitIdx).trim();
+      const yExpr = s.slice(splitIdx + 1, -1).trim();
+      if (xExpr && yExpr) {
+        return { mode: 'parametric', xExpr, yExpr };
+      }
+    }
+  }
+
+  return { mode: 'cartesian', expr: s };
 }
 
 const PALETTE = ['#2563EB', '#059669', '#DC2626', '#D97706', '#7C3AED', '#0891B2'];
 const DEFAULT_VIEW: ViewBox = { xMin: -6.5, xMax: 6.5, yMin: -4.2, yMax: 4.2 };
 
-const PRESETS: { label: string; curves: string[]; params?: Record<string, number>; view?: ViewBox }[] = [
+const PRESETS: {
+  label: string;
+  curves: string[];
+  params?: Record<string, number>;
+  view?: ViewBox;
+  tMin?: number;
+  tMax?: number;
+}[] = [
   {
     label: 'Wave (a*sin(b*x))',
     curves: ['a*sin(b*x)', '0.25*x^2 - 2'],
     params: { a: 1.5, b: 2.0 },
     view: { xMin: -6.5, xMax: 6.5, yMin: -4.2, yMax: 4.2 },
+  },
+  {
+    label: 'Polar Rose (r = a*cos(3*theta))',
+    curves: ['r = a*cos(3*theta)'],
+    params: { a: 2.5 },
+    view: { xMin: -3.5, xMax: 3.5, yMin: -3.0, yMax: 3.0 },
+    tMin: 0,
+    tMax: 6.2832,
+  },
+  {
+    label: 'Lissajous (sin(2*t), sin(3*t))',
+    curves: ['(a*sin(2*t), sin(3*t))'],
+    params: { a: 1.5 },
+    view: { xMin: -2.2, xMax: 2.2, yMin: -1.6, yMax: 1.6 },
+    tMin: 0,
+    tMax: 6.2832,
+  },
+  {
+    label: 'Inequality (y <= sin(x) + 0.5)',
+    curves: ['y <= sin(x) + 0.5', 'y > -0.5*x + 0.2'],
+    view: { xMin: -6.0, xMax: 6.0, yMin: -3.0, yMax: 3.0 },
   },
   {
     label: 'Hole ((x^2-1)/(x-1))',
@@ -105,6 +201,10 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
     b: { value: 2.0, min: -5, max: 5, step: 0.05, playing: false, dir: 1 },
   });
   const [view, setView] = React.useState<ViewBox>(DEFAULT_VIEW);
+  const [tRange, setTRange] = React.useState<{ min: number; max: number }>({
+    min: 0,
+    max: 6.2832,
+  });
   const [hoverInfo, setHoverInfo] = React.useState<{
     x: number;
     y: number;
@@ -181,18 +281,50 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
   );
 
   const sampled: SampledCurve[] = React.useMemo(() => {
+    const tMin = Number.isFinite(tRange.min) ? tRange.min : 0;
+    const tMax = Number.isFinite(tRange.max) && tRange.max > tMin ? tRange.max : tMin + 6.2832;
     return curves.map((spec) => {
+      const cls = classifyCurveExpr(spec.expr);
+      if (cls.mode === 'parametric' || cls.mode === 'polar') {
+        const { data, elapsedMs } = sampleParametric2d(
+          rt,
+          cls.xExpr,
+          cls.yExpr,
+          paramsStr,
+          tMin,
+          tMax,
+          360
+        );
+        return {
+          spec,
+          mode: cls.mode,
+          paramResult: data,
+          result: {
+            ok: data.ok,
+            error: data.error,
+            free_params: data.free_params,
+            segments: data.segments,
+          },
+          elapsedMs,
+        };
+      }
       const { data, elapsedMs } = samplePlot2d(
         rt,
-        spec.expr,
+        cls.expr,
         paramsStr,
         view.xMin,
         view.xMax,
         360
       );
-      return { spec, result: data, elapsedMs };
+      return {
+        spec,
+        mode: cls.mode,
+        ineqOp: cls.mode === 'inequality' ? cls.op : undefined,
+        result: data,
+        elapsedMs,
+      };
     });
-  }, [rt, curves, paramsStr, view.xMin, view.xMax]);
+  }, [rt, curves, paramsStr, view.xMin, view.xMax, tRange.min, tRange.max]);
 
   const detectedParams = React.useMemo(() => {
     const names = new Set<string>();
@@ -336,11 +468,35 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
         ctx.restore();
       }
 
+      // Inequality half-plane fill
+      if (item.mode === 'inequality' && item.ineqOp) {
+        const edgeY = item.ineqOp === '>' || item.ineqOp === '>=' ? 0 : h;
+        ctx.save();
+        ctx.fillStyle = col;
+        ctx.globalAlpha = 0.16;
+        for (const seg of item.result.segments ?? []) {
+          if (seg.length < 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(mapX(seg[0][0]), edgeY);
+          for (const [x, y] of seg) {
+            ctx.lineTo(mapX(x), mapY(y));
+          }
+          ctx.lineTo(mapX(seg[seg.length - 1][0]), edgeY);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
       // Curve segments
+      ctx.save();
       ctx.strokeStyle = col;
       ctx.lineWidth = 2.4;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
+      if (item.ineqOp === '<' || item.ineqOp === '>') {
+        ctx.setLineDash([6, 4]);
+      }
       for (const seg of item.result.segments ?? []) {
         if (seg.length < 2) continue;
         ctx.beginPath();
@@ -352,6 +508,7 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
         });
         ctx.stroke();
       }
+      ctx.restore();
 
       // Roots (filled circles)
       for (const rx of item.result.roots ?? []) {
@@ -552,6 +709,9 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
       });
     }
     if (p.view) setView(p.view);
+    if (p.tMin !== undefined && p.tMax !== undefined) {
+      setTRange({ min: p.tMin, max: p.tMax });
+    }
   };
 
   const exportPng = () => {
@@ -591,7 +751,7 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
           <div className="rounded-lg border border-[var(--border-hair)] bg-[var(--surface-muted)]/60 p-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                Expressions (y = f(x))
+                Expressions (y=, r=, (x,y), y&le;)
               </h3>
               <button
                 type="button"
@@ -608,7 +768,7 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
               </button>
             </div>
 
-            {sampled.map(({ spec, result }) => (
+            {sampled.map(({ spec, mode, ineqOp, result, paramResult }) => (
               <div
                 key={spec.id}
                 className="rounded-md border border-[var(--border-hair)] bg-[var(--surface)] p-2.5 space-y-1.5"
@@ -640,7 +800,7 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                         prev.map((c) => (c.id === spec.id ? { ...c, expr: val } : c))
                       );
                     }}
-                    placeholder="e.g. a*sin(b*x)"
+                    placeholder="y=f(x), r=f(theta), (x(t),y(t)), y<=f(x)"
                     className="w-full min-w-0 rounded border border-[var(--border-hair)] bg-[var(--paper)] px-2 py-1 font-mono-code text-xs text-[var(--ink)] focus:outline-none focus:border-[var(--cobalt)]"
                   />
 
@@ -656,9 +816,25 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                   )}
                 </div>
 
-                {result.latex && (
+                {(mode === 'parametric' || mode === 'polar') &&
+                  paramResult?.x_latex &&
+                  paramResult?.y_latex && (
+                    <div className="text-xs text-[var(--ink-muted)] px-1 py-1 overflow-x-auto overflow-y-hidden">
+                      <MathTex
+                        tex={`(${paramResult.x_latex},\\; ${paramResult.y_latex})`}
+                      />
+                    </div>
+                  )}
+
+                {(mode === 'cartesian' || mode === 'inequality') && result.latex && (
                   <div className="text-xs text-[var(--ink-muted)] px-1 py-1 overflow-x-auto overflow-y-hidden">
-                    <MathTex tex={`y = ${result.latex}`} />
+                    <MathTex
+                      tex={
+                        mode === 'inequality' && ineqOp
+                          ? `y ${ineqOp === '<=' ? '\\le' : ineqOp === '>=' ? '\\ge' : ineqOp} ${result.latex}`
+                          : `y = ${result.latex}`
+                      }
+                    />
                   </div>
                 )}
 
@@ -695,6 +871,41 @@ export const Grapher2D: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
               </div>
             ))}
           </div>
+
+          {/* Parametric / Polar t Range */}
+          {sampled.some((s) => s.mode === 'parametric' || s.mode === 'polar') && (
+            <div className="rounded-lg border border-[var(--border-hair)] bg-[var(--surface-muted)]/60 p-3 space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                Parameter Range (t / θ)
+              </h3>
+              <div className="grid grid-cols-2 gap-2 text-xs font-mono-code">
+                <label className="space-y-1">
+                  <span className="text-[var(--ink-muted)]">t min</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={tRange.min}
+                    onChange={(e) =>
+                      setTRange((r) => ({ ...r, min: Number(e.target.value) || 0 }))
+                    }
+                    className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-1 text-[var(--ink)]"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[var(--ink-muted)]">t max</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={tRange.max}
+                    onChange={(e) =>
+                      setTRange((r) => ({ ...r, max: Number(e.target.value) || 6.2832 }))
+                    }
+                    className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-1 text-[var(--ink)]"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
 
           {/* Dynamic Parameter Sliders */}
           {detectedParams.length > 0 && (

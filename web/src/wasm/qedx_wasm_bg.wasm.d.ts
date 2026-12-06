@@ -14,6 +14,7 @@ export const wasm_matrix_op: (a: number, b: number, c: number, d: number, e: num
 export const wasm_numeric: (a: number, b: number, c: number, d: number) => [number, number];
 export const wasm_partial_fractions: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const wasm_plot_implicit: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+export const wasm_plot_parametric: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
 export const wasm_plot_sample: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
 export const wasm_plot_surface_3d: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
 export const wasm_prove: (a: number, b: number, c: number, d: number) => [number, number];

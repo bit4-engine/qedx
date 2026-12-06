@@ -246,3 +246,39 @@ fn layer_b_filter_handles_gsm8k_markdown_and_chained_eq() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn v07_families_coverage_and_pure_cot_safety() {
+    let cfg = GenConfig {
+        seed: 707,
+        shard_id: 0,
+        count: 600,
+        domain: Domain::Math,
+        difficulty: DifficultyVec {
+            include_tir: false,
+            ..DifficultyVec::default()
+        },
+    };
+    let batch = generate_batch_with(&cfg, TraceMode::PureCoT, CurriculumProfile::Balanced);
+    assert_eq!(batch.len(), 600);
+
+    let families: std::collections::HashSet<&str> = batch.iter().map(|s| s.family).collect();
+    for req in [
+        "v07_combinatorics",
+        "v07_rational_gcd_radical",
+        "v07_stats_linreg",
+        "v07_limits_critical2d",
+    ] {
+        assert!(
+            families.contains(req),
+            "expected v0.7 family '{req}' in math batch; got: {families:?}"
+        );
+    }
+
+    for s in &batch {
+        assert!(s.verified);
+        assert!(!s.response.contains("<c>"), "unexpected <c> in PureCoT");
+        assert!(!s.response.contains("<r>"), "unexpected <r> in PureCoT");
+        assert!(!s.response.contains("<err"), "unexpected <err in PureCoT");
+    }
+}

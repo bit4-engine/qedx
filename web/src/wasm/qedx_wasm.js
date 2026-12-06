@@ -400,6 +400,45 @@ export function wasm_plot_implicit(expr, params_str, xmin, xmax, ymin, ymax, gri
 }
 
 /**
+ * @param {string} x_expr
+ * @param {string} y_expr
+ * @param {string} params_str
+ * @param {number} tmin
+ * @param {number} tmax
+ * @param {number} samples
+ * @returns {string}
+ */
+export function wasm_plot_parametric(x_expr, y_expr, params_str, tmin, tmax, samples) {
+    let deferred7_0;
+    let deferred7_1;
+    try {
+        const val4 = +tmin;
+        const val5 = +tmax;
+        const val6 = +samples;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(x_expr, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(y_expr, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(params_str, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasm_plot_parametric(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6);
+        deferred7_0 = ret[0];
+        deferred7_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
+    }
+}
+
+/**
  * @param {string} expr
  * @param {string} params_str
  * @param {number} xmin
