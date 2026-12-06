@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import Layout from '../layouts/Layout.astro';
 import { Workbench } from '../components/Workbench';
 import { QuickstartTabs } from '../components/QuickstartTabs';
+import { ThemeToggle } from '../components/ThemeToggle';
 
 const wasmBytes = readFileSync(resolve(process.cwd(), 'src/wasm/qedx_wasm_bg.wasm'));
 const wasmGzKib = (gzipSync(wasmBytes).length / 1024).toFixed(1);
@@ -26,7 +27,7 @@ const bibtex = `@software{bit4_qedx_2026,
   title   = {qedx: Exact STEM Computation, Proof-Carrying StepGraphs, and Microsecond RLVR/PRM Verification},
   author  = {{Bit4 Engine Contributors}},
   year    = {2026},
-  version = {0.3.0},
+  version = {0.5.0},
   url     = {https://github.com/bit4-engine/qedx}
 }`;
 ---
@@ -47,12 +48,14 @@ const bibtex = `@software{bit4_qedx_2026,
       <nav class="hidden md:flex items-center gap-6 text-sm text-[var(--ink-muted)]">
         <a href="#abstract" class="hover:text-[var(--ink)] transition-colors">Abstract</a>
         <a href="#workbench" class="hover:text-[var(--ink)] transition-colors font-medium text-[var(--cobalt)]">Live Workbench</a>
+        <a href="/studio" class="hover:text-[var(--ink)] transition-colors font-semibold text-[var(--emerald)]">Studio</a>
         <a href="#architecture" class="hover:text-[var(--ink)] transition-colors">Architecture</a>
         <a href="#verification" class="hover:text-[var(--ink)] transition-colors">RLVR &amp; PRM</a>
         <a href="#quickstart" class="hover:text-[var(--ink)] transition-colors">Quickstart</a>
       </nav>
 
       <div class="flex items-center gap-2">
+        <ThemeToggle client:load />
         <a
           href="https://github.com/bit4-engine/qedx"
           target="_blank"
@@ -89,6 +92,21 @@ const bibtex = `@software{bit4_qedx_2026,
         <p class="text-base sm:text-lg leading-relaxed text-[var(--ink-muted)] max-w-3xl">
           Designed for Bit4 training and live zero-KV browser inference, <code class="font-mono-code text-sm text-[var(--ink)]">qedx</code> replaces brittle floating-point heuristics and slow Python CAS bottlenecks with an exact rational-algebraic engine across <strong class="font-medium text-[var(--ink)]">Mathematics, Physics, and Chemistry</strong>—compiling to a deterministic <strong class="font-medium text-[var(--ink)]">{wasmGzKib} KiB gzipped WebAssembly</strong> sandbox.
         </p>
+
+        <div class="flex flex-wrap items-center gap-3 pt-1">
+          <a
+            href="/studio"
+            class="inline-flex items-center gap-2 rounded-lg bg-[var(--cobalt)] px-4 py-2.5 text-sm font-medium text-white shadow-sm hover:opacity-90 transition-opacity"
+          >
+            Open qedx Studio (Grapher &middot; Notebook &middot; Matrix) &rarr;
+          </a>
+          <a
+            href="#workbench"
+            class="inline-flex items-center gap-2 rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] px-4 py-2.5 text-sm font-medium text-[var(--ink)] hover:border-[var(--ink)] transition-colors"
+          >
+            Inline CAS Workbench
+          </a>
+        </div>
       </div>
 
       <!-- Spec Strip -->

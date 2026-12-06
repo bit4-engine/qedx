@@ -20,6 +20,21 @@
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  html.dark {
+    --paper: #0E1015;
+    --surface: #161922;
+    --surface-muted: #1E2330;
+    --border-hair: #2A3142;
+    --ink: #F1F5F9;
+    --ink-muted: #94A3B8;
+    --cobalt: #60A5FA;
+    --emerald: #34D399;
+    --crimson: #F87171;
+    --amber: #FBBF24;
+    color-scheme: dark;
   }
 
   .font-serif-display {

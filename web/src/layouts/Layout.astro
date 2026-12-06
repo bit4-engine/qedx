@@ -8,7 +8,7 @@ interface Props {
 
 const {
   title,
-  description = 'qedx: Deterministic zero-drift STEM CAS, ProofKernel-verified StepGraphs, RLVR/PRM verifier, and ~141 KiB browser WASM runtime for Bit4.',
+  description = 'qedx v0.5: Deterministic zero-drift STEM CAS, Desmos 2D Grapher, Mathematica Notebook, MATLAB Matrix Lab & ProofKernel WASM Studio for Bit4.',
 } = Astro.props;
 ---
 
@@ -19,6 +19,15 @@ const {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{title}</title>
     <meta name="description" content={description} />
+    <script is:inline>
+      (() => {
+        try {
+          if (localStorage.getItem('qedx-theme') === 'dark') {
+            document.documentElement.classList.add('dark');
+          }
+        } catch {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -26,7 +35,7 @@ const {
       rel="stylesheet"
     />
   </head>
-  <body class="min-h-screen bg-[var(--paper)] text-[var(--ink)] selection:bg-[#1E40AF]/15">
+  <body class="min-h-screen bg-[var(--paper)] text-[var(--ink)] selection:bg-[var(--cobalt)]/20">
     <slot />
   </body>
 </html>

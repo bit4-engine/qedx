@@ -1,0 +1,11 @@
+---
+import Layout from '../layouts/Layout.astro';
+import { StudioApp } from '../components/StudioApp';
+---
+
+<Layout
+  title="qedx Studio v0.5 — Desmos 2D Grapher, Multi-Cell Notebook & Exact Matrix Lab"
+  description="Interactive Desmos-style 2D parameter plotter, Mathematica-style multi-cell TIR notebook, and exact rational MATLAB matrix & RK4 numeric lab running locally in WebAssembly."
+>
+  <StudioApp client:load />
+</Layout>

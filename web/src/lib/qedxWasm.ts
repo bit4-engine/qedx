@@ -282,3 +282,188 @@ export function execTirJson(
 ): { data: TirExecResult; elapsedMs: number } {
   return timedCall(() => JSON.parse(session.exec_json(cmd)) as TirExecResult);
 }
+
+export type MatrixOpKind =
+  | 'rref'
+  | 'det'
+  | 'inv'
+  | 'transpose'
+  | 'nullspace'
+  | 'eig'
+  | 'matmul'
+  | 'linsolve';
+
+export type MatrixOpResult =
+  | {
+      ok: true;
+      op: 'rref';
+      rows: number;
+      cols: number;
+      plain: string;
+      latex: string;
+      rank: number;
+      pivots: number[];
+      steps: string[];
+    }
+  | {
+      ok: true;
+      op: 'det';
+      plain: string;
+      latex: string;
+    }
+  | {
+      ok: true;
+      op: 'inv';
+      invertible: boolean;
+      rows?: number;
+      cols?: number;
+      plain: string;
+      latex: string;
+    }
+  | {
+      ok: true;
+      op: 'transpose' | 'matmul';
+      rows: number;
+      cols: number;
+      plain: string;
+      latex: string;
+    }
+  | {
+      ok: true;
+      op: 'nullspace';
+      dim: number;
+      basis_plain: string[];
+      basis_latex: string[];
+    }
+  | {
+      ok: true;
+      op: 'linsolve';
+      status: 'unique' | 'infinite' | 'none';
+      particular_plain: string | null;
+      particular_latex: string | null;
+      basis_plain: string[];
+      basis_latex: string[];
+    }
+  | {
+      ok: true;
+      op: 'eig';
+      status: 'roots' | 'no_real' | 'all_reals';
+      char_poly_plain: string;
+      char_poly_latex: string;
+      eigenvalues_plain: string[];
+      eigenvalues_latex: string[];
+    }
+  | {
+      ok: false;
+      error: string;
+      char_poly_plain?: string | null;
+      char_poly_latex?: string | null;
+    };
+
+export interface ExpandResult {
+  ok: boolean;
+  error?: string;
+  plain?: string;
+  latex?: string;
+}
+
+export interface PartialFractionsResult {
+  ok: boolean;
+  error?: string;
+  plain?: string;
+  latex?: string;
+  terms?: { power: number; plain: string; latex: string }[];
+}
+
+export interface SolveComplexResult {
+  ok: boolean;
+  error?: string;
+  status?: 'roots' | 'all_reals' | 'no_solution';
+  method?: string;
+  roots_plain?: string[];
+  roots_latex?: string[];
+  steps?: string[];
+}
+
+export type NumericOpResult =
+  | { ok: true; kind: 'nintegrate'; value: number }
+  | { ok: true; kind: 'nroots'; roots: number[] }
+  | { ok: true; kind: 'rk4_1'; points: [number, number][] }
+  | { ok: true; kind: 'rk4_2'; points: [number, number, number][] }
+  | { ok: false; error: string };
+
+export interface PlotSampleResult {
+  ok: boolean;
+  error?: string;
+  latex?: string;
+  free_params?: string[];
+  segments?: [number, number][][];
+  roots?: number[];
+  extrema?: [number, number][];
+  poles?: number[];
+  holes?: [number, number][];
+}
+
+export function matrixOp(
+  rt: QedxRuntime,
+  op: MatrixOpKind,
+  matrixA: string,
+  extraB = ''
+): { data: MatrixOpResult; elapsedMs: number } {
+  return timedCall(
+    () => JSON.parse(rt.wasm.wasm_matrix_op(op, matrixA, extraB)) as MatrixOpResult
+  );
+}
+
+export function expandExprWasm(
+  rt: QedxRuntime,
+  expr: string
+): { data: ExpandResult; elapsedMs: number } {
+  return timedCall(() => JSON.parse(rt.wasm.wasm_expand(expr)) as ExpandResult);
+}
+
+export function partialFractionsWasm(
+  rt: QedxRuntime,
+  numer: string,
+  denom: string,
+  varName = 'x'
+): { data: PartialFractionsResult; elapsedMs: number } {
+  return timedCall(
+    () =>
+      JSON.parse(rt.wasm.wasm_partial_fractions(numer, denom, varName)) as PartialFractionsResult
+  );
+}
+
+export function solveComplexWasm(
+  rt: QedxRuntime,
+  eqStr: string,
+  varName = 'x'
+): { data: SolveComplexResult; elapsedMs: number } {
+  return timedCall(
+    () => JSON.parse(rt.wasm.wasm_solve_complex(eqStr, varName)) as SolveComplexResult
+  );
+}
+
+export function numericOp(
+  rt: QedxRuntime,
+  kind: 'nintegrate' | 'nroots' | 'rk4_1' | 'rk4_2',
+  params: string
+): { data: NumericOpResult; elapsedMs: number } {
+  return timedCall(() => JSON.parse(rt.wasm.wasm_numeric(kind, params)) as NumericOpResult);
+}
+
+export function samplePlot2d(
+  rt: QedxRuntime,
+  expr: string,
+  paramsStr: string,
+  xmin: number,
+  xmax: number,
+  samples = 360
+): { data: PlotSampleResult; elapsedMs: number } {
+  return timedCall(
+    () =>
+      JSON.parse(
+        rt.wasm.wasm_plot_sample(expr, paramsStr, xmin, xmax, samples)
+      ) as PlotSampleResult
+  );
+}
