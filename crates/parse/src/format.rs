@@ -139,6 +139,12 @@ fn format_plain(arena: &ExprArena, id: ExprId) -> String {
             UnaryOp::Sin => format!("sin({})", format_plain(arena, *x)),
             UnaryOp::Cos => format!("cos({})", format_plain(arena, *x)),
             UnaryOp::Tan => format!("tan({})", format_plain(arena, *x)),
+            UnaryOp::Asin => format!("asin({})", format_plain(arena, *x)),
+            UnaryOp::Acos => format!("acos({})", format_plain(arena, *x)),
+            UnaryOp::Atan => format!("atan({})", format_plain(arena, *x)),
+            UnaryOp::Sinh => format!("sinh({})", format_plain(arena, *x)),
+            UnaryOp::Cosh => format!("cosh({})", format_plain(arena, *x)),
+            UnaryOp::Tanh => format!("tanh({})", format_plain(arena, *x)),
             UnaryOp::Ln => format!("ln({})", format_plain(arena, *x)),
             UnaryOp::Exp => format!("exp({})", format_plain(arena, *x)),
         },
@@ -175,26 +181,133 @@ fn format_mul_plain(arena: &ExprArena, factors: &[ExprId]) -> String {
     if factors.is_empty() {
         return String::from("1");
     }
-    let mut out = String::new();
-    let mut start = 0usize;
-    if let ExprNode::Rat(r) = arena.node(factors[0])
-        && *r == ExactRat::from_i32(-1) && factors.len() > 1 {
+    let split = split_mul_fraction(arena, factors);
+    if !split.has_sym_denom {
+        let mut out = String::new();
+        let mut start = 0usize;
+        if let ExprNode::Rat(r) = arena.node(factors[0])
+            && *r == ExactRat::from_i32(-1)
+            && factors.len() > 1
+        {
             out.push('-');
             start = 1;
         }
-    let mut first = true;
-    for &f in &factors[start..] {
-        if !first {
-            out.push('*');
+        let mut first = true;
+        for &f in &factors[start..] {
+            if !first {
+                out.push('*');
+            }
+            first = false;
+            let part = match arena.node(f) {
+                ExprNode::Add(_) | ExprNode::Rel(_, _, _) => format!("({})", format_plain(arena, f)),
+                _ => format_plain(arena, f),
+            };
+            out.push_str(&part);
         }
-        first = false;
+        return out;
+    }
+
+    let mut num_parts: Vec<String> = Vec::new();
+    if split.coeff_num_gt_one || split.sym_nums.is_empty() {
+        num_parts.push(split.abs_coeff_num);
+    }
+    for &f in &split.sym_nums {
         let part = match arena.node(f) {
             ExprNode::Add(_) | ExprNode::Rel(_, _, _) => format!("({})", format_plain(arena, f)),
             _ => format_plain(arena, f),
         };
-        out.push_str(&part);
+        num_parts.push(part);
     }
-    out
+
+    let mut den_parts: Vec<String> = Vec::new();
+    if let Some(d_int) = split.abs_coeff_den {
+        den_parts.push(d_int);
+    }
+    for (base, exp_mag) in &split.sym_denoms {
+        let b_s = if *exp_mag == 1 {
+            match arena.node(*base) {
+                ExprNode::Add(_) | ExprNode::Mul(_) | ExprNode::Rel(_, _, _) => {
+                    format!("({})", format_plain(arena, *base))
+                }
+                _ => format_plain(arena, *base),
+            }
+        } else {
+            format!("{}^{exp_mag}", wrap_if_compound_plain(arena, *base))
+        };
+        den_parts.push(b_s);
+    }
+
+    let num_str = if num_parts.len() > 1 && split.has_sym_denom {
+        // Parenthesize multi-factor numerator only when single non-Add factors could be unambiguous:
+        // keep standard `a*b/c` or `(a + b)/c` clean without redundant outer parens on products unless needed
+        num_parts.join("*")
+    } else {
+        num_parts.join("*")
+    };
+    let den_str = if den_parts.len() > 1 {
+        format!("({})", den_parts.join("*"))
+    } else {
+        den_parts.into_iter().next().unwrap_or_else(|| String::from("1"))
+    };
+    let prefix = if split.negative { "-" } else { "" };
+    format!("{prefix}{num_str}/{den_str}")
+}
+
+struct MulFractionParts {
+    negative: bool,
+    abs_coeff_num: String,
+    coeff_num_gt_one: bool,
+    abs_coeff_den: Option<String>,
+    sym_nums: Vec<ExprId>,
+    sym_denoms: Vec<(ExprId, u32)>,
+    has_sym_denom: bool,
+}
+
+fn split_mul_fraction(arena: &ExprArena, factors: &[ExprId]) -> MulFractionParts {
+    let mut negative = false;
+    let mut abs_coeff_num = String::from("1");
+    let mut coeff_num_gt_one = false;
+    let mut abs_coeff_den: Option<String> = None;
+    let mut start = 0usize;
+
+    if let ExprNode::Rat(r) = arena.node(factors[0]) {
+        start = 1;
+        negative = r.is_neg();
+        let num_int = r.num();
+        let num_str = format!("{num_int}");
+        let abs_n = String::from(num_str.trim_start_matches('-'));
+        coeff_num_gt_one = abs_n != "1";
+        abs_coeff_num = abs_n;
+        if !r.is_int() {
+            abs_coeff_den = Some(format!("{}", r.den()));
+        }
+    }
+
+    let mut sym_nums = Vec::new();
+    let mut sym_denoms = Vec::new();
+    for &f in &factors[start..] {
+        if let ExprNode::Pow(base, exp) = arena.node(f)
+            && let ExprNode::Rat(er) = arena.node(*exp)
+            && er.is_int()
+            && er.is_neg()
+            && let Some(ei) = er.num().to_i64()
+        {
+            let mag = ei.unsigned_abs().min(u64::from(u32::MAX)) as u32;
+            sym_denoms.push((*base, mag));
+            continue;
+        }
+        sym_nums.push(f);
+    }
+    let has_sym_denom = !sym_denoms.is_empty();
+    MulFractionParts {
+        negative,
+        abs_coeff_num,
+        coeff_num_gt_one,
+        abs_coeff_den,
+        sym_nums,
+        sym_denoms,
+        has_sym_denom,
+    }
 }
 
 fn wrap_if_compound_plain(arena: &ExprArena, id: ExprId) -> String {
@@ -259,6 +372,12 @@ fn format_latex(arena: &ExprArena, id: ExprId) -> String {
             UnaryOp::Sin => format!("\\sin\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Cos => format!("\\cos\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Tan => format!("\\tan\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Asin => format!("\\arcsin\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Acos => format!("\\arccos\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Atan => format!("\\arctan\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Sinh => format!("\\sinh\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Cosh => format!("\\cosh\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Tanh => format!("\\tanh\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Ln => format!("\\ln\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Exp => format!("\\exp\\left({}\\right)", format_latex(arena, *x)),
         },
@@ -391,14 +510,65 @@ fn format_mul_latex(arena: &ExprArena, factors: &[ExprId]) -> String {
     if factors.is_empty() {
         return String::from("1");
     }
+    let split = split_mul_fraction(arena, factors);
+    if split.has_sym_denom {
+        let mut num_parts: Vec<String> = Vec::new();
+        if split.coeff_num_gt_one || split.sym_nums.is_empty() {
+            num_parts.push(split.abs_coeff_num);
+        }
+        for &f in &split.sym_nums {
+            let s = match arena.node(f) {
+                ExprNode::Add(_) | ExprNode::Rel(_, _, _) if split.sym_nums.len() > 1 || split.coeff_num_gt_one => {
+                    format!("\\left({}\\right)", format_latex(arena, f))
+                }
+                _ => format_latex(arena, f),
+            };
+            num_parts.push(s);
+        }
+
+        let mut den_parts: Vec<String> = Vec::new();
+        if let Some(d_int) = split.abs_coeff_den {
+            den_parts.push(d_int);
+        }
+        for (base, exp_mag) in &split.sym_denoms {
+            if *exp_mag == 1 {
+                let s = match arena.node(*base) {
+                    ExprNode::Add(_) | ExprNode::Rel(_, _, _) if split.sym_denoms.len() > 1 || den_parts.iter().any(|x| !x.is_empty()) => {
+                        format!("\\left({}\\right)", format_latex(arena, *base))
+                    }
+                    _ => format_latex(arena, *base),
+                };
+                den_parts.push(s);
+            } else {
+                let bs = match arena.node(*base) {
+                    ExprNode::Add(_) | ExprNode::Mul(_) | ExprNode::Pow(_, _) | ExprNode::Rel(_, _, _) => {
+                        format!("\\left({}\\right)", format_latex(arena, *base))
+                    }
+                    ExprNode::Rat(r) if r.is_neg() || !r.is_int() => {
+                        format!("\\left({}\\right)", format_rat_latex(r))
+                    }
+                    _ => format_latex(arena, *base),
+                };
+                den_parts.push(format!("{bs}^{{{exp_mag}}}"));
+            }
+        }
+
+        let num_tex = join_latex_factors(&num_parts);
+        let den_tex = join_latex_factors(&den_parts);
+        let prefix = if split.negative { "-" } else { "" };
+        return format!("{prefix}\\frac{{{num_tex}}}{{{den_tex}}}");
+    }
+
     let mut parts: Vec<String> = Vec::new();
     let mut neg_prefix = false;
     let mut start = 0usize;
     if let ExprNode::Rat(r) = arena.node(factors[0])
-        && *r == ExactRat::from_i32(-1) && factors.len() > 1 {
-            neg_prefix = true;
-            start = 1;
-        }
+        && *r == ExactRat::from_i32(-1)
+        && factors.len() > 1
+    {
+        neg_prefix = true;
+        start = 1;
+    }
     for &f in &factors[start..] {
         let s = match arena.node(f) {
             ExprNode::Add(_) | ExprNode::Rel(_, _, _) => {
@@ -409,14 +579,14 @@ fn format_mul_latex(arena: &ExprArena, factors: &[ExprId]) -> String {
         parts.push(s);
     }
 
-    let mut out = if neg_prefix {
-        String::from("-")
-    } else {
-        String::new()
-    };
+    let prefix = if neg_prefix { "-" } else { "" };
+    format!("{prefix}{}", join_latex_factors(&parts))
+}
+
+fn join_latex_factors(parts: &[String]) -> String {
+    let mut out = String::new();
     for (i, p) in parts.iter().enumerate() {
         if i > 0 {
-            // Insert space or \cdot between adjacent factors
             let prev_last = parts[i - 1].chars().last().unwrap_or(' ');
             let cur_first = p.chars().next().unwrap_or(' ');
             if prev_last.is_ascii_digit() && (cur_first.is_ascii_digit() || p.starts_with("\\frac")) {

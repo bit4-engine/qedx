@@ -1,11 +1,15 @@
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprId, ExprNode, LimitPoint,
-    LimitValue, QedxError, QuadMethod, RelOp, UniPoly, diff, integrate, limit,
-    simplify_identities, solve_equation, solve_inequality, substitute, taylor_series, verify_graph,
+    LimitValue, QedxError, QuadMethod, RelOp, UniPoly, diff, expand_expr, extended_gcd,
+    integrate, is_prime, limit, nintegrate_simpson, nroots_interval, partial_fractions,
+    prime_factorize, simplify_identities, solve_crt, solve_equation, solve_equation_complex,
+    solve_inequality, substitute, taylor_series, verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_units::{Unit, UnitError, convert_rat, lookup_unit};
 use qedx_verify::is_equiv_str;
+
+use crate::matrix_api::{format_matrix_plain, parse_exact_matrix};
 
 #[cfg(feature = "chem")]
 use qedx_chem::{ChemError, balance_reaction, gibbs_free_energy, ph_weak_acid};
@@ -116,6 +120,45 @@ impl TirSession {
         }
         if let Some(inner) = strip_call(trimmed, "factor") {
             return exec_factor(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "expand") {
+            return exec_expand(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "partial_fractions") {
+            return exec_partial_fractions(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "solve_complex") {
+            return exec_solve_complex(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "nintegrate") {
+            return exec_nintegrate(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "nroots") {
+            return exec_nroots(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "rref") {
+            return exec_matrix_unary(inner, "rref", &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "det") {
+            return exec_matrix_unary(inner, "det", &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "inv") {
+            return exec_matrix_unary(inner, "inv", &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "eig") {
+            return exec_matrix_unary(inner, "eig", &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "factor_int") {
+            return exec_factor_int(inner, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "is_prime") {
+            return exec_is_prime(inner, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "gcd") {
+            return exec_gcd(inner, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "crt") {
+            return exec_crt(inner, &mut budget);
         }
 
         #[cfg(feature = "chem")]
@@ -738,6 +781,313 @@ fn strip_calc_tags(s: &str) -> &str {
     s
 }
 
+fn exec_expand(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 1 {
+        return err_tag("InvalidArgs", "expand expects 1 expression argument");
+    }
+    let mut arena = ExprArena::new();
+    let expr = match parse_with_bindings(args[0], bindings, &[], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    match expand_expr(&mut arena, expr, budget) {
+        Ok(id) => ok_tag(&format_expr(&arena, id, FormatKind::Plain)),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_partial_fractions(
+    inner: &str,
+    bindings: &[(String, String)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() < 2 || args.len() > 3 {
+        return err_tag(
+            "InvalidArgs",
+            "partial_fractions expects partial_fractions(numer, denom [, var])",
+        );
+    }
+    let var_name = if args.len() == 3 { args[2].trim() } else { "x" };
+    let mut arena = ExprArena::new();
+    let n_id = match parse_with_bindings(args[0], bindings, &[var_name], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let d_id = match parse_with_bindings(args[1], bindings, &[var_name], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let sym = arena.intern_sym(var_name);
+    let numer = match UniPoly::from_expr(&arena, n_id, sym, budget) {
+        Ok(Some(p)) => p,
+        Ok(None) => return err_tag("InvalidArgs", "numerator must be univariate polynomial"),
+        Err(err) => return err_from_qedx(&err),
+    };
+    let denom = match UniPoly::from_expr(&arena, d_id, sym, budget) {
+        Ok(Some(p)) => p,
+        Ok(None) => return err_tag("InvalidArgs", "denominator must be univariate polynomial"),
+        Err(err) => return err_from_qedx(&err),
+    };
+    match partial_fractions(&numer, &denom, budget) {
+        Ok((quot, terms)) => {
+            let mut parts: Vec<String> = Vec::new();
+            if !quot.is_zero()
+                && let Ok(q_id) = quot.to_expr(&mut arena, sym, budget)
+            {
+                parts.push(format_expr(&arena, q_id, FormatKind::Plain));
+            }
+            for t in &terms {
+                if let (Ok(tn_id), Ok(td_id)) = (
+                    t.numer.to_expr(&mut arena, sym, budget),
+                    t.denom.to_expr(&mut arena, sym, budget),
+                ) {
+                    let np = format_expr(&arena, tn_id, FormatKind::Plain);
+                    let dp = format_expr(&arena, td_id, FormatKind::Plain);
+                    if t.power == 1 {
+                        parts.push(format!("({np})/({dp})"));
+                    } else {
+                        parts.push(format!("({np})/({dp})^{}", t.power));
+                    }
+                }
+            }
+            if parts.is_empty() {
+                ok_tag("0")
+            } else {
+                ok_tag(&parts.join(" + "))
+            }
+        }
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_solve_complex(
+    inner: &str,
+    bindings: &[(String, String)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.is_empty() || args.len() > 2 {
+        return err_tag(
+            "InvalidArgs",
+            "solve_complex expects solve_complex(eq [, var])",
+        );
+    }
+    let var_name = if args.len() == 2 { args[1].trim() } else { "x" };
+    let mut arena = ExprArena::new();
+    let parsed = match parse_with_bindings(args[0], bindings, &[var_name], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let sym = arena.intern_sym(var_name);
+    let (lhs, rhs) = match arena.node(parsed).clone() {
+        ExprNode::Rel(RelOp::Eq, l, r) => (l, r),
+        _ => match arena.int(0, budget) {
+            Ok(z) => (parsed, z),
+            Err(err) => return err_from_qedx(&err),
+        },
+    };
+    match solve_equation_complex(&mut arena, lhs, rhs, sym, QuadMethod::QuadraticFormula, budget) {
+        Ok(res) => match res.solution {
+            EquationSolution::AllReals => ok_tag(&format!("{var_name} in (-inf, +inf)")),
+            EquationSolution::NoRealSolution => ok_tag(&format!("{var_name} in {{}}")),
+            EquationSolution::Roots(roots) => {
+                let s: Vec<String> = roots
+                    .iter()
+                    .map(|&r| format_expr(&arena, r, FormatKind::Plain))
+                    .collect();
+                ok_tag(&format!("{var_name} in {{{}}}", s.join(", ")))
+            }
+        },
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_nintegrate(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (expr_s, var_name, a_s, b_s) = match args.as_slice() {
+        [e, a, b] => (*e, "x", *a, *b),
+        [e, v, a, b] => (*e, v.trim(), *a, *b),
+        _ => {
+            return err_tag(
+                "InvalidArgs",
+                "nintegrate expects nintegrate(expr [, var], a, b)",
+            );
+        }
+    };
+    let mut arena = ExprArena::new();
+    let expr = match parse_with_bindings(expr_s, bindings, &[var_name], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let var = arena.intern_sym(var_name);
+    let (Ok(a), Ok(b)) = (a_s.trim().parse::<f64>(), b_s.trim().parse::<f64>()) else {
+        return err_tag("InvalidArgs", "invalid integration bounds");
+    };
+    match nintegrate_simpson(&arena, expr, var, a, b, 1e-7, budget) {
+        Ok(val) => ok_tag(&format!("{val}")),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_nroots(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (expr_s, var_name, a_s, b_s) = match args.as_slice() {
+        [e, a, b] => (*e, "x", *a, *b),
+        [e, v, a, b] => (*e, v.trim(), *a, *b),
+        _ => {
+            return err_tag("InvalidArgs", "nroots expects nroots(expr [, var], a, b)");
+        }
+    };
+    let mut arena = ExprArena::new();
+    let expr = match parse_with_bindings(expr_s, bindings, &[var_name], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let var = arena.intern_sym(var_name);
+    let (Ok(a), Ok(b)) = (a_s.trim().parse::<f64>(), b_s.trim().parse::<f64>()) else {
+        return err_tag("InvalidArgs", "invalid root interval bounds");
+    };
+    match nroots_interval(&arena, expr, var, a, b, 400, budget) {
+        Ok(roots) => {
+            let s: Vec<String> = roots.iter().map(|r| format!("{r}")).collect();
+            ok_tag(&format!("{var_name} in {{{}}}", s.join(", ")))
+        }
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_matrix_unary(inner: &str, op: &str, budget: &mut Budget) -> String {
+    let m = match parse_exact_matrix(inner, budget) {
+        Ok(mat) => mat,
+        Err(err) => return err_from_qedx(&err),
+    };
+    match op {
+        "rref" => match m.rref(budget) {
+            Ok(res) => ok_tag(&format_matrix_plain(&res.matrix)),
+            Err(err) => err_from_qedx(&err),
+        },
+        "det" => match m.det(budget) {
+            Ok(d) => ok_tag(&d.to_string()),
+            Err(err) => err_from_qedx(&err),
+        },
+        "inv" => match m.inverse(budget) {
+            Ok(Some(inv)) => ok_tag(&format_matrix_plain(&inv)),
+            Ok(None) => ok_tag("singular"),
+            Err(err) => err_from_qedx(&err),
+        },
+        "eig" => {
+            let mut arena = ExprArena::new();
+            match m.eigenvalues(&mut arena, budget) {
+                Ok(EquationSolution::Roots(roots)) => {
+                    let s: Vec<String> = roots
+                        .iter()
+                        .map(|&r| format_expr(&arena, r, FormatKind::Plain))
+                        .collect();
+                    ok_tag(&format!("lambda in {{{}}}", s.join(", ")))
+                }
+                Ok(EquationSolution::NoRealSolution) => ok_tag("NoRealSolution"),
+                Ok(EquationSolution::AllReals) => ok_tag("lambda in (-inf, +inf)"),
+                Err(err) => err_from_qedx(&err),
+            }
+        }
+        _ => err_tag("InvalidArgs", "unknown matrix op"),
+    }
+}
+
+fn exec_factor_int(inner: &str, budget: &mut Budget) -> String {
+    let Ok(n) = ExactInt::from_str_radix10(inner.trim(), budget) else {
+        return err_tag("InvalidArgs", "factor_int expects a positive integer");
+    };
+    match prime_factorize(&n, budget) {
+        Ok(factors) => {
+            if factors.is_empty() {
+                return ok_tag("1");
+            }
+            let parts: Vec<String> = factors
+                .iter()
+                .map(|(p, e)| {
+                    if *e == 1 {
+                        p.to_string()
+                    } else {
+                        format!("{p}^{e}")
+                    }
+                })
+                .collect();
+            ok_tag(&parts.join(" * "))
+        }
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_is_prime(inner: &str, budget: &mut Budget) -> String {
+    let Ok(n) = ExactInt::from_str_radix10(inner.trim(), budget) else {
+        return err_tag("InvalidArgs", "is_prime expects an integer");
+    };
+    match is_prime(&n, budget) {
+        Ok(ans) => ok_tag(if ans { "true" } else { "false" }),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_gcd(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "gcd expects gcd(a, b)");
+    }
+    let (Ok(a), Ok(b)) = (
+        ExactInt::from_str_radix10(args[0].trim(), budget),
+        ExactInt::from_str_radix10(args[1].trim(), budget),
+    ) else {
+        return err_tag("InvalidArgs", "gcd arguments must be integers");
+    };
+    match extended_gcd(&a, &b, budget) {
+        Ok(eg) => ok_tag(&format!("{}", eg.g)),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_crt(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let mut congs: Vec<(ExactInt, ExactInt)> = Vec::new();
+    if inner.contains(';') || inner.contains("mod") {
+        for part in inner.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let Some((a_s, m_s)) = part.split_once("mod") else {
+                return err_tag("InvalidArgs", "crt expects 'a1 mod m1; a2 mod m2' or crt(a1,m1,a2,m2)");
+            };
+            let (Ok(a), Ok(m)) = (
+                ExactInt::from_str_radix10(a_s.trim(), budget),
+                ExactInt::from_str_radix10(m_s.trim(), budget),
+            ) else {
+                return err_tag("InvalidArgs", "invalid integer in crt");
+            };
+            congs.push((a, m));
+        }
+    } else if args.len() >= 2 && args.len().is_multiple_of(2) {
+        let (pairs, _) = args.as_chunks::<2>();
+        for pair in pairs {
+            let (Ok(a), Ok(m)) = (
+                ExactInt::from_str_radix10(pair[0].trim(), budget),
+                ExactInt::from_str_radix10(pair[1].trim(), budget),
+            ) else {
+                return err_tag("InvalidArgs", "invalid integer in crt");
+            };
+            congs.push((a, m));
+        }
+    } else {
+        return err_tag(
+            "InvalidArgs",
+            "crt expects pairs crt(a1, m1, a2, m2) or 'a1 mod m1; a2 mod m2'",
+        );
+    }
+    match solve_crt(&congs, budget) {
+        Ok(Some(sol)) => ok_tag(&format!("{} mod {}", sol.remainder, sol.modulus)),
+        Ok(None) => ok_tag("NoSolution"),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
 fn strip_result_tag(s: &str) -> Option<&str> {
     s.strip_prefix("<r>").and_then(|r| r.strip_suffix("</r>"))
 }
@@ -784,15 +1134,28 @@ fn is_reserved_ident(s: &str) -> bool {
             | "i"
             | "eval"
             | "solve"
+            | "solve_complex"
             | "convert"
             | "equiv"
             | "balance"
             | "dimcheck"
             | "diff"
             | "integrate"
+            | "nintegrate"
+            | "nroots"
             | "limit"
             | "taylor"
             | "factor"
+            | "expand"
+            | "partial_fractions"
+            | "rref"
+            | "det"
+            | "inv"
+            | "eig"
+            | "factor_int"
+            | "is_prime"
+            | "gcd"
+            | "crt"
             | "phys"
             | "ode"
             | "ph_weak"

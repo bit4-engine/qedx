@@ -4,7 +4,10 @@ use crate::ast::{ConstKind, ExprArena, ExprId, ExprNode, SymId, UnaryOp};
 use crate::budget::Budget;
 use crate::constraint::Constraint;
 use crate::error::{QedxError, QedxResult};
-use crate::float_math::{Complex64, cos_f64, exp_f64, ln_f64, pow_f64_strict, sin_f64, sqrt_f64, tan_f64};
+use crate::float_math::{
+    Complex64, acos_f64, asin_f64, atan_f64, cos_f64, cosh_f64, exp_f64, ln_f64, pow_f64_strict,
+    sin_f64, sinh_f64, sqrt_f64, tan_f64, tanh_f64,
+};
 use crate::num::ExactRat;
 use crate::step::{RuleId, StepGraph, StepRelation};
 
@@ -678,6 +681,12 @@ fn eval_f64(arena: &ExprArena, id: ExprId, env: &[(SymId, ExactRat)]) -> Option<
                 UnaryOp::Sin => sin_f64(v),
                 UnaryOp::Cos => cos_f64(v),
                 UnaryOp::Tan => tan_f64(v)?,
+                UnaryOp::Asin => asin_f64(v)?,
+                UnaryOp::Acos => acos_f64(v)?,
+                UnaryOp::Atan => atan_f64(v),
+                UnaryOp::Sinh => sinh_f64(v)?,
+                UnaryOp::Cosh => cosh_f64(v)?,
+                UnaryOp::Tanh => tanh_f64(v),
                 UnaryOp::Ln => ln_f64(v)?,
                 UnaryOp::Exp => exp_f64(v)?,
             }
@@ -725,6 +734,12 @@ fn eval_complex(arena: &ExprArena, id: ExprId, env: &[(SymId, ExactRat)]) -> Opt
                 UnaryOp::Sin => v.sin()?,
                 UnaryOp::Cos => v.cos()?,
                 UnaryOp::Tan => v.tan()?,
+                UnaryOp::Asin => v.asin()?,
+                UnaryOp::Acos => v.acos()?,
+                UnaryOp::Atan => v.atan()?,
+                UnaryOp::Sinh => v.sinh()?,
+                UnaryOp::Cosh => v.cosh()?,
+                UnaryOp::Tanh => v.tanh()?,
                 UnaryOp::Ln => v.ln()?,
                 UnaryOp::Exp => v.exp()?,
             }

@@ -8,8 +8,8 @@ use crate::budget::Budget;
 use crate::combinatorics::factorial;
 use crate::error::{QedxError, QedxResult};
 use crate::identities::simplify_identities;
-use crate::num::ExactRat;
-use crate::poly::UniPoly;
+use crate::num::{ExactInt, ExactRat};
+use crate::poly::{UniPoly, partial_fractions};
 use crate::simplify::simplify;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +190,44 @@ fn diff_raw(
                     let c2 = arena.pow(c, two, budget)?;
                     arena.div(du, c2, budget)
                 }
+                UnaryOp::Asin => {
+                    let one = arena.int(1, budget)?;
+                    let two = arena.int(2, budget)?;
+                    let u2 = arena.pow(u, two, budget)?;
+                    let inner = arena.sub(one, u2, budget)?;
+                    let sq = arena.unary(UnaryOp::Sqrt, inner, budget)?;
+                    arena.div(du, sq, budget)
+                }
+                UnaryOp::Acos => {
+                    let one = arena.int(1, budget)?;
+                    let two = arena.int(2, budget)?;
+                    let u2 = arena.pow(u, two, budget)?;
+                    let inner = arena.sub(one, u2, budget)?;
+                    let sq = arena.unary(UnaryOp::Sqrt, inner, budget)?;
+                    let ndu = arena.neg(du, budget)?;
+                    arena.div(ndu, sq, budget)
+                }
+                UnaryOp::Atan => {
+                    let one = arena.int(1, budget)?;
+                    let two = arena.int(2, budget)?;
+                    let u2 = arena.pow(u, two, budget)?;
+                    let den = arena.add(vec![one, u2], budget)?;
+                    arena.div(du, den, budget)
+                }
+                UnaryOp::Sinh => {
+                    let ch = arena.unary(UnaryOp::Cosh, u, budget)?;
+                    arena.mul(vec![ch, du], budget)
+                }
+                UnaryOp::Cosh => {
+                    let sh = arena.unary(UnaryOp::Sinh, u, budget)?;
+                    arena.mul(vec![sh, du], budget)
+                }
+                UnaryOp::Tanh => {
+                    let ch = arena.unary(UnaryOp::Cosh, u, budget)?;
+                    let two = arena.int(2, budget)?;
+                    let ch2 = arena.pow(ch, two, budget)?;
+                    arena.div(du, ch2, budget)
+                }
                 UnaryOp::Ln => arena.div(du, u, budget),
                 UnaryOp::Exp => arena.mul(vec![expr, du], budget),
                 UnaryOp::Abs => {
@@ -274,7 +312,19 @@ fn integrate_single(
         return Ok(res);
     }
 
+    if let Some(mut res) = try_integrate_trig_power(arena, var_part, var, budget)? {
+        let scaled = arena.mul(vec![const_factor, res.antiderivative], budget)?;
+        res.antiderivative = simplify_identities(arena, scaled, budget)?.final_expr;
+        return Ok(res);
+    }
+
     if let Some(mut res) = try_u_substitution(arena, var_part, var, budget)? {
+        let scaled = arena.mul(vec![const_factor, res.antiderivative], budget)?;
+        res.antiderivative = simplify_identities(arena, scaled, budget)?.final_expr;
+        return Ok(res);
+    }
+
+    if let Some(mut res) = try_integrate_rational(arena, var_part, var, budget)? {
         let scaled = arena.mul(vec![const_factor, res.antiderivative], budget)?;
         res.antiderivative = simplify_identities(arena, scaled, budget)?.final_expr;
         return Ok(res);
@@ -287,7 +337,7 @@ fn integrate_single(
     }
 
     Err(QedxError::DomainError(
-        "no elementary antiderivative found in v0.3",
+        "no elementary antiderivative found",
     ))
 }
 
@@ -358,6 +408,53 @@ fn integrate_elementary(
                     steps: vec![String::from("power rule on linear base")],
                 }));
             }
+            // Match `1 / (c2*x^2 + c0)` -> arctan and `1 / sqrt(c0 - c2*x^2)` -> arcsin
+            if matches!(arena.node(e), ExprNode::Rat(r) if *r == ExactRat::from_i32(-1))
+                && let Some(p) = UniPoly::from_expr(arena, b, var, budget)?
+                && p.degree() == 2
+                && p.coeffs[1].is_zero()
+                && !p.coeffs[0].is_neg()
+                && !p.coeffs[0].is_zero()
+                && !p.coeffs[2].is_neg()
+            {
+                let c0 = &p.coeffs[0];
+                let c2 = &p.coeffs[2];
+                let c0_c2 = c0.mul(c2, budget)?;
+                let ratio = c2.div(c0, budget)?;
+                let s_prod = exact_sqrt_expr(arena, &c0_c2, budget)?;
+                let s_ratio = exact_sqrt_expr(arena, &ratio, budget)?;
+                let arg = arena.mul(vec![s_ratio, x], budget)?;
+                let at = arena.unary(UnaryOp::Atan, arg, budget)?;
+                let res = arena.div(at, s_prod, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "inverse_trig",
+                    steps: vec![String::from("int 1/(a^2 + c^2*x^2) dx = atan(c*x/a)/(a*c)")],
+                }));
+            }
+            if matches!(arena.node(e), ExprNode::Rat(r) if *r == ExactRat::from_i32(-1))
+                && let ExprNode::Unary(UnaryOp::Sqrt, inner) = arena.node(b).clone()
+                && let Some(p) = UniPoly::from_expr(arena, inner, var, budget)?
+                && p.degree() == 2
+                && p.coeffs[1].is_zero()
+                && !p.coeffs[0].is_neg()
+                && !p.coeffs[0].is_zero()
+                && p.coeffs[2].is_neg()
+            {
+                let c0 = &p.coeffs[0];
+                let c2_pos = p.coeffs[2].neg(budget)?;
+                let ratio = c2_pos.div(c0, budget)?;
+                let s_c2 = exact_sqrt_expr(arena, &c2_pos, budget)?;
+                let s_ratio = exact_sqrt_expr(arena, &ratio, budget)?;
+                let arg = arena.mul(vec![s_ratio, x], budget)?;
+                let asin_e = arena.unary(UnaryOp::Asin, arg, budget)?;
+                let res = arena.div(asin_e, s_c2, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "inverse_trig",
+                    steps: vec![String::from("int 1/sqrt(a^2 - c^2*x^2) dx = asin(c*x/a)/c")],
+                }));
+            }
             Ok(None)
         }
         ExprNode::Unary(UnaryOp::Sqrt, u) => {
@@ -407,6 +504,30 @@ fn integrate_elementary(
                     antiderivative: res,
                     method: "elementary",
                     steps: vec![String::from("int exp(a*x+b) dx = exp(a*x+b)/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Sinh, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let ch = arena.unary(UnaryOp::Cosh, u, budget)?;
+                let res = arena.div(ch, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "elementary",
+                    steps: vec![String::from("int sinh(a*x+b) dx = cosh(a*x+b)/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Cosh, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let sh = arena.unary(UnaryOp::Sinh, u, budget)?;
+                let res = arena.div(sh, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "elementary",
+                    steps: vec![String::from("int cosh(a*x+b) dx = sinh(a*x+b)/a")],
                 }));
             }
             Ok(None)
@@ -497,6 +618,193 @@ fn try_u_substitution(
         }
     }
     Ok(None)
+}
+
+fn exact_sqrt_expr(
+    arena: &mut ExprArena,
+    r: &ExactRat,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    let p = r.num();
+    let q = r.den();
+    let sp = p.isqrt(budget)?;
+    let sq = q.isqrt(budget)?;
+    if sp.mul(&sp, budget)? == p && sq.mul(&sq, budget)? == q {
+        arena.rat(ExactRat::new(sp, sq, budget)?, budget)
+    } else {
+        let re = arena.rat(r.clone(), budget)?;
+        arena.unary(UnaryOp::Sqrt, re, budget)
+    }
+}
+
+fn try_integrate_trig_power(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<IntegralResult>> {
+    let ExprNode::Pow(base, exp) = arena.node(expr).clone() else {
+        return Ok(None);
+    };
+    if !matches!(arena.node(exp), ExprNode::Rat(r) if *r == ExactRat::from_i32(2)) {
+        return Ok(None);
+    }
+    let (is_sin, u) = match arena.node(base).clone() {
+        ExprNode::Unary(UnaryOp::Sin, u) => (true, u),
+        ExprNode::Unary(UnaryOp::Cos, u) => (false, u),
+        _ => return Ok(None),
+    };
+    let Some((a, _)) = extract_linear_in(arena, u, var, budget)? else {
+        return Ok(None);
+    };
+    let x = arena.sym_var(var, budget)?;
+    let two = arena.int(2, budget)?;
+    let half_x = arena.div(x, two, budget)?;
+    let two_u = arena.mul(vec![two, u], budget)?;
+    let sin_2u = arena.unary(UnaryOp::Sin, two_u, budget)?;
+    let four = arena.int(4, budget)?;
+    let four_a = arena.mul(vec![four, a], budget)?;
+    let osc = arena.div(sin_2u, four_a, budget)?;
+    let antiderivative = if is_sin {
+        arena.sub(half_x, osc, budget)?
+    } else {
+        arena.add(vec![half_x, osc], budget)?
+    };
+    Ok(Some(IntegralResult {
+        antiderivative,
+        method: "trig_power_reduction",
+        steps: vec![String::from("apply half-angle identity for squared trig integral")],
+    }))
+}
+
+fn try_integrate_rational(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<IntegralResult>> {
+    let factors = match arena.node(expr).clone() {
+        ExprNode::Mul(fs) => fs,
+        _ => vec![expr],
+    };
+
+    let mut numer = UniPoly::constant(ExactRat::one());
+    let mut denom = UniPoly::constant(ExactRat::one());
+    for f in factors {
+        if let ExprNode::Pow(b, e) = arena.node(f).clone()
+            && let ExprNode::Rat(er) = arena.node(e).clone()
+            && er.is_int()
+            && er.is_neg()
+            && let Some(k) = er.num().to_i64().map(i64::unsigned_abs)
+            && k <= 8
+            && let Some(p) = UniPoly::from_expr(arena, b, var, budget)?
+        {
+            denom = denom.mul(&p.pow_u32(k as u32, budget)?, budget)?;
+            continue;
+        }
+        let Some(p) = UniPoly::from_expr(arena, f, var, budget)? else {
+            return Ok(None);
+        };
+        numer = numer.mul(&p, budget)?;
+    }
+
+    if denom.degree() == 0 {
+        return Ok(None);
+    }
+
+    let (quot, terms) = partial_fractions(&numer, &denom, budget)?;
+    let mut parts = Vec::new();
+    let x = arena.sym_var(var, budget)?;
+
+    // Integrate polynomial quotient `quot`
+    for (deg, c) in quot.coeffs.iter().enumerate() {
+        if c.is_zero() {
+            continue;
+        }
+        let new_exp = ExactInt::from_u64((deg + 1) as u64);
+        let new_coeff = c.div(&ExactRat::from_int(new_exp), budget)?;
+        let c_e = arena.rat(new_coeff, budget)?;
+        let x_pow = if deg + 1 == 1 {
+            x
+        } else {
+            let de = arena.int((deg + 1) as i64, budget)?;
+            arena.pow(x, de, budget)?
+        };
+        parts.push(arena.mul(vec![c_e, x_pow], budget)?);
+    }
+
+    for term in terms {
+        let d_deg = term.denom.degree();
+        let d_expr = term.denom.to_expr(arena, var, budget)?;
+        if d_deg == 1 {
+            // `denom` is monic linear: `x + c0`
+            let a_c = term.numer.coeffs.first().cloned().unwrap_or_else(ExactRat::zero);
+            if term.power == 1 {
+                let abs_d = arena.unary(UnaryOp::Abs, d_expr, budget)?;
+                let ln_d = arena.unary(UnaryOp::Ln, abs_d, budget)?;
+                let coeff_e = arena.rat(a_c, budget)?;
+                parts.push(arena.mul(vec![coeff_e, ln_d], budget)?);
+            } else {
+                let rem_pow = 1_i64 - i64::from(term.power);
+                let coeff = a_c.div(&ExactRat::from_i64(rem_pow), budget)?;
+                let coeff_e = arena.rat(coeff, budget)?;
+                let rem_pow_e = arena.int(rem_pow, budget)?;
+                let pow_e = arena.pow(d_expr, rem_pow_e, budget)?;
+                parts.push(arena.mul(vec![coeff_e, pow_e], budget)?);
+            }
+        } else if d_deg == 2 && term.power == 1 {
+            // Irreducible monic quadratic: x^2 + p*x + q, numer = B*x + C
+            let q_rat = &term.denom.coeffs[0];
+            let p_rat = &term.denom.coeffs[1];
+            let c_rat = term.numer.coeffs.first().cloned().unwrap_or_else(ExactRat::zero);
+            let b_rat = term.numer.coeffs.get(1).cloned().unwrap_or_else(ExactRat::zero);
+            let two = ExactRat::from_i32(2);
+            let four = ExactRat::from_i32(4);
+
+            if !b_rat.is_zero() {
+                let half_b = b_rat.div(&two, budget)?;
+                let half_b_e = arena.rat(half_b, budget)?;
+                let abs_q = arena.unary(UnaryOp::Abs, d_expr, budget)?;
+                let ln_q = arena.unary(UnaryOp::Ln, abs_q, budget)?;
+                parts.push(arena.mul(vec![half_b_e, ln_q], budget)?);
+            }
+
+            // D = C - B*p/2
+            let d_rem = c_rat.sub(&b_rat.mul(p_rat, budget)?.div(&two, budget)?, budget)?;
+            if !d_rem.is_zero() {
+                // w^2 = q - p^2/4 > 0
+                let w_sq = q_rat.sub(&p_rat.mul(p_rat, budget)?.div(&four, budget)?, budget)?;
+                if w_sq.is_neg() || w_sq.is_zero() {
+                    return Ok(None);
+                }
+                let w_expr = exact_sqrt_expr(arena, &w_sq, budget)?;
+                let half_p = p_rat.div(&two, budget)?;
+                let x_plus = if half_p.is_zero() {
+                    x
+                } else {
+                    let hp_e = arena.rat(half_p, budget)?;
+                    arena.add(vec![x, hp_e], budget)?
+                };
+                let arg = arena.div(x_plus, w_expr, budget)?;
+                let at = arena.unary(UnaryOp::Atan, arg, budget)?;
+                let d_e = arena.rat(d_rem, budget)?;
+                let scaled = arena.mul(vec![d_e, at], budget)?;
+                parts.push(arena.div(scaled, w_expr, budget)?);
+            }
+        } else {
+            return Ok(None);
+        }
+    }
+
+    if parts.is_empty() {
+        parts.push(arena.int(0, budget)?);
+    }
+    let anti = arena.add(parts, budget)?;
+    Ok(Some(IntegralResult {
+        antiderivative: anti,
+        method: "partial_fractions",
+        steps: vec![String::from("decompose rational integrand via partial fractions over Q")],
+    }))
 }
 
 fn try_by_parts(

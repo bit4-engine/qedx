@@ -31,6 +31,12 @@ pub enum UnaryOp {
     Sin,
     Cos,
     Tan,
+    Asin,
+    Acos,
+    Atan,
+    Sinh,
+    Cosh,
+    Tanh,
     Ln,
     Exp,
 }

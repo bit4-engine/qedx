@@ -15,6 +15,7 @@ pub mod kernel;
 pub mod linalg;
 pub mod num;
 pub mod num_theory;
+pub mod numeric;
 pub mod poly;
 pub mod proof;
 pub mod simplify;
@@ -41,14 +42,18 @@ pub use num_theory::{
     mod_inv, mod_pow, prime_factorize, solve_crt, solve_linear_congruence,
     solve_linear_diophantine,
 };
-pub use poly::{Factorization, UniPoly};
+pub use numeric::{
+    PlotSampleReport, eval_expr_f64, nintegrate_simpson, nroots_interval, ode_rk4_1st, ode_rk4_2nd,
+    sample_plot_2d,
+};
+pub use poly::{Factorization, PartialFractionTerm, UniPoly, partial_fractions};
 pub use proof::{
     InductionProof, InequalityProof, Prop, PropProofResult, SosTerm, parse_prop,
     prove_cauchy_schwarz, prove_poly_nonneg, prove_prop, prove_sum_induction,
 };
-pub use simplify::simplify;
+pub use simplify::{expand_expr, simplify};
 pub use solve::{
     Bound, EquationSolution, Interval, IntervalSet, QuadMethod, SolveResult, SolveStep,
-    extract_poly_deg3, solve_equation, solve_inequality,
+    extract_poly_deg3, solve_equation, solve_equation_complex, solve_inequality,
 };
 pub use step::{RuleId, Step, StepGraph, StepId, StepRelation, Verbosity};

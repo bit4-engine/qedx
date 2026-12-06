@@ -75,4 +75,11 @@ fn lenient_latex_boxed_shorthand_and_all_formatters() {
     verify_graph(&arena, &poly_g, &mut budget).unwrap();
     assert_eq!(format_expr(&arena, poly_g.final_expr, FormatKind::Plain), "3*x^2 - 7*x + 2");
     assert_eq!(format_expr(&arena, poly_g.final_expr, FormatKind::LaTeX), "3x^{2} - 7x + 2");
+
+    // True fraction rendering for negative integer powers
+    let frac_in = parse_expr("1/x + 1/x", ParseMode::Strict, &mut arena, &mut budget).unwrap();
+    let frac_g = simplify(&mut arena, frac_in, &mut budget).unwrap();
+    verify_graph(&arena, &frac_g, &mut budget).unwrap();
+    assert_eq!(format_expr(&arena, frac_g.final_expr, FormatKind::Plain), "2/x");
+    assert_eq!(format_expr(&arena, frac_g.final_expr, FormatKind::LaTeX), r"\frac{2}{x}");
 }

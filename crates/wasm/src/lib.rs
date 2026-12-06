@@ -3,6 +3,7 @@
 //! Browser WASM runtime (`qedx-wasm`, v0.1c) exposing stateful Bit4 `<c>...</c>` TIR execution.
 
 pub mod api;
+pub mod matrix_api;
 pub mod tir;
 
 use wasm_bindgen::prelude::*;
@@ -105,4 +106,40 @@ pub fn wasm_prove(kind: &str, input: &str) -> String {
 #[wasm_bindgen]
 pub fn wasm_factor(poly_str: &str, var: &str) -> String {
     api::factor_json(poly_str, var)
+}
+
+#[wasm_bindgen]
+pub fn wasm_matrix_op(op: &str, matrix_a: &str, extra_b: &str) -> String {
+    matrix_api::matrix_op_json(op, matrix_a, extra_b)
+}
+
+#[wasm_bindgen]
+pub fn wasm_expand(expr: &str) -> String {
+    api::expand_json(expr)
+}
+
+#[wasm_bindgen]
+pub fn wasm_partial_fractions(numer: &str, denom: &str, var: &str) -> String {
+    api::partial_fractions_json(numer, denom, var)
+}
+
+#[wasm_bindgen]
+pub fn wasm_solve_complex(eq_str: &str, var: &str) -> String {
+    api::solve_complex_json(eq_str, var)
+}
+
+#[wasm_bindgen]
+pub fn wasm_numeric(kind: &str, params: &str) -> String {
+    api::numeric_json(kind, params)
+}
+
+#[wasm_bindgen]
+pub fn wasm_plot_sample(
+    expr: &str,
+    params_str: &str,
+    xmin: f64,
+    xmax: f64,
+    samples: usize,
+) -> String {
+    api::plot_sample_json(expr, params_str, xmin, xmax, samples)
 }

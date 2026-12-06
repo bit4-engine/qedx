@@ -242,7 +242,17 @@ fn simplify_unary(
             ExprNode::Rat(r) => simplify_sqrt_rat(arena, cur, &r, budget, rec),
             _ => Ok(cur),
         },
-        UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tan | UnaryOp::Ln | UnaryOp::Exp => Ok(cur),
+        UnaryOp::Sin
+        | UnaryOp::Cos
+        | UnaryOp::Tan
+        | UnaryOp::Asin
+        | UnaryOp::Acos
+        | UnaryOp::Atan
+        | UnaryOp::Sinh
+        | UnaryOp::Cosh
+        | UnaryOp::Tanh
+        | UnaryOp::Ln
+        | UnaryOp::Exp => Ok(cur),
     }
 }
 
@@ -960,7 +970,105 @@ fn is_provably_nonneg(arena: &ExprArena, id: ExprId) -> bool {
     match arena.node(id) {
         ExprNode::Rat(r) => !r.is_neg(),
         ExprNode::Const(ConstKind::Pi | ConstKind::E) => true,
-        ExprNode::Unary(UnaryOp::Exp | UnaryOp::Abs | UnaryOp::Sqrt, _) => true,
+        ExprNode::Unary(UnaryOp::Exp | UnaryOp::Abs | UnaryOp::Sqrt | UnaryOp::Cosh, _) => true,
         _ => false,
     }
+}
+
+/// Distribute sums over products and non-negative integer powers (`<= 8`),
+/// then canonicalize the expanded form via [`simplify`].
+pub fn expand_expr(
+    arena: &mut ExprArena,
+    id: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    let raw = expand_dist_rec(arena, id, budget, 0)?;
+    Ok(simplify(arena, raw, budget)?.final_expr)
+}
+
+fn expand_dist_rec(
+    arena: &mut ExprArena,
+    id: ExprId,
+    budget: &mut Budget,
+    depth: u8,
+) -> QedxResult<ExprId> {
+    budget.consume(1)?;
+    if depth > 14 {
+        return Ok(id);
+    }
+    match arena.node(id).clone() {
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => Ok(id),
+        ExprNode::Unary(op, x) => {
+            let sx = expand_dist_rec(arena, x, budget, depth + 1)?;
+            arena.unary(op, sx, budget)
+        }
+        ExprNode::Add(terms) => {
+            let mut out = Vec::with_capacity(terms.len());
+            for t in terms {
+                out.push(expand_dist_rec(arena, t, budget, depth + 1)?);
+            }
+            arena.add(out, budget)
+        }
+        ExprNode::Mul(factors) => {
+            if factors.is_empty() {
+                return arena.int(1, budget);
+            }
+            let mut acc = expand_dist_rec(arena, factors[0], budget, depth + 1)?;
+            for &f in &factors[1..] {
+                let sf = expand_dist_rec(arena, f, budget, depth + 1)?;
+                acc = dist_mul_pair(arena, acc, sf, budget)?;
+            }
+            Ok(acc)
+        }
+        ExprNode::Pow(b, e) => {
+            let sb = expand_dist_rec(arena, b, budget, depth + 1)?;
+            if let ExprNode::Rat(er) = arena.node(e).clone()
+                && er.is_int()
+                && let Some(k) = er.num().to_i32()
+                && (0..=8).contains(&k)
+                && matches!(arena.node(sb), ExprNode::Add(_))
+            {
+                if k == 0 {
+                    return arena.int(1, budget);
+                }
+                let mut acc = sb;
+                for _ in 1..k {
+                    acc = dist_mul_pair(arena, acc, sb, budget)?;
+                }
+                return Ok(acc);
+            }
+            arena.pow(sb, e, budget)
+        }
+        ExprNode::Rel(op, l, r) => {
+            let sl = expand_dist_rec(arena, l, budget, depth + 1)?;
+            let sr = expand_dist_rec(arena, r, budget, depth + 1)?;
+            arena.rel(op, sl, sr, budget)
+        }
+    }
+}
+
+fn dist_mul_pair(
+    arena: &mut ExprArena,
+    a: ExprId,
+    b: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    let a_terms: Vec<ExprId> = match arena.node(a) {
+        ExprNode::Add(ts) => ts.clone(),
+        _ => vec![a],
+    };
+    let b_terms: Vec<ExprId> = match arena.node(b) {
+        ExprNode::Add(ts) => ts.clone(),
+        _ => vec![b],
+    };
+    if a_terms.len().saturating_mul(b_terms.len()) > 128 {
+        return arena.mul(vec![a, b], budget);
+    }
+    let mut prod_terms = Vec::with_capacity(a_terms.len() * b_terms.len());
+    for &at in &a_terms {
+        for &bt in &b_terms {
+            prod_terms.push(arena.mul(vec![at, bt], budget)?);
+        }
+    }
+    arena.add(prod_terms, budget)
 }

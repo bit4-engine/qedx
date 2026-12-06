@@ -5,11 +5,14 @@ use std::process;
 
 use qedx_chem::{balance_reaction, gibbs_free_energy, ph_weak_acid};
 use qedx_core::{
-    Bound, Budget, EquationSolution, ExactRat, ExprArena, ExprNode, InequalityProof, LimitPoint,
-    LimitValue, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity, diff, integrate, limit,
-    parse_prop, prove_poly_nonneg, prove_prop, prove_sum_induction, simplify_identities,
-    solve_equation, solve_inequality, taylor_series, verify_graph,
+    Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprNode, InequalityProof,
+    LimitPoint, LimitValue, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity, diff,
+    expand_expr, extended_gcd, integrate, is_prime, limit, nintegrate_simpson, nroots_interval,
+    parse_prop, partial_fractions, prime_factorize, prove_poly_nonneg, prove_prop,
+    prove_sum_induction, simplify_identities, solve_crt, solve_equation, solve_equation_complex,
+    solve_inequality, taylor_series, verify_graph,
 };
+use qedx_core::linalg::{LinearSolution, solve_linear_system};
 use qedx_gen::{DifficultyVec, Domain, GenConfig, generate_batch};
 use qedx_parse::{FormatKind, ParseMode, format_expr, format_step_graph, parse_expr};
 use qedx_phys::{
@@ -19,15 +22,24 @@ use qedx_phys::{
 use qedx_units::{DimVec, Unit, convert_rat, lookup_unit};
 use qedx_verify::{QtyTolerance, is_equiv_qty_str, is_equiv_str, score_math_steps};
 use qedx_wasm::TirSession;
+use qedx_wasm::matrix_api::{
+    format_matrix_plain, format_vec_plain, parse_exact_matrix, parse_rat_vector,
+};
 
 fn print_usage() {
     eprintln!(
-        "qedx-cli v0.3\n\
+        "qedx-cli v0.5\n\
          Usage:\n\
          \tqedx-cli eval \"<expr>\" [--mode strict|lenient] [--verbosity compact|standard|pedagogic] [--format plain|latex|json|chatml]\n\
          \tqedx-cli convert <value> <from_unit> <to_unit>\n\
-         \tqedx-cli solve \"<eq_or_ineq>\" [var] [--method formula|factor|square]\n\
+         \tqedx-cli solve \"<eq_or_ineq>\" [var] [--method formula|factor|square] [--complex]\n\
+         \tqedx-cli expand \"<expr>\"\n\
          \tqedx-cli factor \"<poly>\" [var]\n\
+         \tqedx-cli partial-fractions \"<numer>\" \"<denom>\" [var]\n\
+         \tqedx-cli matrix rref|det|inv|nullspace|transpose|eig \"<A>\" | matmul \"<A>\" \"<B>\" | linsolve \"<A>\" \"<b>\"\n\
+         \tqedx-cli nintegrate \"<expr>\" [var] <a> <b>\n\
+         \tqedx-cli nroots \"<expr>\" [var] <a> <b>\n\
+         \tqedx-cli numtheory prime <n> | factor <n> | xgcd <a> <b> | crt \"<a1 mod m1; a2 mod m2>\"\n\
          \tqedx-cli diff \"<expr>\" [var]\n\
          \tqedx-cli integrate \"<expr>\" [var]\n\
          \tqedx-cli limit \"<expr>\" <var> <point>\n\
@@ -64,6 +76,12 @@ fn main() {
         "gen" => run_gen(&args[2..]),
         "tir" => run_tir(&args[2..]),
         "factor" => run_factor(&args[2..]),
+        "expand" => run_expand(&args[2..]),
+        "partial-fractions" => run_partial_fractions(&args[2..]),
+        "matrix" => run_matrix(&args[2..]),
+        "nintegrate" => run_nintegrate(&args[2..]),
+        "nroots" => run_nroots(&args[2..]),
+        "numtheory" => run_numtheory(&args[2..]),
         "prove" => run_prove(&args[2..]),
         "chem-eq" => run_chem_eq(&args[2..]),
         "diff" => run_diff(&args[2..]),
@@ -236,10 +254,12 @@ fn run_solve(args: &[String]) {
     let expr_str = &args[0];
     let mut var_name = "x".to_string();
     let mut method = QuadMethod::QuadraticFormula;
+    let mut allow_complex = false;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--complex" => allow_complex = true,
             "--method" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -284,7 +304,12 @@ fn run_solve(args: &[String]) {
     };
 
     if op == RelOp::Eq {
-        match solve_equation(&mut arena, lhs, rhs, sym, method, &mut budget) {
+        let solved = if allow_complex {
+            solve_equation_complex(&mut arena, lhs, rhs, sym, method, &mut budget)
+        } else {
+            solve_equation(&mut arena, lhs, rhs, sym, method, &mut budget)
+        };
+        match solved {
             Ok(res) => {
                 println!("method: {}", res.method_used);
                 for st in &res.steps {
@@ -1095,5 +1120,251 @@ fn parse_rat_or_decimal(s: &str, budget: &mut Budget) -> Result<ExactRat, qedx_c
         ExactRat::new(num, den, budget)
     } else {
         ExactRat::from_decimal_str(s, budget)
+    }
+}
+
+fn run_expand(args: &[String]) {
+    if args.len() != 1 {
+        eprintln!("Usage: qedx-cli expand \"<expr>\"");
+        process::exit(2);
+    }
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let id = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap_or_else(|e| {
+        eprintln!("Parse error: {e}");
+        process::exit(1);
+    });
+    match expand_expr(&mut arena, id, &mut budget) {
+        Ok(out) => println!("{}", format_expr(&arena, out, FormatKind::Plain)),
+        Err(err) => {
+            eprintln!("Expand error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_partial_fractions(args: &[String]) {
+    if args.len() < 2 || args.len() > 3 {
+        eprintln!("Usage: qedx-cli partial-fractions \"<numer>\" \"<denom>\" [var]");
+        process::exit(2);
+    }
+    let var_name = args.get(2).map_or("x", String::as_str);
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let n_id = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap_or_else(|e| {
+        eprintln!("Parse error: {e}");
+        process::exit(1);
+    });
+    let d_id = parse_expr(&args[1], ParseMode::Lenient, &mut arena, &mut budget).unwrap_or_else(|e| {
+        eprintln!("Parse error: {e}");
+        process::exit(1);
+    });
+    let sym = arena.intern_sym(var_name);
+    let numer = UniPoly::from_expr(&arena, n_id, sym, &mut budget).unwrap().unwrap();
+    let denom = UniPoly::from_expr(&arena, d_id, sym, &mut budget).unwrap().unwrap();
+    match partial_fractions(&numer, &denom, &mut budget) {
+        Ok((quot, terms)) => {
+            let mut parts = Vec::new();
+            if !quot.is_zero() {
+                let q_id = quot.to_expr(&mut arena, sym, &mut budget).unwrap();
+                parts.push(format_expr(&arena, q_id, FormatKind::Plain));
+            }
+            for t in &terms {
+                let tn = t.numer.to_expr(&mut arena, sym, &mut budget).unwrap();
+                let td = t.denom.to_expr(&mut arena, sym, &mut budget).unwrap();
+                let np = format_expr(&arena, tn, FormatKind::Plain);
+                let dp = format_expr(&arena, td, FormatKind::Plain);
+                if t.power == 1 {
+                    parts.push(format!("({np})/({dp})"));
+                } else {
+                    parts.push(format!("({np})/({dp})^{}", t.power));
+                }
+            }
+            println!("{}", if parts.is_empty() { String::from("0") } else { parts.join(" + ") });
+        }
+        Err(err) => {
+            eprintln!("Partial fractions error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_matrix(args: &[String]) {
+    if args.len() < 2 {
+        eprintln!("Usage: qedx-cli matrix rref|det|inv|nullspace|transpose|eig \"<A>\" | matmul \"<A>\" \"<B>\" | linsolve \"<A>\" \"<b>\"");
+        process::exit(2);
+    }
+    let mut budget = Budget::default_native();
+    let a = parse_exact_matrix(&args[1], &mut budget).unwrap_or_else(|e| {
+        eprintln!("Matrix parse error: {e}");
+        process::exit(1);
+    });
+    match args[0].as_str() {
+        "rref" => match a.rref(&mut budget) {
+            Ok(res) => println!("rank = {}, rref = {}", res.pivots.len(), format_matrix_plain(&res.matrix)),
+            Err(err) => { eprintln!("Matrix error: {err}"); process::exit(1); }
+        },
+        "det" => match a.det(&mut budget) {
+            Ok(d) => println!("{d}"),
+            Err(err) => { eprintln!("Matrix error: {err}"); process::exit(1); }
+        },
+        "inv" => match a.inverse(&mut budget) {
+            Ok(Some(inv)) => println!("{}", format_matrix_plain(&inv)),
+            Ok(None) => println!("singular"),
+            Err(err) => { eprintln!("Matrix error: {err}"); process::exit(1); }
+        },
+        "transpose" => println!("{}", format_matrix_plain(&a.transpose())),
+        "nullspace" => match a.nullspace(&mut budget) {
+            Ok(basis) => {
+                let s: Vec<String> = basis.iter().map(|v| format_vec_plain(v)).collect();
+                println!("dim = {}, basis = [{}]", basis.len(), s.join(", "));
+            }
+            Err(err) => { eprintln!("Matrix error: {err}"); process::exit(1); }
+        },
+        "matmul" => {
+            if args.len() != 3 {
+                eprintln!("Usage: qedx-cli matrix matmul \"<A>\" \"<B>\"");
+                process::exit(2);
+            }
+            let b = parse_exact_matrix(&args[2], &mut budget).unwrap_or_else(|e| {
+                eprintln!("Matrix B parse error: {e}");
+                process::exit(1);
+            });
+            match a.matmul(&b, &mut budget) {
+                Ok(prod) => println!("{}", format_matrix_plain(&prod)),
+                Err(err) => { eprintln!("Matrix error: {err}"); process::exit(1); }
+            }
+        }
+        "linsolve" => {
+            if args.len() != 3 {
+                eprintln!("Usage: qedx-cli matrix linsolve \"<A>\" \"<b>\"");
+                process::exit(2);
+            }
+            let b = parse_rat_vector(&args[2], &mut budget).unwrap_or_else(|e| {
+                eprintln!("Vector b parse error: {e}");
+                process::exit(1);
+            });
+            match solve_linear_system(&a, &b, &mut budget) {
+                Ok(LinearSolution::Unique(v)) => println!("unique: {}", format_vec_plain(&v)),
+                Ok(LinearSolution::Infinite { particular, basis }) => {
+                    let bs: Vec<String> = basis.iter().map(|v| format_vec_plain(v)).collect();
+                    println!("infinite: {} + span({})", format_vec_plain(&particular), bs.join(", "));
+                }
+                Ok(LinearSolution::NoSolution) => println!("no solution"),
+                Err(err) => { eprintln!("Matrix error: {err}"); process::exit(1); }
+            }
+        }
+        "eig" => {
+            let mut arena = ExprArena::new();
+            let cp = a.characteristic_poly(&mut budget).unwrap();
+            let lam = arena.intern_sym("lambda");
+            let cp_id = cp.to_expr(&mut arena, lam, &mut budget).unwrap();
+            println!("char_poly(lambda) = {}", format_expr(&arena, cp_id, FormatKind::Plain));
+            match a.eigenvalues(&mut arena, &mut budget) {
+                Ok(EquationSolution::Roots(roots)) => {
+                    let s: Vec<String> = roots.iter().map(|&r| format_expr(&arena, r, FormatKind::Plain)).collect();
+                    println!("eigenvalues = {{{}}}", s.join(", "));
+                }
+                Ok(EquationSolution::NoRealSolution) => println!("no real eigenvalues"),
+                Ok(EquationSolution::AllReals) => println!("all reals"),
+                Err(err) => { eprintln!("Eigenvalue error: {err}"); process::exit(1); }
+            }
+        }
+        other => {
+            eprintln!("Unknown matrix op: {other}");
+            process::exit(2);
+        }
+    }
+}
+
+fn run_nintegrate(args: &[String]) {
+    let (expr_s, var_name, a_s, b_s) = match args {
+        [e, a, b] => (e.as_str(), "x", a.as_str(), b.as_str()),
+        [e, v, a, b] => (e.as_str(), v.as_str(), a.as_str(), b.as_str()),
+        _ => {
+            eprintln!("Usage: qedx-cli nintegrate \"<expr>\" [var] <a> <b>");
+            process::exit(2);
+        }
+    };
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(expr_s, ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let var = arena.intern_sym(var_name);
+    let a: f64 = a_s.parse().unwrap();
+    let b: f64 = b_s.parse().unwrap();
+    match nintegrate_simpson(&arena, expr, var, a, b, 1e-7, &mut budget) {
+        Ok(val) => println!("{val}"),
+        Err(err) => { eprintln!("Numeric integration error: {err}"); process::exit(1); }
+    }
+}
+
+fn run_nroots(args: &[String]) {
+    let (expr_s, var_name, a_s, b_s) = match args {
+        [e, a, b] => (e.as_str(), "x", a.as_str(), b.as_str()),
+        [e, v, a, b] => (e.as_str(), v.as_str(), a.as_str(), b.as_str()),
+        _ => {
+            eprintln!("Usage: qedx-cli nroots \"<expr>\" [var] <a> <b>");
+            process::exit(2);
+        }
+    };
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(expr_s, ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let var = arena.intern_sym(var_name);
+    let a: f64 = a_s.parse().unwrap();
+    let b: f64 = b_s.parse().unwrap();
+    match nroots_interval(&arena, expr, var, a, b, 400, &mut budget) {
+        Ok(roots) => {
+            let s: Vec<String> = roots.iter().map(|r| format!("{r}")).collect();
+            println!("{{{}}}", s.join(", "));
+        }
+        Err(err) => { eprintln!("Numeric roots error: {err}"); process::exit(1); }
+    }
+}
+
+fn run_numtheory(args: &[String]) {
+    if args.len() < 2 {
+        eprintln!("Usage: qedx-cli numtheory prime <n> | factor <n> | xgcd <a> <b> | crt \"<a1 mod m1; a2 mod m2>\"");
+        process::exit(2);
+    }
+    let mut budget = Budget::default_native();
+    match args[0].as_str() {
+        "prime" => {
+            let n = ExactInt::from_str_radix10(&args[1], &mut budget).unwrap();
+            println!("{}", is_prime(&n, &mut budget).unwrap());
+        }
+        "factor" => {
+            let n = ExactInt::from_str_radix10(&args[1], &mut budget).unwrap();
+            let fs = prime_factorize(&n, &mut budget).unwrap();
+            let s: Vec<String> = fs
+                .iter()
+                .map(|(p, e)| if *e == 1 { p.to_string() } else { format!("{p}^{e}") })
+                .collect();
+            println!("{}", if s.is_empty() { String::from("1") } else { s.join(" * ") });
+        }
+        "xgcd" if args.len() == 3 => {
+            let a = ExactInt::from_str_radix10(&args[1], &mut budget).unwrap();
+            let b = ExactInt::from_str_radix10(&args[2], &mut budget).unwrap();
+            let eg = extended_gcd(&a, &b, &mut budget).unwrap();
+            println!("gcd = {}, x = {}, y = {}", eg.g, eg.x, eg.y);
+        }
+        "crt" => {
+            let mut congs = Vec::new();
+            for part in args[1].split([';', ',']).map(str::trim).filter(|s| !s.is_empty()) {
+                let (a_s, m_s) = part.split_once("mod").expect("expected 'a mod m'");
+                congs.push((
+                    ExactInt::from_str_radix10(a_s.trim(), &mut budget).unwrap(),
+                    ExactInt::from_str_radix10(m_s.trim(), &mut budget).unwrap(),
+                ));
+            }
+            match solve_crt(&congs, &mut budget).unwrap() {
+                Some(sol) => println!("x = {} (mod {})", sol.remainder, sol.modulus),
+                None => println!("no solution"),
+            }
+        }
+        _ => {
+            eprintln!("Invalid numtheory arguments");
+            process::exit(2);
+        }
     }
 }

@@ -1,7 +1,8 @@
 use qedx_core::{
-    Budget, Constraint, ExactRat, ExprArena, InequalityProof, PropProofResult, UniPoly, Verbosity,
-    parse_prop, prove_poly_nonneg, prove_prop, prove_sum_induction, simplify_identities,
-    verify_graph,
+    Budget, Constraint, EquationSolution, ExactRat, ExprArena, InequalityProof, PropProofResult,
+    QuadMethod, UniPoly, Verbosity, expand_expr, nintegrate_simpson, nroots_interval, ode_rk4_1st,
+    ode_rk4_2nd, parse_prop, partial_fractions, prove_poly_nonneg, prove_prop, prove_sum_induction,
+    sample_plot_2d, simplify_identities, solve_equation_complex, verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
@@ -36,18 +37,18 @@ pub fn json_escape(s: &str) -> String {
     out
 }
 
-fn json_str(s: &str) -> String {
+pub(crate) fn json_str(s: &str) -> String {
     format!("\"{}\"", json_escape(s))
 }
 
-fn json_opt_str(s: Option<&str>) -> String {
+pub(crate) fn json_opt_str(s: Option<&str>) -> String {
     match s {
         Some(v) => json_str(v),
         None => String::from("null"),
     }
 }
 
-fn try_latex(expr_str: &str) -> Option<String> {
+pub(crate) fn try_latex(expr_str: &str) -> Option<String> {
     let mut arena = ExprArena::new();
     let mut budget = Budget::default_wasm();
     let id = parse_expr(expr_str, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
@@ -101,14 +102,19 @@ pub fn eval_detailed_json(expr: &str, verbosity_str: &str) -> String {
 
     let visible_steps = graph.steps_for_verbosity(verbosity);
     let mut steps_json = String::from("[");
-    for (idx, s) in visible_steps.iter().enumerate() {
-        if idx > 0 {
-            steps_json.push(',');
-        }
+    let mut first_step = true;
+    for s in visible_steps {
         let b_plain = format_expr(&arena, s.before, FormatKind::Plain);
         let b_latex = format_expr(&arena, s.before, FormatKind::LaTeX);
         let a_plain = format_expr(&arena, s.after, FormatKind::Plain);
         let a_latex = format_expr(&arena, s.after, FormatKind::LaTeX);
+        if verbosity != Verbosity::Pedagogic && b_plain == a_plain && b_latex == a_latex {
+            continue;
+        }
+        if !first_step {
+            steps_json.push(',');
+        }
+        first_step = false;
         steps_json.push_str(&format!(
             "{{\"id\":{},\"rule\":{},\"before_plain\":{},\"before_latex\":{},\"after_plain\":{},\"after_latex\":{},\"note\":{},\"cost\":{}}}",
             s.id.0,
@@ -841,4 +847,403 @@ pub fn chem_eq_json(kind: &str, params: &str) -> String {
 #[cfg(not(feature = "chem"))]
 pub fn chem_eq_json(_kind: &str, _params: &str) -> String {
     String::from("{\"ok\":false,\"error\":\"chem feature disabled\"}")
+}
+
+pub fn expand_json(expr_str: &str) -> String {
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+    let root = match parse_expr(expr_str, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    match expand_expr(&mut arena, root, &mut budget) {
+        Ok(expanded) => {
+            let plain = format_expr(&arena, expanded, FormatKind::Plain);
+            let latex = format_expr(&arena, expanded, FormatKind::LaTeX);
+            format!(
+                "{{\"ok\":true,\"plain\":{},\"latex\":{}}}",
+                json_str(&plain),
+                json_str(&latex)
+            )
+        }
+        Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    }
+}
+
+pub fn partial_fractions_json(numer_str: &str, denom_str: &str, var: &str) -> String {
+    let var_name = if var.trim().is_empty() { "x" } else { var.trim() };
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+    let n_id = match parse_expr(numer_str, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let d_id = match parse_expr(denom_str, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let sym = arena.intern_sym(var_name);
+    let numer = match UniPoly::from_expr(&arena, n_id, sym, &mut budget) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return format!(
+                "{{\"ok\":false,\"error\":{}}}",
+                json_str(&format!("numerator is not a univariate polynomial in '{var_name}'"))
+            );
+        }
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let denom = match UniPoly::from_expr(&arena, d_id, sym, &mut budget) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return format!(
+                "{{\"ok\":false,\"error\":{}}}",
+                json_str(&format!("denominator is not a univariate polynomial in '{var_name}'"))
+            );
+        }
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    match partial_fractions(&numer, &denom, &mut budget) {
+        Ok((quot, terms)) => {
+            let mut plain_parts: Vec<String> = Vec::new();
+            let mut latex_parts: Vec<String> = Vec::new();
+            if !quot.is_zero()
+                && let Ok(q_id) = quot.to_expr(&mut arena, sym, &mut budget)
+            {
+                plain_parts.push(format_expr(&arena, q_id, FormatKind::Plain));
+                latex_parts.push(format_expr(&arena, q_id, FormatKind::LaTeX));
+            }
+            let mut term_json = Vec::new();
+            for t in &terms {
+                let (Ok(tn_id), Ok(td_id)) = (
+                    t.numer.to_expr(&mut arena, sym, &mut budget),
+                    t.denom.to_expr(&mut arena, sym, &mut budget),
+                ) else {
+                    continue;
+                };
+                let np = format_expr(&arena, tn_id, FormatKind::Plain);
+                let nl = format_expr(&arena, tn_id, FormatKind::LaTeX);
+                let dp = format_expr(&arena, td_id, FormatKind::Plain);
+                let dl = format_expr(&arena, td_id, FormatKind::LaTeX);
+                let tp = if t.power == 1 {
+                    format!("({np})/({dp})")
+                } else {
+                    format!("({np})/({dp})^{}", t.power)
+                };
+                let tl = if t.power == 1 {
+                    format!("\\frac{{{nl}}}{{{dl}}}")
+                } else {
+                    format!("\\frac{{{nl}}}{{({dl})^{}}}", t.power)
+                };
+                plain_parts.push(tp.clone());
+                latex_parts.push(tl.clone());
+                term_json.push(format!(
+                    "{{\"power\":{},\"plain\":{},\"latex\":{}}}",
+                    t.power,
+                    json_str(&tp),
+                    json_str(&tl)
+                ));
+            }
+            let combined_plain = if plain_parts.is_empty() {
+                String::from("0")
+            } else {
+                plain_parts.join(" + ")
+            };
+            let combined_latex = if latex_parts.is_empty() {
+                String::from("0")
+            } else {
+                latex_parts.join(" + ")
+            };
+            format!(
+                "{{\"ok\":true,\"plain\":{},\"latex\":{},\"terms\":[{}]}}",
+                json_str(&combined_plain),
+                json_str(&combined_latex),
+                term_json.join(",")
+            )
+        }
+        Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    }
+}
+
+pub fn solve_complex_json(eq_str: &str, var: &str) -> String {
+    let var_name = if var.trim().is_empty() { "x" } else { var.trim() };
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+    let (lhs_s, rhs_s) = match eq_str.split_once('=') {
+        Some((l, r)) => (l.trim(), r.trim()),
+        None => (eq_str.trim(), "0"),
+    };
+    let lhs = match parse_expr(lhs_s, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let rhs = match parse_expr(rhs_s, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let sym = arena.intern_sym(var_name);
+    match solve_equation_complex(&mut arena, lhs, rhs, sym, QuadMethod::QuadraticFormula, &mut budget) {
+        Ok(res) => {
+            let (status, rp, rl) = match res.solution {
+                EquationSolution::Roots(roots) => {
+                    let rp: Vec<String> = roots
+                        .iter()
+                        .map(|&r| json_str(&format_expr(&arena, r, FormatKind::Plain)))
+                        .collect();
+                    let rl: Vec<String> = roots
+                        .iter()
+                        .map(|&r| json_str(&format_expr(&arena, r, FormatKind::LaTeX)))
+                        .collect();
+                    ("roots", rp, rl)
+                }
+                EquationSolution::AllReals => ("all_reals", Vec::new(), Vec::new()),
+                EquationSolution::NoRealSolution => ("no_solution", Vec::new(), Vec::new()),
+            };
+            let steps: Vec<String> = res
+                .steps
+                .iter()
+                .map(|s| json_str(&s.description))
+                .collect();
+            format!(
+                "{{\"ok\":true,\"status\":{},\"method\":{},\"roots_plain\":[{}],\"roots_latex\":[{}],\"steps\":[{}]}}",
+                json_str(status),
+                json_str(res.method_used),
+                rp.join(","),
+                rl.join(","),
+                steps.join(",")
+            )
+        }
+        Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    }
+}
+
+pub fn numeric_json(kind: &str, params: &str) -> String {
+    let parts: Vec<&str> = if params.contains(';') {
+        params.split(';').map(str::trim).filter(|s| !s.is_empty()).collect()
+    } else {
+        params.split(',').map(str::trim).filter(|s| !s.is_empty()).collect()
+    };
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "nintegrate" => {
+            let (expr_s, var_s, a_s, b_s, tol_s) = match parts.as_slice() {
+                [e, a, b] => (*e, "x", *a, *b, "1e-7"),
+                [e, v, a, b] => (*e, *v, *a, *b, "1e-7"),
+                [e, v, a, b, tol] => (*e, *v, *a, *b, *tol),
+                _ => {
+                    return format!(
+                        "{{\"ok\":false,\"error\":{}}}",
+                        json_str("nintegrate expects 'expr; [var;] a; b [; tol]'")
+                    );
+                }
+            };
+            let expr = match parse_expr(expr_s, ParseMode::Lenient, &mut arena, &mut budget) {
+                Ok(id) => id,
+                Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            };
+            let var = arena.intern_sym(var_s);
+            let (Ok(a), Ok(b), Ok(tol)) = (
+                a_s.parse::<f64>(),
+                b_s.parse::<f64>(),
+                tol_s.parse::<f64>(),
+            ) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid numeric bounds/tol"));
+            };
+            match nintegrate_simpson(&arena, expr, var, a, b, tol, &mut budget) {
+                Ok(val) => format!("{{\"ok\":true,\"kind\":\"nintegrate\",\"value\":{val}}}"),
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "nroots" => {
+            let (expr_s, var_s, a_s, b_s, samples) = match parts.as_slice() {
+                [e, a, b] => (*e, "x", *a, *b, 400usize),
+                [e, v, a, b] => (*e, *v, *a, *b, 400usize),
+                [e, v, a, b, s] => (*e, *v, *a, *b, s.parse::<usize>().unwrap_or(400)),
+                _ => {
+                    return format!(
+                        "{{\"ok\":false,\"error\":{}}}",
+                        json_str("nroots expects 'expr; [var;] a; b'")
+                    );
+                }
+            };
+            let expr = match parse_expr(expr_s, ParseMode::Lenient, &mut arena, &mut budget) {
+                Ok(id) => id,
+                Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            };
+            let var = arena.intern_sym(var_s);
+            let (Ok(a), Ok(b)) = (a_s.parse::<f64>(), b_s.parse::<f64>()) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid numeric interval"));
+            };
+            match nroots_interval(&arena, expr, var, a, b, samples, &mut budget) {
+                Ok(roots) => {
+                    let rs: Vec<String> = roots.iter().map(|r| format!("{r}")).collect();
+                    format!("{{\"ok\":true,\"kind\":\"nroots\",\"roots\":[{}]}}", rs.join(","))
+                }
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "rk4_1" => {
+            if parts.len() != 7 {
+                return format!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    json_str("rk4_1 expects 'rhs; t_var; y_var; t0; y0; t1; steps'")
+                );
+            }
+            let rhs = match parse_expr(parts[0], ParseMode::Lenient, &mut arena, &mut budget) {
+                Ok(id) => id,
+                Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            };
+            let t_sym = arena.intern_sym(parts[1]);
+            let y_sym = arena.intern_sym(parts[2]);
+            let (Ok(t0), Ok(y0), Ok(t1), Ok(steps)) = (
+                parts[3].parse::<f64>(),
+                parts[4].parse::<f64>(),
+                parts[5].parse::<f64>(),
+                parts[6].parse::<usize>(),
+            ) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid RK4 numeric parameter"));
+            };
+            match ode_rk4_1st(&arena, rhs, t_sym, y_sym, t0, y0, t1, steps, &mut budget) {
+                Ok(pts) => {
+                    let ps: Vec<String> = pts.iter().map(|(t, y)| format!("[{t},{y}]")).collect();
+                    format!("{{\"ok\":true,\"kind\":\"rk4_1\",\"points\":[{}]}}", ps.join(","))
+                }
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "rk4_2" => {
+            if parts.len() != 9 {
+                return format!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    json_str("rk4_2 expects 'rhs; t_var; y_var; v_var; t0; y0; v0; t1; steps'")
+                );
+            }
+            let rhs = match parse_expr(parts[0], ParseMode::Lenient, &mut arena, &mut budget) {
+                Ok(id) => id,
+                Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            };
+            let t_sym = arena.intern_sym(parts[1]);
+            let y_sym = arena.intern_sym(parts[2]);
+            let v_sym = arena.intern_sym(parts[3]);
+            let (Ok(t0), Ok(y0), Ok(v0), Ok(t1), Ok(steps)) = (
+                parts[4].parse::<f64>(),
+                parts[5].parse::<f64>(),
+                parts[6].parse::<f64>(),
+                parts[7].parse::<f64>(),
+                parts[8].parse::<usize>(),
+            ) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid RK4 numeric parameter"));
+            };
+            match ode_rk4_2nd(&arena, rhs, t_sym, y_sym, v_sym, t0, y0, v0, t1, steps, &mut budget) {
+                Ok(pts) => {
+                    let ps: Vec<String> = pts
+                        .iter()
+                        .map(|(t, y, v)| format!("[{t},{y},{v}]"))
+                        .collect();
+                    format!("{{\"ok\":true,\"kind\":\"rk4_2\",\"points\":[{}]}}", ps.join(","))
+                }
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        other => format!(
+            "{{\"ok\":false,\"error\":{}}}",
+            json_str(&format!("unknown numeric op '{other}'"))
+        ),
+    }
+}
+
+pub fn plot_sample_json(
+    expr_str: &str,
+    params_str: &str,
+    xmin: f64,
+    xmax: f64,
+    samples: usize,
+) -> String {
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+
+    let clean_expr = if let Some((lhs, rhs)) = expr_str.split_once('=') {
+        let l = lhs.trim();
+        if matches!(l, "y" | "f(x)" | "g(x)" | "h(x)") {
+            rhs.trim()
+        } else {
+            expr_str.trim()
+        }
+    } else {
+        expr_str.trim()
+    };
+
+    let expr = match parse_expr(clean_expr, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let x_sym = arena.intern_sym("x");
+    let latex = format_expr(&arena, expr, FormatKind::LaTeX);
+
+    let free_syms = arena.free_vars(expr);
+    let mut free_params = Vec::new();
+    for sym in free_syms {
+        if sym != x_sym {
+            free_params.push(json_str(arena.sym_name(sym)));
+        }
+    }
+
+    let mut bound_params = Vec::new();
+    if !params_str.trim().is_empty() {
+        for item in params_str
+            .split([';', ','])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let Some((k, v)) = item.split_once('=') else {
+                continue;
+            };
+            if let Ok(val) = v.trim().parse::<f64>()
+                && val.is_finite()
+            {
+                let sym = arena.intern_sym(k.trim());
+                bound_params.push((sym, val));
+            }
+        }
+    }
+
+    match sample_plot_2d(&mut arena, expr, x_sym, &bound_params, xmin, xmax, samples, &mut budget) {
+        Ok(rep) => {
+            let segments: Vec<String> = rep
+                .segments
+                .iter()
+                .map(|seg| {
+                    let pts: Vec<String> = seg.iter().map(|(x, y)| format!("[{x},{y}]")).collect();
+                    format!("[{}]", pts.join(","))
+                })
+                .collect();
+            let roots: Vec<String> = rep.roots.iter().map(|r| format!("{r}")).collect();
+            let extrema: Vec<String> = rep
+                .extrema
+                .iter()
+                .map(|(x, y)| format!("[{x},{y}]"))
+                .collect();
+            let poles: Vec<String> = rep.poles.iter().map(|p| format!("{p}")).collect();
+            let holes: Vec<String> = rep.holes.iter().map(|(x, y)| format!("[{x},{y}]")).collect();
+
+            format!(
+                "{{\"ok\":true,\"latex\":{},\"free_params\":[{}],\"segments\":[{}],\"roots\":[{}],\"extrema\":[{}],\"poles\":[{}],\"holes\":[{}]}}",
+                json_str(&latex),
+                free_params.join(","),
+                segments.join(","),
+                roots.join(","),
+                extrema.join(","),
+                poles.join(","),
+                holes.join(",")
+            )
+        }
+        Err(err) => format!(
+            "{{\"ok\":false,\"error\":{},\"latex\":{},\"free_params\":[{}]}}",
+            json_str(&err.to_string()),
+            json_str(&latex),
+            free_params.join(",")
+        ),
+    }
 }

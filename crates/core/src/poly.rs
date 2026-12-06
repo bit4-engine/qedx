@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use crate::ast::{ExprArena, ExprId, ExprNode, SymId, UnaryOp};
 use crate::budget::Budget;
 use crate::error::{QedxError, QedxResult};
+use crate::linalg::{ExactMatrix, LinearSolution, solve_linear_system};
 use crate::num::{ExactInt, ExactRat};
 use crate::num_theory::lcm;
 
@@ -20,6 +21,14 @@ pub struct UniPoly {
 pub struct Factorization {
     pub content: ExactRat,
     pub factors: Vec<(UniPoly, u32)>,
+}
+
+/// Single partial-fraction term `numer / denom^power` where `deg(numer) < deg(denom)` and `denom` is monic irreducible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialFractionTerm {
+    pub numer: UniPoly,
+    pub denom: UniPoly,
+    pub power: u32,
 }
 
 impl UniPoly {
@@ -482,6 +491,101 @@ impl Factorization {
         }
         parts.join("*")
     }
+}
+
+/// Exact rational partial-fraction decomposition of `numer(x) / denom(x)` over Q.
+/// Returns `(quotient, terms)` such that `numer / denom = quotient + sum(t.numer / t.denom^t.power)`.
+pub fn partial_fractions(
+    numer: &UniPoly,
+    denom: &UniPoly,
+    budget: &mut Budget,
+) -> QedxResult<(UniPoly, Vec<PartialFractionTerm>)> {
+    if denom.is_zero() {
+        return Err(QedxError::DivisionByZero);
+    }
+    let (quot, rem) = numer.div_rem(denom, budget)?;
+    if rem.is_zero() || denom.degree() == 0 {
+        if rem.is_zero() {
+            return Ok((quot, Vec::new()));
+        }
+        let inv = denom.leading_coeff().inv(budget)?;
+        let scaled = rem.scale(&inv, budget)?;
+        let extra = quot.add(&scaled, budget)?;
+        return Ok((extra, Vec::new()));
+    }
+
+    let fact = denom.factor_over_q(budget)?;
+    let n_deg = denom.degree();
+    if n_deg > 16 {
+        return Err(QedxError::DomainError(
+            "partial fraction degree exceeds bound (16)",
+        ));
+    }
+
+    let mut basis_polys: Vec<UniPoly> = Vec::with_capacity(n_deg);
+    for (f_irred, mult) in &fact.factors {
+        let d_f = f_irred.degree();
+        let mut f_pow = UniPoly::constant(ExactRat::one());
+        for _pow_k in 1..=*mult {
+            f_pow = f_pow.mul(f_irred, budget)?;
+            let (cofactor, _) = denom.div_rem(&f_pow, budget)?;
+            for j in 0..d_f {
+                let mut shifted_coeffs = vec![ExactRat::zero(); j];
+                shifted_coeffs.extend_from_slice(&cofactor.coeffs);
+                basis_polys.push(UniPoly::from_coeffs(shifted_coeffs));
+            }
+        }
+    }
+
+    if basis_polys.len() != n_deg {
+        return Ok((
+            quot,
+            vec![PartialFractionTerm {
+                numer: rem,
+                denom: denom.clone(),
+                power: 1,
+            }],
+        ));
+    }
+
+    let mut mat = ExactMatrix::zeros(n_deg, n_deg);
+    for (col_idx, bp) in basis_polys.iter().enumerate() {
+        for row_idx in 0..n_deg {
+            let val = bp.coeffs.get(row_idx).cloned().unwrap_or_else(ExactRat::zero);
+            mat.set(row_idx, col_idx, val);
+        }
+    }
+    let rhs: Vec<ExactRat> = (0..n_deg)
+        .map(|row| rem.coeffs.get(row).cloned().unwrap_or_else(ExactRat::zero))
+        .collect();
+
+    let coeffs = match solve_linear_system(&mat, &rhs, budget)? {
+        LinearSolution::Unique(sol) => sol,
+        _ => {
+            return Err(QedxError::DomainError(
+                "partial fraction system failed uniqueness check",
+            ));
+        }
+    };
+
+    let mut out_terms = Vec::new();
+    let mut cursor = 0usize;
+    for (f_irred, mult) in &fact.factors {
+        let d_f = f_irred.degree();
+        for pow_k in 1..=*mult {
+            let slice = &coeffs[cursor..cursor + d_f];
+            cursor += d_f;
+            let num_poly = UniPoly::from_coeffs(slice.to_vec());
+            if !num_poly.is_zero() {
+                out_terms.push(PartialFractionTerm {
+                    numer: num_poly,
+                    denom: f_irred.clone(),
+                    power: pow_k,
+                });
+            }
+        }
+    }
+    Ok((quot, out_terms))
 }
 
 fn push_factor(out: &mut Vec<(UniPoly, u32)>, poly: UniPoly, mult: u32) {

@@ -1,14 +1,14 @@
 {
   "name": "qedx-web",
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "private": true,
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
-    "build:wasm": "cargo build --manifest-path ../Cargo.toml -p qedx-wasm --target wasm32-unknown-unknown --profile wasm-release && wasm-bindgen ../target/wasm32-unknown-unknown/wasm-release/qedx_wasm.wasm --target web --out-dir src/wasm && ((command -v wasm-opt >/dev/null && wasm-opt -Oz src/wasm/qedx_wasm_bg.wasm -o src/wasm/qedx_wasm_bg.wasm) || true)"
+    "build:wasm": "cargo build --manifest-path ../Cargo.toml -p qedx-wasm --target wasm32-unknown-unknown --profile wasm-release && wasm-bindgen ../target/wasm32-unknown-unknown/wasm-release/qedx_wasm.wasm --target web --out-dir src/wasm --remove-name-section --remove-producers-section && ((command -v wasm-opt >/dev/null && wasm-opt -Oz src/wasm/qedx_wasm_bg.wasm -o src/wasm/qedx_wasm_bg.wasm) || true)"
   },
   "dependencies": {
     "@astrojs/react": "^4.4.2",

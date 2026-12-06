@@ -67,7 +67,25 @@ pub fn tokenize(input: &str, mode: ParseMode) -> Result<Vec<Token>, ParseError> 
 }
 
 fn is_func_name(name: &str) -> bool {
-    matches!(name, "sqrt" | "abs" | "sin" | "cos" | "tan" | "ln" | "exp")
+    matches!(
+        name,
+        "sqrt"
+            | "abs"
+            | "sin"
+            | "cos"
+            | "tan"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "arcsin"
+            | "arccos"
+            | "arctan"
+            | "sinh"
+            | "cosh"
+            | "tanh"
+            | "ln"
+            | "exp"
+    )
 }
 
 fn needs_implicit_mul(prev: &TokenKind, next: &TokenKind) -> bool {
@@ -312,7 +330,20 @@ fn tokenize_slice(
                             pos: base_offset + i,
                         });
                     }
-                    "sin" | "cos" | "tan" | "ln" | "exp" => {
+                    "sin"
+                    | "cos"
+                    | "tan"
+                    | "asin"
+                    | "acos"
+                    | "atan"
+                    | "arcsin"
+                    | "arccos"
+                    | "arctan"
+                    | "sinh"
+                    | "cosh"
+                    | "tanh"
+                    | "ln"
+                    | "exp" => {
                         out.push(Token {
                             kind: TokenKind::Ident(cmd.to_string()),
                             pos,

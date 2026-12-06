@@ -74,6 +74,38 @@ impl ExactMatrix {
         self.data[r * self.cols + c] = val;
     }
 
+    /// Return the matrix transpose `self^T`.
+    pub fn transpose(&self) -> Self {
+        let mut out = Self::zeros(self.cols, self.rows);
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                out.set(c, r, self.get(r, c).clone());
+            }
+        }
+        out
+    }
+
+    /// Exact rational matrix product `self * rhs`.
+    pub fn matmul(&self, rhs: &Self, budget: &mut Budget) -> QedxResult<Self> {
+        if self.cols != rhs.rows {
+            return Err(QedxError::InvalidExpression(
+                "matrix dimensions incompatible for multiplication",
+            ));
+        }
+        let mut out = Self::zeros(self.rows, rhs.cols);
+        for r in 0..self.rows {
+            for c in 0..rhs.cols {
+                let mut acc = ExactRat::zero();
+                for k in 0..self.cols {
+                    let prod = self.get(r, k).mul(rhs.get(k, c), budget)?;
+                    acc = acc.add(&prod, budget)?;
+                }
+                out.set(r, c, acc);
+            }
+        }
+        Ok(out)
+    }
+
     /// Exact rational Gauss-Jordan Reduced Row Echelon Form (RREF) recording all row operations.
     pub fn rref(&self, budget: &mut Budget) -> QedxResult<RrefResult> {
         let mut m = self.clone();

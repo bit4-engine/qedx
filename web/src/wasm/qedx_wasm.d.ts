@@ -20,13 +20,25 @@ export function wasm_eval(expr: string): string;
 
 export function wasm_eval_detailed(expr: string, verbosity: string): string;
 
+export function wasm_expand(expr: string): string;
+
 export function wasm_factor(poly_str: string, _var: string): string;
 
 export function wasm_is_equiv(lhs: string, rhs: string): boolean;
 
+export function wasm_matrix_op(op: string, matrix_a: string, extra_b: string): string;
+
+export function wasm_numeric(kind: string, params: string): string;
+
+export function wasm_partial_fractions(numer: string, denom: string, _var: string): string;
+
+export function wasm_plot_sample(expr: string, params_str: string, xmin: number, xmax: number, samples: number): string;
+
 export function wasm_prove(kind: string, input: string): string;
 
 export function wasm_score_prm(steps_text: string): string;
+
+export function wasm_solve_complex(eq_str: string, _var: string): string;
 
 export function wasm_solve_ode(kind: string, params: string): string;
 
@@ -44,10 +56,16 @@ export interface InitOutput {
     readonly wasm_equiv_detailed_mode: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasm_eval: (a: number, b: number) => [number, number];
     readonly wasm_eval_detailed: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasm_expand: (a: number, b: number) => [number, number];
     readonly wasm_factor: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_is_equiv: (a: number, b: number, c: number, d: number) => number;
+    readonly wasm_matrix_op: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly wasm_numeric: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasm_partial_fractions: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly wasm_plot_sample: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly wasm_prove: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_score_prm: (a: number, b: number) => [number, number];
+    readonly wasm_solve_complex: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_solve_ode: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_solve_physics: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_version: () => number;

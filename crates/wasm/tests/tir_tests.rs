@@ -1,10 +1,14 @@
+use qedx_core::Budget;
+use qedx_verify::score_math_steps;
 use qedx_wasm::{
     TirSession,
     api::{
         chem_eq_json, equiv_detailed_json, equiv_detailed_json_mode, eval_detailed_json,
-        factor_json, prove_json, score_prm_json, solve_ode_json, solve_physics_json,
+        expand_json, factor_json, numeric_json, partial_fractions_json, plot_sample_json,
+        prove_json, score_prm_json, solve_complex_json, solve_ode_json, solve_physics_json,
         tir_exec_json,
     },
+    matrix_api::matrix_op_json,
 };
 
 #[test]
@@ -122,4 +126,65 @@ fn wasm_workbench_json_endpoints_produce_expected_payloads() {
     let j1 = tir_exec_json(&mut sess, "a = 1/2 + 1/3");
     assert!(j1.contains("\"ok\":true"));
     assert!(j1.contains("[\"a\",\"5/6\"]"));
+}
+
+#[test]
+fn v05_wasm_tir_and_json_endpoints() {
+    let mut sess = TirSession::new();
+    assert_eq!(sess.exec("<c>expand((x + 1)^2)</c>"), "<r>x^2 + 2*x + 1</r>");
+    assert!(sess.exec("<c>solve_complex(x^2 + 1 = 0, x)</c>").contains('i'));
+    assert!(sess.exec("<c>det([[1, 2], [3, 4]])</c>") == "<r>-2</r>");
+    assert_eq!(sess.exec("<c>rref([[1, 2], [2, 4]])</c>"), "<r>[[1, 2], [0, 0]]</r>");
+    assert_eq!(sess.exec("<c>is_prime(101)</c>"), "<r>true</r>");
+    assert_eq!(sess.exec("<c>factor_int(360)</c>"), "<r>2^3 * 3^2 * 5</r>");
+    assert_eq!(sess.exec("<c>gcd(48, 18)</c>"), "<r>6</r>");
+    assert_eq!(sess.exec("<c>crt(2, 3, 3, 5, 2, 7)</c>"), "<r>23 mod 105</r>");
+    assert!(sess.exec("<c>partial_fractions(1, x^2 - 1, x)</c>").starts_with("<r>"));
+
+    // Expanded JSON endpoints
+    let exp = expand_json("(x - 2)*(x + 3)");
+    assert!(exp.contains("\"ok\":true") && exp.contains("x^2 + x - 6"));
+
+    let pf = partial_fractions_json("1", "x^2 - 1", "x");
+    assert!(pf.contains("\"ok\":true") && pf.contains("\"terms\""));
+
+    let cx = solve_complex_json("x^2 + 2*x + 5 = 0", "x");
+    assert!(
+        cx.contains("\"ok\":true")
+            && cx.contains("roots")
+            && (cx.contains("-1 + 2*i") || cx.contains("2*i - 1")),
+        "unexpected cx payload: {cx}"
+    );
+
+    // Matrix JSON ops
+    let det_j = matrix_op_json("det", "[[2, 1], [1, 3]]", "");
+    assert!(det_j.contains("\"plain\":\"5\""));
+    let inv_j = matrix_op_json("inv", "[[1, 2], [3, 4]]", "");
+    assert!(inv_j.contains("\"invertible\":true"));
+    let eig_j = matrix_op_json("eig", "[[2, 1], [1, 2]]", "");
+    assert!(eig_j.contains("\"ok\":true") && eig_j.contains("eigenvalues_plain"));
+    let lin_j = matrix_op_json("linsolve", "[[1, 2], [3, 4]]", "[5, 11]");
+    assert!(lin_j.contains("\"status\":\"unique\"") && lin_j.contains("[1, 2]"));
+    let mul_j = matrix_op_json("matmul", "[[1, 2], [3, 4]]", "[[2, 0], [1, 2]]");
+    assert!(mul_j.contains("[[4, 4], [10, 8]]"));
+
+    // Numeric & Plot JSON endpoints
+    let ni = numeric_json("nintegrate", "x^2; x; 0; 3");
+    assert!(ni.contains("\"ok\":true") && ni.contains("\"value\":9"));
+    let nr = numeric_json("nroots", "x^2 - 4; x; -3; 3");
+    assert!(nr.contains("\"ok\":true") && nr.contains("-2") && nr.contains("2"));
+    let pl = plot_sample_json("a*sin(x)", "a=2", -3.2, 3.2, 120);
+    assert!(pl.contains("\"ok\":true"));
+    assert!(pl.contains("\"free_params\":[\"a\"]"));
+    assert!(pl.contains("\"segments\""));
+
+    // PRM bridgeability no longer constant 1.0 on divergent steps
+    let mut budget = Budget::default_native();
+    let prm = score_math_steps(&["(x + 1)^2", "x^2 + 2*x + 1", "x^3 + 9*x^2 + 7*x + 12"], &mut budget);
+    assert!(prm.step_scores[1].bridgeability < 1.0, "expected real bridgeability < 1.0, got {}", prm.step_scores[1].bridgeability);
+
+    // Compact verbosity hides cosmetic no-op transitions and formats fractions as 2/x
+    let ev = eval_detailed_json("1/x + 1/x", "compact");
+    assert!(ev.contains("\"final_plain\":\"2/x\""));
+    assert!(ev.contains("\"final_latex\":\"\\\\frac{2}{x}\""));
 }

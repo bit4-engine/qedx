@@ -85,6 +85,61 @@ fn apply_identities_node(
         ExprNode::Unary(op, arg) => {
             let sarg = apply_identities_node(arena, arg, conds, rule_hit, budget)?;
             match op {
+                UnaryOp::Asin | UnaryOp::Acos | UnaryOp::Atan => {
+                    if let ExprNode::Rat(r) = arena.node(sarg).clone() {
+                        if r.is_zero() {
+                            *rule_hit = Some((
+                                RuleId::TrigIdentity,
+                                String::from("evaluate inverse trig at 0"),
+                            ));
+                            return match op {
+                                UnaryOp::Asin | UnaryOp::Atan => arena.int(0, budget),
+                                UnaryOp::Acos => {
+                                    let pi = arena.sym_const(ConstKind::Pi, budget)?;
+                                    let half = arena.rat(ExactRat::Small(1, 2), budget)?;
+                                    arena.mul(vec![half, pi], budget)
+                                }
+                                _ => unreachable!(),
+                            };
+                        }
+                        if r.is_one() && matches!(op, UnaryOp::Acos | UnaryOp::Asin | UnaryOp::Atan) {
+                            *rule_hit = Some((
+                                RuleId::TrigIdentity,
+                                String::from("evaluate inverse trig at 1"),
+                            ));
+                            let pi = arena.sym_const(ConstKind::Pi, budget)?;
+                            return match op {
+                                UnaryOp::Acos => arena.int(0, budget),
+                                UnaryOp::Asin => {
+                                    let half = arena.rat(ExactRat::Small(1, 2), budget)?;
+                                    arena.mul(vec![half, pi], budget)
+                                }
+                                UnaryOp::Atan => {
+                                    let quarter = arena.rat(ExactRat::Small(1, 4), budget)?;
+                                    arena.mul(vec![quarter, pi], budget)
+                                }
+                                _ => unreachable!(),
+                            };
+                        }
+                    }
+                    arena.unary(op, sarg, budget)
+                }
+                UnaryOp::Sinh | UnaryOp::Cosh | UnaryOp::Tanh => {
+                    if let ExprNode::Rat(r) = arena.node(sarg).clone()
+                        && r.is_zero()
+                    {
+                        *rule_hit = Some((
+                            RuleId::TrigIdentity,
+                            String::from("evaluate hyperbolic function at 0"),
+                        ));
+                        return match op {
+                            UnaryOp::Sinh | UnaryOp::Tanh => arena.int(0, budget),
+                            UnaryOp::Cosh => arena.int(1, budget),
+                            _ => unreachable!(),
+                        };
+                    }
+                    arena.unary(op, sarg, budget)
+                }
                 UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tan => {
                     if let Some(val) = eval_special_trig(arena, op, sarg, budget)? {
                         *rule_hit = Some((

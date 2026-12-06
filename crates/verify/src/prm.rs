@@ -147,10 +147,11 @@ fn score_single_transition(
     } else {
         0.2
     };
+    let bridgeability = compute_bridgeability(size_a, size_b);
 
     match (arena.node(a).clone(), arena.node(b).clone()) {
         (ExprNode::Rel(RelOp::Eq, l1, r1), ExprNode::Rel(RelOp::Eq, l2, r2)) => {
-            score_equation_transition(&mut arena, idx, l1, r1, l2, r2, progress, budget)
+            score_equation_transition(&mut arena, idx, l1, r1, l2, r2, progress, bridgeability, budget)
         }
         (ExprNode::Rel(_, _, _), _) | (_, ExprNode::Rel(_, _, _)) => StepScore {
             step_index: idx,
@@ -167,7 +168,7 @@ fn score_single_transition(
                     step_index: idx,
                     soundness: 1.0,
                     progress,
-                    bridgeability: 1.0,
+                    bridgeability,
                     error_kind: PrmErrorKind::None,
                     note: format!("valid algebraic step via {}", eq.method),
                 }
@@ -194,6 +195,7 @@ fn score_equation_transition(
     l2: ExprId,
     r2: ExprId,
     progress: f32,
+    bridgeability: f32,
     budget: &mut Budget,
 ) -> StepScore {
     let mut vars = arena.free_vars(l1);
@@ -225,7 +227,7 @@ fn score_equation_transition(
                             step_index: idx,
                             soundness: 1.0,
                             progress,
-                            bridgeability: 1.0,
+                            bridgeability,
                             error_kind: PrmErrorKind::None,
                             note: String::from("equivalent equation root set"),
                         },
@@ -261,7 +263,7 @@ fn score_equation_transition(
                         step_index: idx,
                         soundness: 1.0,
                         progress,
-                        bridgeability: 1.0,
+                        bridgeability,
                         error_kind: PrmErrorKind::None,
                         note: String::from("equivalent degenerate equation"),
                     };
@@ -335,9 +337,18 @@ fn score_equation_transition(
         step_index: idx,
         soundness: 1.0,
         progress,
-        bridgeability: 1.0,
+        bridgeability,
         error_kind: PrmErrorKind::None,
         note: String::from("equations are scalar-equivalent"),
+    }
+}
+
+fn compute_bridgeability(size_a: usize, size_b: usize) -> f32 {
+    match size_a.abs_diff(size_b) {
+        0..=4 => 1.0,
+        5..=8 => 0.8,
+        9..=14 => 0.6,
+        _ => 0.4,
     }
 }
 

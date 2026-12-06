@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use crate::ast::{ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
+use crate::ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
 use crate::budget::Budget;
 use crate::error::{QedxError, QedxResult};
 use crate::num::{ExactInt, ExactRat};
@@ -196,6 +196,9 @@ pub fn solve_equation(
 ) -> QedxResult<SolveResult> {
     let diff = arena.sub(lhs, rhs, budget)?;
     let Some(poly) = extract_poly_deg3(arena, diff, var, budget)? else {
+        if let Some(nl_res) = try_solve_nonlinear(arena, diff, var, budget)? {
+            return Ok(nl_res);
+        }
         return Err(QedxError::DomainError(
             "equation is not a degree <= 3 rational polynomial in target variable",
         ));
@@ -290,6 +293,301 @@ pub fn solve_equation(
         }
         _ => unreachable!(),
     }
+}
+
+/// Solve an equation allowing exact complex conjugate roots (`a ± b*i`) when quadratic
+/// discriminant `Δ < 0`.
+pub fn solve_equation_complex(
+    arena: &mut ExprArena,
+    lhs: ExprId,
+    rhs: ExprId,
+    var: SymId,
+    quad_method: QuadMethod,
+    budget: &mut Budget,
+) -> QedxResult<SolveResult> {
+    let real_res = solve_equation(arena, lhs, rhs, var, quad_method, budget)?;
+    if !matches!(real_res.solution, EquationSolution::NoRealSolution) {
+        return Ok(real_res);
+    }
+
+    let diff = arena.sub(lhs, rhs, budget)?;
+    let Some(poly) = extract_poly_deg3(arena, diff, var, budget)? else {
+        return Ok(real_res);
+    };
+    if poly_deg(&poly) != 2 {
+        return Ok(real_res);
+    }
+
+    let a = &poly[2];
+    let b = &poly[1];
+    let c = &poly[0];
+    let four = ExactRat::from_i32(4);
+    let two = ExactRat::from_i32(2);
+    let disc = b
+        .mul(b, budget)?
+        .sub(&four.mul(a, budget)?.mul(c, budget)?, budget)?;
+    if !disc.is_neg() {
+        return Ok(real_res);
+    }
+
+    let neg_disc = disc.neg(budget)?;
+    let two_a = two.mul(a, budget)?;
+    let abs_two_a = two_a.abs(budget)?;
+    let real_part = b.neg(budget)?.div(&two_a, budget)?;
+
+    // imag_coeff = sqrt(|disc|) / |2a|
+    let imag_mag_expr = if let Some(s) = rat_exact_sqrt(&neg_disc, budget)? {
+        let ic = s.div(&abs_two_a, budget)?;
+        arena.rat(ic, budget)?
+    } else {
+        let d_e = arena.rat(neg_disc, budget)?;
+        let sq = arena.unary(UnaryOp::Sqrt, d_e, budget)?;
+        let den_e = arena.rat(abs_two_a, budget)?;
+        arena.div(sq, den_e, budget)?
+    };
+
+    let i_const = arena.sym_const(ConstKind::ImagI, budget)?;
+    let imag_term = arena.mul(vec![imag_mag_expr, i_const], budget)?;
+
+    let (r_minus, r_plus) = if real_part.is_zero() {
+        (arena.neg(imag_term, budget)?, imag_term)
+    } else {
+        let rp_e = arena.rat(real_part.clone(), budget)?;
+        (
+            arena.sub(rp_e, imag_term, budget)?,
+            arena.add(vec![rp_e, imag_term], budget)?,
+        )
+    };
+    let r_minus_s = simplify(arena, r_minus, budget)?.final_expr;
+    let r_plus_s = simplify(arena, r_plus, budget)?.final_expr;
+
+    let mut steps = real_res.steps;
+    steps.push(SolveStep {
+        rule: "ComplexConjugateRoots",
+        description: format!("Δ = {disc} < 0 -> complex conjugate pair over C"),
+        expr: None,
+    });
+
+    Ok(SolveResult {
+        solution: EquationSolution::Roots(vec![r_minus_s, r_plus_s]),
+        steps,
+        method_used: "complex_quadratic",
+    })
+}
+
+fn try_solve_nonlinear(
+    arena: &mut ExprArena,
+    diff: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<SolveResult>> {
+    let s_diff = simplify(arena, diff, budget)?.final_expr;
+    let terms = match arena.node(s_diff).clone() {
+        ExprNode::Add(ts) => ts,
+        _ => vec![s_diff],
+    };
+
+    let mut var_terms = Vec::new();
+    let mut const_terms = Vec::new();
+    for t in terms {
+        if arena.free_vars(t).contains(&var) {
+            var_terms.push(t);
+        } else {
+            const_terms.push(t);
+        }
+    }
+    if var_terms.len() != 1 {
+        return Ok(None);
+    }
+
+    // Isolate k * Unary(op, inner) + const_sum = 0 -> Unary(op, inner) = -const_sum / k
+    let (k_rat, unary_id) = match arena.node(var_terms[0]).clone() {
+        ExprNode::Unary(op, inner) => (
+            ExactRat::one(),
+            arena.unary(op, inner, budget)?,
+        ),
+        ExprNode::Mul(fs) if fs.len() == 2 => {
+            if let ExprNode::Rat(r) = arena.node(fs[0]).clone()
+                && matches!(arena.node(fs[1]), ExprNode::Unary(_, _))
+            {
+                (r, fs[1])
+            } else {
+                return Ok(None);
+            }
+        }
+        _ => return Ok(None),
+    };
+    if k_rat.is_zero() {
+        return Ok(None);
+    }
+
+    let ExprNode::Unary(op, inner) = arena.node(unary_id).clone() else {
+        return Ok(None);
+    };
+    let Some((a_rat, b_rat)) = extract_linear_rat(arena, inner, var, budget)? else {
+        return Ok(None);
+    };
+    if a_rat.is_zero() {
+        return Ok(None);
+    }
+
+    let const_sum = if const_terms.is_empty() {
+        arena.int(0, budget)?
+    } else {
+        arena.add(const_terms, budget)?
+    };
+    let neg_const = arena.neg(const_sum, budget)?;
+    let k_e = arena.rat(k_rat, budget)?;
+    let raw_rhs = arena.div(neg_const, k_e, budget)?;
+    let rhs_expr = simplify(arena, raw_rhs, budget)?.final_expr;
+
+    let a_e = arena.rat(a_rat.clone(), budget)?;
+    let b_e = arena.rat(b_rat, budget)?;
+    let rhs_rat_opt = match arena.node(rhs_expr) {
+        ExprNode::Rat(r) => Some(r.clone()),
+        _ => None,
+    };
+
+    match op {
+        UnaryOp::Exp => {
+            if let Some(r) = &rhs_rat_opt
+                && (r.is_neg() || r.is_zero())
+            {
+                return Ok(Some(SolveResult {
+                    solution: EquationSolution::NoRealSolution,
+                    steps: vec![SolveStep {
+                        rule: "ExpPositiveRange",
+                        description: format!("exp(...) = {r} <= 0 has no real solution"),
+                        expr: None,
+                    }],
+                    method_used: "nonlinear_exp",
+                }));
+            }
+            let ln_rhs = arena.unary(UnaryOp::Ln, rhs_expr, budget)?;
+            let num = arena.sub(ln_rhs, b_e, budget)?;
+            let div_res = arena.div(num, a_e, budget)?;
+            let root = simplify(arena, div_res, budget)?.final_expr;
+            Ok(Some(SolveResult {
+                solution: EquationSolution::Roots(vec![root]),
+                steps: vec![SolveStep {
+                    rule: "InvertExp",
+                    description: String::from("take natural logarithm on both sides"),
+                    expr: Some(root),
+                }],
+                method_used: "nonlinear_exp",
+            }))
+        }
+        UnaryOp::Ln => {
+            let exp_rhs = arena.unary(UnaryOp::Exp, rhs_expr, budget)?;
+            let num = arena.sub(exp_rhs, b_e, budget)?;
+            let div_res = arena.div(num, a_e, budget)?;
+            let root = simplify(arena, div_res, budget)?.final_expr;
+            Ok(Some(SolveResult {
+                solution: EquationSolution::Roots(vec![root]),
+                steps: vec![SolveStep {
+                    rule: "InvertLn",
+                    description: String::from("exponentiate both sides"),
+                    expr: Some(root),
+                }],
+                method_used: "nonlinear_ln",
+            }))
+        }
+        UnaryOp::Abs => {
+            let Some(r) = rhs_rat_opt else {
+                return Ok(None);
+            };
+            if r.is_neg() {
+                return Ok(Some(SolveResult {
+                    solution: EquationSolution::NoRealSolution,
+                    steps: vec![SolveStep {
+                        rule: "AbsNonNegative",
+                        description: format!("|...| = {r} < 0 has no real solution"),
+                        expr: None,
+                    }],
+                    method_used: "nonlinear_abs",
+                }));
+            }
+            if r.is_zero() {
+                let neg_b = arena.neg(b_e, budget)?;
+                let raw_root = arena.div(neg_b, a_e, budget)?;
+                let root = simplify(arena, raw_root, budget)?.final_expr;
+                return Ok(Some(SolveResult {
+                    solution: EquationSolution::Roots(vec![root]),
+                    steps: vec![SolveStep {
+                        rule: "ZeroAbs",
+                        description: String::from("linear argument equals zero"),
+                        expr: Some(root),
+                    }],
+                    method_used: "nonlinear_abs",
+                }));
+            }
+            let sub_pos = arena.sub(rhs_expr, b_e, budget)?;
+            let pos = arena.div(sub_pos, a_e, budget)?;
+            let neg_rhs = arena.neg(rhs_expr, budget)?;
+            let sub_neg = arena.sub(neg_rhs, b_e, budget)?;
+            let neg = arena.div(sub_neg, a_e, budget)?;
+            let s1 = simplify(arena, neg, budget)?.final_expr;
+            let s2 = simplify(arena, pos, budget)?.final_expr;
+            let ordered = match (arena.node(s1), arena.node(s2)) {
+                (ExprNode::Rat(r1), ExprNode::Rat(r2)) if r2 < r1 => vec![s2, s1],
+                _ => vec![s1, s2],
+            };
+            Ok(Some(SolveResult {
+                solution: EquationSolution::Roots(ordered),
+                steps: vec![SolveStep {
+                    rule: "SplitAbs",
+                    description: format!("split absolute value into ±{r}"),
+                    expr: None,
+                }],
+                method_used: "nonlinear_abs",
+            }))
+        }
+        UnaryOp::Sqrt => {
+            if let Some(r) = &rhs_rat_opt
+                && r.is_neg()
+            {
+                return Ok(Some(SolveResult {
+                    solution: EquationSolution::NoRealSolution,
+                    steps: vec![SolveStep {
+                        rule: "SqrtNonNegative",
+                        description: format!("sqrt(...) = {r} < 0 has no real solution"),
+                        expr: None,
+                    }],
+                    method_used: "nonlinear_sqrt",
+                }));
+            }
+            let two = arena.int(2, budget)?;
+            let sq = arena.pow(rhs_expr, two, budget)?;
+            let num = arena.sub(sq, b_e, budget)?;
+            let div_res = arena.div(num, a_e, budget)?;
+            let root = simplify(arena, div_res, budget)?.final_expr;
+            Ok(Some(SolveResult {
+                solution: EquationSolution::Roots(vec![root]),
+                steps: vec![SolveStep {
+                    rule: "SquareBothSides",
+                    description: String::from("square both sides and verify non-negative RHS"),
+                    expr: Some(root),
+                }],
+                method_used: "nonlinear_sqrt",
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn extract_linear_rat(
+    arena: &ExprArena,
+    id: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<(ExactRat, ExactRat)>> {
+    let Some(poly) = extract_poly_deg3(arena, id, var, budget)? else {
+        return Ok(None);
+    };
+    if poly_deg(&poly) != 1 {
+        return Ok(None);
+    }
+    Ok(Some((poly[1].clone(), poly[0].clone())))
 }
 
 pub fn solve_inequality(

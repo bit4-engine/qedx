@@ -133,6 +133,56 @@ pub fn tan_f64(x: f64) -> Option<f64> {
     out.is_finite().then_some(out)
 }
 
+pub fn asin_f64(x: f64) -> Option<f64> {
+    if !x.is_finite() || !(-1.0..=1.0).contains(&x) {
+        return None;
+    }
+    if x == 1.0 {
+        return Some(core::f64::consts::FRAC_PI_2);
+    }
+    if x == -1.0 {
+        return Some(-core::f64::consts::FRAC_PI_2);
+    }
+    let denom = sqrt_f64(1.0 - x * x);
+    if denom <= 0.0 || !denom.is_finite() {
+        return None;
+    }
+    Some(atan_f64(x / denom))
+}
+
+pub fn acos_f64(x: f64) -> Option<f64> {
+    Some(core::f64::consts::FRAC_PI_2 - asin_f64(x)?)
+}
+
+pub fn sinh_f64(x: f64) -> Option<f64> {
+    let ep = exp_f64(x)?;
+    let em = exp_f64(-x)?;
+    let out = 0.5 * (ep - em);
+    out.is_finite().then_some(out)
+}
+
+pub fn cosh_f64(x: f64) -> Option<f64> {
+    let ep = exp_f64(x)?;
+    let em = exp_f64(-x)?;
+    let out = 0.5 * (ep + em);
+    out.is_finite().then_some(out)
+}
+
+pub fn tanh_f64(x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    if x > 20.0 {
+        return 1.0;
+    }
+    if x < -20.0 {
+        return -1.0;
+    }
+    let ep = exp_f64(x).unwrap_or(1.0);
+    let em = exp_f64(-x).unwrap_or(0.0);
+    (ep - em) / (ep + em)
+}
+
 pub fn pow_f64_strict(base: f64, exp: f64) -> Option<f64> {
     if !base.is_finite() || !exp.is_finite() {
         return None;
@@ -358,6 +408,46 @@ impl Complex64 {
 
     pub fn tan(self) -> Option<Self> {
         self.sin()?.checked_div(self.cos()?)
+    }
+
+    pub fn sinh(self) -> Option<Self> {
+        let ep = self.exp()?;
+        let em = (-self).exp()?;
+        let out = (ep - em) * Self::from_real(0.5);
+        out.is_finite().then_some(out)
+    }
+
+    pub fn cosh(self) -> Option<Self> {
+        let ep = self.exp()?;
+        let em = (-self).exp()?;
+        let out = (ep + em) * Self::from_real(0.5);
+        out.is_finite().then_some(out)
+    }
+
+    pub fn tanh(self) -> Option<Self> {
+        self.sinh()?.checked_div(self.cosh()?)
+    }
+
+    pub fn asin(self) -> Option<Self> {
+        let i = Self::imag_i();
+        let one = Self::from_real(1.0);
+        let sq = (one - self * self).sqrt();
+        let inner = i * self + sq;
+        let out = (-i) * inner.ln()?;
+        out.is_finite().then_some(out)
+    }
+
+    pub fn acos(self) -> Option<Self> {
+        let out = Self::from_real(core::f64::consts::FRAC_PI_2) - self.asin()?;
+        out.is_finite().then_some(out)
+    }
+
+    pub fn atan(self) -> Option<Self> {
+        let i = Self::imag_i();
+        let one = Self::from_real(1.0);
+        let ratio = (one - i * self).checked_div(one + i * self)?;
+        let out = Self::new(0.0, 0.5) * ratio.ln()?;
+        out.is_finite().then_some(out)
     }
 
     pub fn pow(self, exp: Self) -> Option<Self> {
