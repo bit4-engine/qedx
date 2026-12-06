@@ -145,11 +145,8 @@ fn apply_identities_node(
                     arena.unary(op, sarg, budget)
                 }
                 UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tan => {
-                    if let Some(val) = eval_special_trig(arena, op, sarg, budget)? {
-                        *rule_hit = Some((
-                            RuleId::TrigIdentity,
-                            String::from("evaluate exact trigonometric angle"),
-                        ));
+                    if let Some((val, note)) = eval_special_trig(arena, op, sarg, budget)? {
+                        *rule_hit = Some((RuleId::TrigIdentity, note));
                         return Ok(val);
                     }
                     arena.unary(op, sarg, budget)
@@ -352,7 +349,7 @@ fn eval_special_trig(
     op: UnaryOp,
     arg: ExprId,
     budget: &mut Budget,
-) -> QedxResult<Option<ExprId>> {
+) -> QedxResult<Option<(ExprId, String)>> {
     let Some(r_pi) = extract_pi_multiple(arena, arg, budget)? else {
         return Ok(None);
     };
@@ -378,17 +375,57 @@ fn eval_special_trig(
         return Ok(None);
     };
 
+    let ang_s = if r_pi.is_zero() {
+        String::from("0")
+    } else if r_pi.is_one() {
+        String::from("pi")
+    } else if r_pi.num().to_i64() == Some(1) {
+        alloc::format!("pi/{}", r_pi.den())
+    } else {
+        alloc::format!("{r_pi}*pi")
+    };
+
     match op {
-        UnaryOp::Sin => Ok(Some(sin_e)),
-        UnaryOp::Cos => Ok(Some(cos_e)),
+        UnaryOp::Sin => Ok(Some((
+            sin_e,
+            alloc::format!("sin({ang_s}) = {}", fmt_trig_val_brief(arena, sin_e)),
+        ))),
+        UnaryOp::Cos => Ok(Some((
+            cos_e,
+            alloc::format!("cos({ang_s}) = {}", fmt_trig_val_brief(arena, cos_e)),
+        ))),
         UnaryOp::Tan => {
             if matches!(arena.node(cos_e), ExprNode::Rat(r) if r.is_zero()) {
                 return Err(QedxError::DomainError("tan undefined at odd multiples of pi/2"));
             }
             let raw = arena.div(sin_e, cos_e, budget)?;
-            Ok(Some(simplify(arena, raw, budget)?.final_expr))
+            let res = simplify(arena, raw, budget)?.final_expr;
+            Ok(Some((
+                res,
+                alloc::format!("tan({ang_s}) = {}", fmt_trig_val_brief(arena, res)),
+            )))
         }
         _ => Ok(None),
+    }
+}
+
+fn fmt_trig_val_brief(arena: &ExprArena, id: ExprId) -> String {
+    match arena.node(id) {
+        ExprNode::Rat(r) => alloc::format!("{r}"),
+        ExprNode::Unary(UnaryOp::Sqrt, inner) => match arena.node(*inner) {
+            ExprNode::Rat(r) => alloc::format!("sqrt({r})"),
+            _ => String::from("sqrt(...)"),
+        },
+        ExprNode::Mul(fs) if fs.len() == 2 => {
+            if let (ExprNode::Rat(c), ExprNode::Unary(UnaryOp::Sqrt, inner)) =
+                (arena.node(fs[0]), arena.node(fs[1]))
+                && let ExprNode::Rat(rad) = arena.node(*inner)
+            {
+                return alloc::format!("{c}*sqrt({rad})");
+            }
+            String::from("exact")
+        }
+        _ => String::from("exact"),
     }
 }
 

@@ -140,7 +140,14 @@ fn format_plain(arena: &ExprArena, id: ExprId) -> String {
             format!("{bs}^{es}")
         }
         ExprNode::Unary(op, x) => match op {
-            UnaryOp::Neg => format!("-{}", wrap_if_compound_plain(arena, *x)),
+            UnaryOp::Neg => {
+                let inner_s = wrap_if_compound_plain(arena, *x);
+                if inner_s.starts_with('-') {
+                    format!("-({inner_s})")
+                } else {
+                    format!("-{inner_s}")
+                }
+            }
             UnaryOp::Abs => format!("abs({})", format_plain(arena, *x)),
             UnaryOp::Sqrt => format!("sqrt({})", format_plain(arena, *x)),
             UnaryOp::Sin => format!("sin({})", format_plain(arena, *x)),
@@ -205,9 +212,17 @@ fn format_mul_plain(arena: &ExprArena, factors: &[ExprId]) -> String {
                 out.push('*');
             }
             first = false;
-            let part = match arena.node(f) {
+            let raw = match arena.node(f) {
                 ExprNode::Add(_) | ExprNode::Rel(_, _, _) => format!("({})", format_plain(arena, f)),
                 _ => format_plain(arena, f),
+            };
+            let part = if (start == 1 || !out.is_empty() && out.ends_with('*'))
+                && raw.starts_with('-')
+                && !raw.starts_with('(')
+            {
+                format!("({raw})")
+            } else {
+                raw
             };
             out.push_str(&part);
         }
@@ -233,7 +248,14 @@ fn format_mul_plain(arena: &ExprArena, factors: &[ExprId]) -> String {
     for (base, exp_mag) in &split.sym_denoms {
         let b_s = if *exp_mag == 1 {
             match arena.node(*base) {
-                ExprNode::Add(_) | ExprNode::Mul(_) | ExprNode::Rel(_, _, _) => {
+                ExprNode::Add(_)
+                | ExprNode::Mul(_)
+                | ExprNode::Pow(_, _)
+                | ExprNode::Rel(_, _, _)
+                | ExprNode::Unary(UnaryOp::Neg, _) => {
+                    format!("({})", format_plain(arena, *base))
+                }
+                ExprNode::Rat(r) if r.is_neg() || !r.is_int() => {
                     format!("({})", format_plain(arena, *base))
                 }
                 _ => format_plain(arena, *base),
@@ -367,7 +389,16 @@ fn format_latex(arena: &ExprArena, id: ExprId) -> String {
         ExprNode::Unary(op, x) => match op {
             UnaryOp::Neg => {
                 let inner = match arena.node(*x) {
-                    ExprNode::Add(_) | ExprNode::Rel(_, _, _) => {
+                    ExprNode::Add(_) | ExprNode::Rel(_, _, _) | ExprNode::Unary(UnaryOp::Neg, _) => {
+                        format!("\\left({}\\right)", format_latex(arena, *x))
+                    }
+                    ExprNode::Rat(r) if r.is_neg() => {
+                        format!("\\left({}\\right)", format_latex(arena, *x))
+                    }
+                    ExprNode::Mul(fs)
+                        if !fs.is_empty()
+                            && matches!(arena.node(fs[0]), ExprNode::Rat(r) if r.is_neg()) =>
+                    {
                         format!("\\left({}\\right)", format_latex(arena, *x))
                     }
                     _ => format_latex(arena, *x),

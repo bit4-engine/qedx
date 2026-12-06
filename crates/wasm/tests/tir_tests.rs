@@ -247,4 +247,21 @@ fn v05_wasm_tir_and_json_endpoints() {
     let sg3 = eval_detailed_json("2*x + 3*y + 4*x + 5*y", "standard");
     assert!(sg3.contains("\"verified\":true") && sg3.contains("\"final_plain\":\"6*x + 8*y\""), "sg3: {sg3}");
     assert_eq!(sg3.matches("\"CombineLikeTerms\"").count(), 2, "expected 2 distinct CombineLikeTerms steps: {sg3}");
+
+    // Round-2 stress audit invariants: no 1/x->x^-1 identity spam, no --x, no 3*-1/6, no *1/(4*x)
+    let sg_recip = eval_detailed_json("1/x + 1/x", "standard");
+    assert!(sg_recip.contains("\"verified\":true") && sg_recip.contains("\"final_plain\":\"2/x\""));
+    assert!(!sg_recip.contains("\"MulIdentity\""), "unexpected MulIdentity in 1/x + 1/x: {sg_recip}");
+
+    let sg_neg = eval_detailed_json("-(2*x - 3*x)", "standard");
+    assert!(sg_neg.contains("\"verified\":true") && sg_neg.contains("\"final_plain\":\"x\""));
+    assert!(!sg_neg.contains("--x") && !sg_neg.contains("--1*x"), "double-minus leaked: {sg_neg}");
+
+    let sg_nested = eval_detailed_json("1/(1/2) + 3/(-6)", "standard");
+    assert!(sg_nested.contains("\"verified\":true") && sg_nested.contains("\"final_plain\":\"3/2\""));
+    assert!(!sg_nested.contains("3*-1/6") && !sg_nested.contains("(-6)^-1") && !sg_nested.contains("\"1*2\""), "noisy nested frac: {sg_nested}");
+
+    let sg_pow = eval_detailed_json("(2*x)^3 / (4*x)", "standard");
+    assert!(sg_pow.contains("\"verified\":true") && sg_pow.contains("\"final_plain\":\"2*x^2\""));
+    assert!(!sg_pow.contains("*1/(4*x)"), "redundant reciprocal distribute leaked: {sg_pow}");
 }

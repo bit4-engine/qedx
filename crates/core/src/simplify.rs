@@ -180,7 +180,12 @@ fn simplify_unary(
         UnaryOp::Neg => match arena.node(s_arg).clone() {
             ExprNode::Rat(r) => {
                 let neg_r = r.neg(budget)?;
-                let res = arena.rat(neg_r, budget)?;
+                let res = arena.rat(neg_r.clone(), budget)?;
+                let (cost, note) = if r.is_neg() {
+                    (1, format!("cancel double negation: -({r}) = {neg_r}"))
+                } else {
+                    (0, String::from("canonicalize negative literal"))
+                };
                 rec.record(
                     arena,
                     cur,
@@ -188,8 +193,8 @@ fn simplify_unary(
                     RuleId::ConstantFold,
                     StepRelation::Equiv,
                     Vec::new(),
-                    1,
-                    String::from("negate rational constant"),
+                    cost,
+                    note,
                     budget,
                 )
             }
@@ -201,9 +206,55 @@ fn simplify_unary(
                 StepRelation::Equiv,
                 Vec::new(),
                 1,
-                String::from("double negation"),
+                String::from("cancel double negation"),
                 budget,
             ),
+            ExprNode::Mul(mut fs) if !fs.is_empty() => {
+                if let ExprNode::Rat(r) = arena.node(fs[0]).clone() {
+                    let was_neg = r.is_neg();
+                    let neg_r = r.neg(budget)?;
+                    if neg_r.is_one() && fs.len() > 1 {
+                        fs.remove(0);
+                    } else {
+                        fs[0] = arena.rat(neg_r, budget)?;
+                    }
+                    let next = if fs.len() == 1 {
+                        fs[0]
+                    } else {
+                        arena.mul(fs, budget)?
+                    };
+                    let (cost, note) = if was_neg {
+                        (1, String::from("cancel double negation"))
+                    } else {
+                        (0, String::from("internal sign association -(c*x) = (-c)*x"))
+                    };
+                    rec.record(
+                        arena,
+                        cur,
+                        next,
+                        RuleId::NegateSimplify,
+                        StepRelation::Equiv,
+                        Vec::new(),
+                        cost,
+                        note,
+                        budget,
+                    )
+                } else {
+                    let minus_one = arena.int(-1, budget)?;
+                    let rewritten = arena.mul(vec![minus_one, s_arg], budget)?;
+                    rec.record(
+                        arena,
+                        cur,
+                        rewritten,
+                        RuleId::NegateSimplify,
+                        StepRelation::Equiv,
+                        Vec::new(),
+                        0,
+                        String::from("internal negation form (-1)*x"),
+                        budget,
+                    )
+                }
+            }
             _ => {
                 let minus_one = arena.int(-1, budget)?;
                 let rewritten = arena.mul(vec![minus_one, s_arg], budget)?;
@@ -502,6 +553,11 @@ fn simplify_pow(
                 && let Some(e_i32) = e_rat.num().to_i32() {
                     let folded = b_rat.pow_i32(e_i32, budget)?;
                     let res = arena.rat(folded.clone(), budget)?;
+                    let base_s = if b_rat.is_neg() || !b_rat.is_int() {
+                        format!("({b_rat})")
+                    } else {
+                        format!("{b_rat}")
+                    };
                     return rec.record(
                         arena,
                         cur,
@@ -510,7 +566,7 @@ fn simplify_pow(
                         StepRelation::Equiv,
                         Vec::new(),
                         1,
-                        format!("evaluate power: ({b_rat})^{e_i32} = {folded}"),
+                        format!("evaluate power: {base_s}^{e_i32} = {folded}"),
                         budget,
                     );
                 }
@@ -550,6 +606,11 @@ fn simplify_pow(
                 pow_factors.push(arena.pow(f, s_exp, budget)?);
             }
             let res = arena.mul(pow_factors, budget)?;
+            let (cost, note) = if e_rat == ExactRat::from_i32(-1) {
+                (0, String::from("split reciprocal of product"))
+            } else {
+                (2, String::from("distribute integer exponent over product"))
+            };
             return rec.record(
                 arena,
                 cur,
@@ -557,8 +618,8 @@ fn simplify_pow(
                 RuleId::CombinePowers,
                 StepRelation::Equiv,
                 Vec::new(),
-                2,
-                String::from("distribute integer exponent over product"),
+                cost,
+                note,
                 budget,
             );
         }
@@ -607,23 +668,18 @@ fn simplify_mul(
 ) -> QedxResult<ExprId> {
     let mut cur = arena.mul(items.clone(), budget)?;
 
-    // 0. Fold literal rational division factors (`p / q`, `x / q`) before descending into `Pow(q, -1)`.
-    while let Some(pow_idx) = items.iter().position(|&f| {
-        if let ExprNode::Pow(b, e) = arena.node(f) {
-            matches!(arena.node(*b), ExprNode::Rat(q) if !q.is_zero())
-                && matches!(arena.node(*e), ExprNode::Rat(er) if *er == ExactRat::from_i32(-1))
+    // 0. Fold literal rational division factors (`p / q`, `1/(1/2)`, `3/(-6)`) before descending into `Pow(q, -1)`.
+    while let Some((pow_idx, q, base_was_exact_rat)) = items.iter().enumerate().find_map(|(idx, &f)| {
+        if let ExprNode::Pow(b, e) = arena.node(f)
+            && matches!(arena.node(*e), ExprNode::Rat(er) if *er == ExactRat::from_i32(-1))
+            && let Some(q_val) = extract_exact_rat_literal(arena, *b, budget)
+            && !q_val.is_zero()
+        {
+            Some((idx, q_val, matches!(arena.node(*b), ExprNode::Rat(_))))
         } else {
-            false
+            None
         }
     }) {
-        let q = match arena.node(items[pow_idx]) {
-            ExprNode::Pow(b, _) => match arena.node(*b) {
-                ExprNode::Rat(r) => r.clone(),
-                _ => unreachable!(),
-            },
-            _ => unreachable!(),
-        };
-
         if let Some(rat_idx) = items
             .iter()
             .enumerate()
@@ -642,18 +698,24 @@ fn simplify_mul(
             } else {
                 arena.mul(next_items.clone(), budget)?
             };
-            let already_irreducible = p.is_int()
+            let already_irreducible = base_was_exact_rat
+                && p.is_int()
                 && q.is_int()
                 && !q.is_neg()
                 && !quot.is_int()
                 && p.num() == quot.num()
                 && q.num() == quot.den();
-            let (cost, note) = if already_irreducible {
-                (0, format!("canonicalize fraction {p}/{q}"))
-            } else if quot.is_int() {
-                (1, format!("divide exact rationals: {p}/{q} = {quot}"))
+            let q_disp = if q.is_neg() || !q.is_int() {
+                format!("({q})")
             } else {
-                (1, format!("reduce fraction: {p}/{q} = {quot}"))
+                format!("{q}")
+            };
+            let (cost, note) = if already_irreducible {
+                (0, format!("canonicalize fraction {p}/{q_disp}"))
+            } else if quot.is_int() {
+                (1, format!("divide exact rationals: {p}/{q_disp} = {quot}"))
+            } else {
+                (1, format!("reduce fraction: {p}/{q_disp} = {quot}"))
             };
             cur = rec.record(
                 arena,
@@ -769,6 +831,13 @@ fn simplify_mul(
         } else {
             arena.mul(rem.clone(), budget)?
         };
+        let is_reciprocal_canon = rem.len() == 1
+            && matches!(arena.node(rem[0]), ExprNode::Pow(_, exp) if matches!(arena.node(*exp), ExprNode::Rat(er) if er.is_neg()));
+        let (cost, note) = if is_reciprocal_canon {
+            (0, String::from("internal reciprocal form"))
+        } else {
+            (1, String::from("drop multiplicative identity (1 *)"))
+        };
         cur = rec.record(
             arena,
             cur,
@@ -776,8 +845,8 @@ fn simplify_mul(
             RuleId::MulIdentity,
             StepRelation::Equiv,
             Vec::new(),
-            1,
-            String::from("drop multiplicative identity (1 *)"),
+            cost,
+            note,
             budget,
         )?;
         if rem.len() == 1 {
@@ -856,11 +925,11 @@ fn simplify_mul(
 
         let mut sum_exp = ExactRat::zero();
         let mut any_neg = false;
-        let mut exp_parts = Vec::with_capacity(occs.len());
+        let mut exp_vals = Vec::with_capacity(occs.len());
         for (_, er, hn) in &occs {
             sum_exp = sum_exp.add(er, budget)?;
             any_neg |= *hn;
-            exp_parts.push(format!("{er}"));
+            exp_vals.push(er.clone());
         }
         let mut conds = Vec::new();
         if any_neg && !sum_exp.is_neg() && !is_provably_nonzero(arena, target_base) {
@@ -895,7 +964,7 @@ fn simplify_mul(
         };
         let note = format!(
             "combine exponents ({} = {sum_exp})",
-            exp_parts.join(" + ")
+            fmt_signed_sum(&exp_vals)
         );
         cur = rec.record(
             arena,
@@ -1089,10 +1158,10 @@ fn simplify_add(
         };
 
         let mut sum_coeff = ExactRat::zero();
-        let mut coeff_strs = Vec::with_capacity(occs.len());
+        let mut coeff_vals = Vec::with_capacity(occs.len());
         for (_, c) in &occs {
             sum_coeff = sum_coeff.add(c, budget)?;
-            coeff_strs.push(format!("{c}"));
+            coeff_vals.push(c.clone());
         }
 
         let first_idx = occs[0].0;
@@ -1130,7 +1199,7 @@ fn simplify_add(
         let note = if sum_coeff.is_zero() {
             String::from("cancel opposite like terms (sum = 0)")
         } else {
-            format!("combine like terms: {} = {sum_coeff}", coeff_strs.join(" + "))
+            format!("combine like terms: {} = {sum_coeff}", fmt_signed_sum(&coeff_vals))
         };
         cur = rec.record(
             arena,
@@ -1184,6 +1253,56 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
     a.max(1)
 }
 
+pub(crate) fn extract_exact_rat_literal(
+    arena: &ExprArena,
+    id: ExprId,
+    budget: &mut Budget,
+) -> Option<ExactRat> {
+    match arena.node(id) {
+        ExprNode::Rat(r) => Some(r.clone()),
+        ExprNode::Unary(UnaryOp::Neg, inner) => {
+            if let ExprNode::Rat(r) = arena.node(*inner) {
+                r.neg(budget).ok()
+            } else {
+                None
+            }
+        }
+        ExprNode::Mul(fs) if fs.len() == 2 => {
+            if let (ExprNode::Rat(n), ExprNode::Pow(d_id, e_id)) =
+                (arena.node(fs[0]), arena.node(fs[1]))
+                && let ExprNode::Rat(d) = arena.node(*d_id)
+                && !d.is_zero()
+                && matches!(arena.node(*e_id), ExprNode::Rat(e) if *e == ExactRat::from_i32(-1))
+            {
+                n.div(d, budget).ok()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn fmt_signed_sum(terms: &[ExactRat]) -> String {
+    let mut out = String::new();
+    for (i, t) in terms.iter().enumerate() {
+        if i == 0 {
+            out.push_str(&format!("{t}"));
+        } else if t.is_neg() {
+            let abs_s = t
+                .abs(&mut Budget::default_native())
+                .map(|r| format!("{r}"))
+                .unwrap_or_else(|_| String::from(format!("{t}").trim_start_matches('-')));
+            out.push_str(" - ");
+            out.push_str(&abs_s);
+        } else {
+            out.push_str(" + ");
+            out.push_str(&format!("{t}"));
+        }
+    }
+    out
+}
+
 fn format_const_sum_note(terms: &[ExactRat], sum: &ExactRat) -> String {
     if terms.len() == 2
         && let (Some(n1), Some(d1), Some(n2), Some(d2)) = (
@@ -1201,14 +1320,16 @@ fn format_const_sum_note(terms: &[ExactRat], sum: &ExactRat) -> String {
         if lcd <= 1000 {
             let s1 = n1 * (lcd / d1);
             let s2 = n2 * (lcd / d2);
-            return format!(
-                "add fractions: {} + {} = {s1}/{lcd} + {s2}/{lcd} = {sum}",
-                terms[0], terms[1]
-            );
+            let orig_expr = fmt_signed_sum(terms);
+            let scaled_expr = if s2 < 0 {
+                format!("{s1}/{lcd} - {}/{lcd}", -s2)
+            } else {
+                format!("{s1}/{lcd} + {s2}/{lcd}")
+            };
+            return format!("add fractions: {orig_expr} = {scaled_expr} = {sum}");
         }
     }
-    let joined: Vec<String> = terms.iter().map(|t| format!("{t}")).collect();
-    format!("add constants: {} = {sum}", joined.join(" + "))
+    format!("add constants: {} = {sum}", fmt_signed_sum(terms))
 }
 
 fn split_term_coeff(arena: &ExprArena, term: ExprId) -> (ExactRat, Vec<ExprId>) {
