@@ -20,28 +20,19 @@ pub fn simplify_identities(
     let mut g = simplify(arena, root, budget)?;
     let mut cur = g.final_expr;
 
-    for _pass in 0..8 {
+    for _pass in 0..16 {
         budget.consume(1)?;
         let mut conds = Vec::new();
         let mut rule_hit: Option<(RuleId, String)> = None;
         let next = apply_identities_node(arena, cur, &mut conds, &mut rule_hit, budget)?;
-        let simplified_next = simplify(arena, next, budget)?;
-        let final_next = simplified_next.final_expr;
-        if final_next == cur {
+        if next == cur {
             break;
         }
         let (rule_id, note) = rule_hit.unwrap_or((
             RuleId::LogExpIdentity,
-            String::from("apply transcendental identity and simplify"),
+            String::from("apply transcendental identity"),
         ));
         g.constraints.extend(&conds);
-        g.constraints.extend(&simplified_next.constraints.items);
-        let mut step_conds = conds;
-        for c in &simplified_next.constraints.items {
-            if !step_conds.contains(c) {
-                step_conds.push(*c);
-            }
-        }
         let step_id = StepId(g.steps.len() as u32);
         let parents = g.steps.last().map(|s| vec![s.id]).unwrap_or_default();
         g.steps.push(Step {
@@ -50,12 +41,22 @@ pub fn simplify_identities(
             rule_id,
             relation: StepRelation::Equiv,
             before: cur,
-            after: final_next,
-            added_conditions: step_conds,
+            after: next,
+            added_conditions: conds,
             cost: 2,
             note,
         });
-        cur = final_next;
+
+        let simplified_next = simplify(arena, next, budget)?;
+        g.constraints.extend(&simplified_next.constraints.items);
+        for mut sub_step in simplified_next.steps {
+            let sub_id = StepId(g.steps.len() as u32);
+            let sub_parents = g.steps.last().map(|s| vec![s.id]).unwrap_or_default();
+            sub_step.id = sub_id;
+            sub_step.parents = sub_parents;
+            g.steps.push(sub_step);
+        }
+        cur = simplified_next.final_expr;
     }
 
     g.final_expr = cur;
@@ -70,6 +71,9 @@ fn apply_identities_node(
     budget: &mut Budget,
 ) -> QedxResult<ExprId> {
     budget.consume(1)?;
+    if rule_hit.is_some() {
+        return Ok(id);
+    }
     match arena.node(id).clone() {
         ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => Ok(id),
         ExprNode::Pow(b, e) => {
@@ -239,18 +243,22 @@ fn apply_identities_node(
             arena.mul(new_factors, budget)
         }
         ExprNode::Add(terms) => {
-            let mut new_terms = Vec::with_capacity(terms.len());
-            for t in terms {
-                new_terms.push(apply_identities_node(arena, t, conds, rule_hit, budget)?);
-            }
-
-            // Detect c*sin(u)^2 + c*cos(u)^2 -> c
-            if let Some(reduced) = try_pythagorean(arena, &new_terms, budget)? {
+            // Detect c*sin(u)^2 + c*cos(u)^2 -> c BEFORE evaluating individual trig terms.
+            if let Some(reduced) = try_pythagorean(arena, &terms, budget)? {
                 *rule_hit = Some((
                     RuleId::TrigIdentity,
                     String::from("sin(u)^2 + cos(u)^2 = 1"),
                 ));
                 return Ok(reduced);
+            }
+
+            let mut new_terms = Vec::with_capacity(terms.len());
+            for t in terms {
+                new_terms.push(apply_identities_node(arena, t, conds, rule_hit, budget)?);
+            }
+
+            if rule_hit.is_some() {
+                return arena.add(new_terms, budget);
             }
 
             // Combine ln(a) + ln(b) -> ln(a*b) for positive rationals a, b
@@ -329,6 +337,9 @@ fn try_pythagorean(
                     }
                 }
                 rebuilt.push(arena.rat(ca.clone(), budget)?);
+                if rebuilt.len() == 1 {
+                    return Ok(Some(rebuilt[0]));
+                }
                 return Ok(Some(arena.add(rebuilt, budget)?));
             }
         }

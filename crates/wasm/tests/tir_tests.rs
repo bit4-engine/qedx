@@ -222,4 +222,29 @@ fn v05_wasm_tir_and_json_endpoints() {
     assert!(imp_j.contains("\"ok\":true") && imp_j.contains("\"segments\":[["));
     let s3d_j = plot_surface_3d_json("a*(x^2 - y^2)", "a=1", -2.0, 2.0, -2.0, 2.0, 16);
     assert!(s3d_j.contains("\"ok\":true") && s3d_j.contains("\"free_params\":[\"a\"]") && s3d_j.contains("\"nx\":17"));
+
+    // Clean StepGraph regression checks: no noisy 1*1/10 or 6^-1 steps, multi-group split
+    let sg1 = eval_detailed_json("(2*x + 3*x) + 0 + 1/10 + 2/10", "standard");
+    assert!(sg1.contains("\"verified\":true") && sg1.contains("\"final_plain\":\"5*x + 3/10\""), "sg1: {sg1}");
+    assert!(!sg1.contains("1*1/10") && !sg1.contains("2*1/10") && !sg1.contains("evaluate rational power"), "noisy step leaked into sg1: {sg1}");
+    assert!(
+        sg1.contains("\"CombineLikeTerms\"")
+            && sg1.contains("\"DivRewrite\"")
+            && sg1.contains("\"AddIdentity\"")
+            && sg1.contains("\"ConstantFold\""),
+        "expected clean step rules in sg1: {sg1}"
+    );
+
+    let sg2 = eval_detailed_json("sin(pi/6)^2 + cos(pi/6)^2 + ln(e^3)", "standard");
+    assert!(sg2.contains("\"verified\":true") && sg2.contains("\"final_plain\":\"4\""), "sg2: {sg2}");
+    assert!(
+        sg2.contains("\"TrigIdentity\"")
+            && sg2.contains("\"LogExpIdentity\"")
+            && sg2.contains("\"ConstantFold\""),
+        "expected step-by-step trig + log + fold in sg2: {sg2}"
+    );
+
+    let sg3 = eval_detailed_json("2*x + 3*y + 4*x + 5*y", "standard");
+    assert!(sg3.contains("\"verified\":true") && sg3.contains("\"final_plain\":\"6*x + 8*y\""), "sg3: {sg3}");
+    assert_eq!(sg3.matches("\"CombineLikeTerms\"").count(), 2, "expected 2 distinct CombineLikeTerms steps: {sg3}");
 }

@@ -113,7 +113,10 @@ impl StepGraph {
         let rank = verbosity_rank(verbosity);
         self.steps
             .iter()
-            .filter(|s| verbosity_rank(s.rule_id.min_verbosity()) <= rank)
+            .filter(|s| {
+                verbosity == Verbosity::Pedagogic
+                    || (s.cost > 0 && verbosity_rank(s.rule_id.min_verbosity()) <= rank)
+            })
             .collect()
     }
 }

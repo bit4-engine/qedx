@@ -27,7 +27,14 @@ pub fn format_step_graph(
     verbosity: Verbosity,
     kind: FormatKind,
 ) -> String {
-    let steps = graph.steps_for_verbosity(verbosity);
+    let steps: Vec<_> = graph
+        .steps_for_verbosity(verbosity)
+        .into_iter()
+        .filter(|s| {
+            verbosity == Verbosity::Pedagogic
+                || format_plain(arena, s.before) != format_plain(arena, s.after)
+        })
+        .collect();
     match kind {
         FormatKind::Plain => {
             let mut out = format!("root: {}\n", format_plain(arena, graph.root));

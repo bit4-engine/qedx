@@ -244,6 +244,69 @@ fn verify_rule_structural(
             }
             false
         }
+        RuleId::DivRewrite => {
+            if let ExprNode::Mul(xs) = arena.node(before)
+                && let Some(pow_idx) = xs.iter().position(|&f| {
+                    if let ExprNode::Pow(b, e) = arena.node(f) {
+                        matches!(arena.node(*b), ExprNode::Rat(q) if !q.is_zero())
+                            && matches!(arena.node(*e), ExprNode::Rat(er) if *er == ExactRat::from_i32(-1))
+                    } else {
+                        false
+                    }
+                })
+                && let ExprNode::Pow(qb, _) = arena.node(xs[pow_idx])
+                && let ExprNode::Rat(q) = arena.node(*qb)
+            {
+                let mut local_budget = Budget::default_native();
+                if let Some(rat_idx) = xs
+                    .iter()
+                    .enumerate()
+                    .position(|(idx, &f)| idx != pow_idx && matches!(arena.node(f), ExprNode::Rat(_)))
+                {
+                    if let ExprNode::Rat(p) = arena.node(xs[rat_idx])
+                        && let Ok(quot) = p.div(q, &mut local_budget)
+                    {
+                        let rest: Vec<ExprId> = xs
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, _)| i != pow_idx && i != rat_idx)
+                            .map(|(_, &f)| f)
+                            .collect();
+                        if rest.is_empty() {
+                            return matches!(arena.node(after), ExprNode::Rat(ar) if *ar == quot);
+                        }
+                        if let ExprNode::Mul(ys) = arena.node(after)
+                            && ys.len() + 1 == xs.len()
+                        {
+                            let new_rat_idx = if pow_idx < rat_idx { rat_idx - 1 } else { rat_idx };
+                            if matches!(arena.node(ys[new_rat_idx]), ExprNode::Rat(ar) if *ar == quot)
+                            {
+                                let y_rest: Vec<ExprId> = ys
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|&(i, _)| i != new_rat_idx)
+                                    .map(|(_, &f)| f)
+                                    .collect();
+                                return y_rest == rest;
+                            }
+                        }
+                    }
+                } else if let Ok(inv_q) = ExactRat::one().div(q, &mut local_budget)
+                    && let ExprNode::Mul(ys) = arena.node(after)
+                    && ys.len() == xs.len()
+                    && matches!(arena.node(ys[0]), ExprNode::Rat(ar) if *ar == inv_q)
+                {
+                    let rest: Vec<ExprId> = xs
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i != pow_idx)
+                        .map(|(_, &f)| f)
+                        .collect();
+                    return ys[1..] == rest[..];
+                }
+            }
+            false
+        }
         _ => false,
     };
 

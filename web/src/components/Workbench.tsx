@@ -665,7 +665,10 @@ export const Workbench: React.FC<WorkbenchProps> = ({ wasmGzKib = '210.3' }) => 
                             </span>
                           )}
                           <span className="text-xs font-mono-code text-[var(--ink-muted)]">
-                            {sgResult.steps?.length ?? 0}/{sgResult.total_steps ?? 0} steps
+                            {sgResult.steps?.length ?? 0} adım
+                            {(sgResult.total_steps ?? 0) > (sgResult.steps?.length ?? 0)
+                              ? ` (${sgResult.total_steps} kernel)`
+                              : ''}
                           </span>
                         </div>
                       </div>

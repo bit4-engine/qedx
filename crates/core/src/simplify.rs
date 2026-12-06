@@ -214,8 +214,8 @@ fn simplify_unary(
                     RuleId::NegateSimplify,
                     StepRelation::Equiv,
                     Vec::new(),
-                    1,
-                    String::from("rewrite negation as multiplication by -1"),
+                    0,
+                    String::from("internal negation form (-1)*x"),
                     budget,
                 )
             }
@@ -305,6 +305,12 @@ fn simplify_sqrt_rat(
     let den_coeff = a_den.mul(&rad_den, budget)?;
     let coeff = ExactRat::new(a_num, den_coeff, budget)?;
 
+    let note = if rad.is_one() {
+        format!("exact square root: sqrt({r}) = {coeff}")
+    } else {
+        format!("extract square factor from sqrt({r})")
+    };
+
     let target = if rad.is_one() {
         arena.rat(coeff, budget)?
     } else {
@@ -330,7 +336,7 @@ fn simplify_sqrt_rat(
         StepRelation::Equiv,
         Vec::new(),
         2,
-        String::from("extract square factors from radical"),
+        note,
         budget,
     )
 }
@@ -495,7 +501,7 @@ fn simplify_pow(
             && e_rat.is_int()
                 && let Some(e_i32) = e_rat.num().to_i32() {
                     let folded = b_rat.pow_i32(e_i32, budget)?;
-                    let res = arena.rat(folded, budget)?;
+                    let res = arena.rat(folded.clone(), budget)?;
                     return rec.record(
                         arena,
                         cur,
@@ -504,7 +510,7 @@ fn simplify_pow(
                         StepRelation::Equiv,
                         Vec::new(),
                         1,
-                        String::from("evaluate rational power"),
+                        format!("evaluate power: ({b_rat})^{e_i32} = {folded}"),
                         budget,
                     );
                 }
@@ -599,6 +605,92 @@ fn simplify_mul(
     budget: &mut Budget,
     rec: &mut TraceRecorder,
 ) -> QedxResult<ExprId> {
+    let mut cur = arena.mul(items.clone(), budget)?;
+
+    // 0. Fold literal rational division factors (`p / q`, `x / q`) before descending into `Pow(q, -1)`.
+    while let Some(pow_idx) = items.iter().position(|&f| {
+        if let ExprNode::Pow(b, e) = arena.node(f) {
+            matches!(arena.node(*b), ExprNode::Rat(q) if !q.is_zero())
+                && matches!(arena.node(*e), ExprNode::Rat(er) if *er == ExactRat::from_i32(-1))
+        } else {
+            false
+        }
+    }) {
+        let q = match arena.node(items[pow_idx]) {
+            ExprNode::Pow(b, _) => match arena.node(*b) {
+                ExprNode::Rat(r) => r.clone(),
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        };
+
+        if let Some(rat_idx) = items
+            .iter()
+            .enumerate()
+            .position(|(idx, &f)| idx != pow_idx && matches!(arena.node(f), ExprNode::Rat(_)))
+        {
+            let p = match arena.node(items[rat_idx]) {
+                ExprNode::Rat(r) => r.clone(),
+                _ => unreachable!(),
+            };
+            let quot = p.div(&q, budget)?;
+            let mut next_items = items.clone();
+            next_items[rat_idx] = arena.rat(quot.clone(), budget)?;
+            next_items.remove(pow_idx);
+            let next = if next_items.len() == 1 {
+                next_items[0]
+            } else {
+                arena.mul(next_items.clone(), budget)?
+            };
+            let already_irreducible = p.is_int()
+                && q.is_int()
+                && !q.is_neg()
+                && !quot.is_int()
+                && p.num() == quot.num()
+                && q.num() == quot.den();
+            let (cost, note) = if already_irreducible {
+                (0, format!("canonicalize fraction {p}/{q}"))
+            } else if quot.is_int() {
+                (1, format!("divide exact rationals: {p}/{q} = {quot}"))
+            } else {
+                (1, format!("reduce fraction: {p}/{q} = {quot}"))
+            };
+            cur = rec.record(
+                arena,
+                cur,
+                next,
+                RuleId::DivRewrite,
+                StepRelation::Equiv,
+                Vec::new(),
+                cost,
+                note,
+                budget,
+            )?;
+            if next_items.len() == 1 {
+                return simplify_expr(arena, cur, budget, rec);
+            }
+            items = next_items;
+        } else {
+            let inv_q = ExactRat::one().div(&q, budget)?;
+            let mut next_items = items.clone();
+            next_items.remove(pow_idx);
+            next_items.insert(0, arena.rat(inv_q.clone(), budget)?);
+            let next = arena.mul(next_items.clone(), budget)?;
+            cur = rec.record(
+                arena,
+                cur,
+                next,
+                RuleId::DivRewrite,
+                StepRelation::Equiv,
+                Vec::new(),
+                0,
+                format!("rewrite division by {q} as factor {inv_q}"),
+                budget,
+            )?;
+            items = next_items;
+        }
+    }
+
     for i in 0..items.len() {
         rec.stack.push(Frame::Mul {
             items: items.clone(),
@@ -609,7 +701,7 @@ fn simplify_mul(
         items[i] = s;
     }
 
-    let mut cur = arena.mul(items.clone(), budget)?;
+    cur = arena.mul(items.clone(), budget)?;
 
     // 1. Flatten nested Mul
     if items
@@ -639,109 +731,172 @@ fn simplify_mul(
         items = flat;
     }
 
-    // 2. Fold rational factors & handle 0 / 1
+    // 2a. Multiply by zero -> 0
+    if items
+        .iter()
+        .any(|&f| matches!(arena.node(f), ExprNode::Rat(r) if r.is_zero()))
+    {
+        let zero = arena.int(0, budget)?;
+        return rec.record(
+            arena,
+            cur,
+            zero,
+            RuleId::MulZero,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("multiplication by zero"),
+            budget,
+        );
+    }
+
+    // 2b. Drop explicit multiplicative identities (1 * ...) cleanly
+    if items.len() > 1
+        && items
+            .iter()
+            .any(|&f| matches!(arena.node(f), ExprNode::Rat(r) if r.is_one()))
+    {
+        let mut rem: Vec<ExprId> = items
+            .iter()
+            .copied()
+            .filter(|&f| !matches!(arena.node(f), ExprNode::Rat(r) if r.is_one()))
+            .collect();
+        if rem.is_empty() {
+            rem.push(arena.int(1, budget)?);
+        }
+        let next = if rem.len() == 1 {
+            rem[0]
+        } else {
+            arena.mul(rem.clone(), budget)?
+        };
+        cur = rec.record(
+            arena,
+            cur,
+            next,
+            RuleId::MulIdentity,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("drop multiplicative identity (1 *)"),
+            budget,
+        )?;
+        if rem.len() == 1 {
+            return Ok(cur);
+        }
+        items = rem;
+    }
+
+    // 2c. Fold remaining rational factors (`rat_count > 1`)
     let mut num_coeff = ExactRat::one();
-    let mut rat_count = 0usize;
+    let mut rat_strs: Vec<String> = Vec::new();
     let mut non_rat: Vec<ExprId> = Vec::new();
     for &f in &items {
         if let ExprNode::Rat(r) = arena.node(f) {
-            rat_count += 1;
-            if r.is_zero() {
-                let zero = arena.int(0, budget)?;
-                return rec.record(
-                    arena,
-                    cur,
-                    zero,
-                    RuleId::MulZero,
-                    StepRelation::Equiv,
-                    Vec::new(),
-                    1,
-                    String::from("multiplication by zero"),
-                    budget,
-                );
-            }
+            rat_strs.push(format!("{r}"));
             num_coeff = num_coeff.mul(r, budget)?;
         } else {
             non_rat.push(f);
         }
     }
 
-    if rat_count > 1 || (rat_count == 1 && num_coeff.is_one() && !non_rat.is_empty()) {
+    if rat_strs.len() > 1 {
         let mut next_items = Vec::new();
-        let rule = if num_coeff.is_one() && !non_rat.is_empty() {
-            RuleId::MulIdentity
-        } else {
+        if !num_coeff.is_one() || non_rat.is_empty() {
             next_items.push(arena.rat(num_coeff.clone(), budget)?);
-            RuleId::ConstantFold
-        };
+        }
         next_items.extend(non_rat.iter().copied());
-        let next = arena.mul(next_items.clone(), budget)?;
+        let next = if next_items.len() == 1 {
+            next_items[0]
+        } else {
+            arena.mul(next_items.clone(), budget)?
+        };
         cur = rec.record(
             arena,
             cur,
             next,
-            rule,
+            RuleId::ConstantFold,
             StepRelation::Equiv,
             Vec::new(),
             1,
-            String::from("fold rational factors in product"),
+            format!("multiply constants: {} = {num_coeff}", rat_strs.join(" * ")),
             budget,
         )?;
+        if next_items.len() == 1 {
+            return Ok(cur);
+        }
         items = next_items;
     }
 
-    // 3. Combine powers of matching bases
-    let mut grouped: Vec<(ExprId, ExactRat, bool, usize)> = Vec::new();
-    let mut leading_rat: Option<ExactRat> = None;
-    for &f in &items {
-        if let ExprNode::Rat(r) = arena.node(f) {
-            leading_rat = Some(match leading_rat {
-                Some(prev) => prev.mul(r, budget)?,
-                None => r.clone(),
-            });
-            continue;
-        }
-        let (base, exp_rat) = match arena.node(f) {
-            ExprNode::Pow(b, e) => match arena.node(*e) {
-                ExprNode::Rat(er) => (*b, er.clone()),
-                _ => (f, ExactRat::one()),
-            },
-            _ => (f, ExactRat::one()),
-        };
-        let had_neg = exp_rat.is_neg();
-        if let Some(entry) = grouped.iter_mut().find(|(b, _, _, _)| *b == base) {
-            entry.1 = entry.1.add(&exp_rat, budget)?;
-            entry.2 |= had_neg;
-            entry.3 += 1;
-        } else {
-            grouped.push((base, exp_rat, had_neg, 1));
-        }
-    }
-
-    if grouped.iter().any(|(_, _, _, count)| *count > 1) {
-        let mut conds = Vec::new();
-        let mut combined_non_rat = Vec::new();
-        for (base, sum_exp, had_neg, _) in &grouped {
-            if *had_neg && !sum_exp.is_neg() && !is_provably_nonzero(arena, *base) {
-                conds.push(Constraint::NonZero(*base));
-            }
-            if sum_exp.is_zero() {
+    // 3. Combine powers of matching bases ONE base group per step
+    type PowerGroup = (ExprId, Vec<(usize, ExactRat, bool)>);
+    loop {
+        let mut groups: Vec<PowerGroup> = Vec::new();
+        for (idx, &f) in items.iter().enumerate() {
+            if matches!(arena.node(f), ExprNode::Rat(_)) {
                 continue;
             }
-            if sum_exp.is_one() {
-                combined_non_rat.push(*base);
+            let (base, exp_rat) = match arena.node(f) {
+                ExprNode::Pow(b, e) => match arena.node(*e) {
+                    ExprNode::Rat(er) => (*b, er.clone()),
+                    _ => (f, ExactRat::one()),
+                },
+                _ => (f, ExactRat::one()),
+            };
+            let had_neg = exp_rat.is_neg();
+            if let Some(g) = groups.iter_mut().find(|(b, _)| *b == base) {
+                g.1.push((idx, exp_rat, had_neg));
             } else {
-                let e_node = arena.rat(sum_exp.clone(), budget)?;
-                combined_non_rat.push(arena.pow(*base, e_node, budget)?);
+                groups.push((base, vec![(idx, exp_rat, had_neg)]));
             }
         }
-        let mut next_items = Vec::new();
-        if let Some(r) = &leading_rat
-            && (!r.is_one() || combined_non_rat.is_empty()) {
-                next_items.push(arena.rat(r.clone(), budget)?);
+
+        let Some((target_base, occs)) = groups.into_iter().find(|(_, v)| v.len() > 1) else {
+            break;
+        };
+
+        let mut sum_exp = ExactRat::zero();
+        let mut any_neg = false;
+        let mut exp_parts = Vec::with_capacity(occs.len());
+        for (_, er, hn) in &occs {
+            sum_exp = sum_exp.add(er, budget)?;
+            any_neg |= *hn;
+            exp_parts.push(format!("{er}"));
+        }
+        let mut conds = Vec::new();
+        if any_neg && !sum_exp.is_neg() && !is_provably_nonzero(arena, target_base) {
+            conds.push(Constraint::NonZero(target_base));
+        }
+
+        let first_idx = occs[0].0;
+        let mut next_items = Vec::with_capacity(items.len());
+        for (idx, &f) in items.iter().enumerate() {
+            if idx == first_idx {
+                if !sum_exp.is_zero() {
+                    if sum_exp.is_one() {
+                        next_items.push(target_base);
+                    } else {
+                        let e_node = arena.rat(sum_exp.clone(), budget)?;
+                        next_items.push(arena.pow(target_base, e_node, budget)?);
+                    }
+                }
+            } else if occs.iter().any(|&(oi, _, _)| oi == idx) {
+                continue;
+            } else {
+                next_items.push(f);
             }
-        next_items.extend(combined_non_rat);
-        let next = arena.mul(next_items.clone(), budget)?;
+        }
+        if next_items.is_empty() {
+            next_items.push(arena.int(1, budget)?);
+        }
+        let next = if next_items.len() == 1 {
+            next_items[0]
+        } else {
+            arena.mul(next_items.clone(), budget)?
+        };
+        let note = format!(
+            "combine exponents ({} = {sum_exp})",
+            exp_parts.join(" + ")
+        );
         cur = rec.record(
             arena,
             cur,
@@ -750,10 +905,14 @@ fn simplify_mul(
             StepRelation::Equiv,
             conds,
             2,
-            String::from("combine powers with identical base"),
+            note,
             budget,
         )?;
-        items = next_items;
+        items = if matches!(arena.node(next), ExprNode::Mul(_)) {
+            next_items
+        } else {
+            break;
+        };
     }
 
     // 4. Canonical sort (rational coefficient first, then cmp_expr)
@@ -832,83 +991,147 @@ fn simplify_add(
         items = flat;
     }
 
-    // 2. Fold constant terms & remove 0 identity
+    // 2a. Drop additive identity terms (+ 0) separately so AddIdentity structural checks match cleanly
+    if items.len() > 1
+        && items
+            .iter()
+            .any(|&t| matches!(arena.node(t), ExprNode::Rat(r) if r.is_zero()))
+    {
+        let mut rem: Vec<ExprId> = items
+            .iter()
+            .copied()
+            .filter(|&t| !matches!(arena.node(t), ExprNode::Rat(r) if r.is_zero()))
+            .collect();
+        if rem.is_empty() {
+            rem.push(arena.int(0, budget)?);
+        }
+        let next = if rem.len() == 1 {
+            rem[0]
+        } else {
+            arena.add(rem.clone(), budget)?
+        };
+        cur = rec.record(
+            arena,
+            cur,
+            next,
+            RuleId::AddIdentity,
+            StepRelation::Equiv,
+            Vec::new(),
+            1,
+            String::from("drop additive identity (+ 0)"),
+            budget,
+        )?;
+        if rem.len() == 1 {
+            return Ok(cur);
+        }
+        items = rem;
+    }
+
+    // 2b. Fold remaining non-zero rational terms with common-denominator annotation when applicable
     let mut const_sum = ExactRat::zero();
-    let mut rat_count = 0usize;
+    let mut rat_terms: Vec<ExactRat> = Vec::new();
     let mut non_rat = Vec::new();
     for &t in &items {
         if let ExprNode::Rat(r) = arena.node(t) {
-            rat_count += 1;
+            rat_terms.push(r.clone());
             const_sum = const_sum.add(r, budget)?;
         } else {
             non_rat.push(t);
         }
     }
 
-    if rat_count > 1 || (rat_count == 1 && const_sum.is_zero() && !non_rat.is_empty()) {
+    if rat_terms.len() > 1 {
         let mut next_items = non_rat.clone();
-        let rule = if const_sum.is_zero() && !non_rat.is_empty() {
-            RuleId::AddIdentity
-        } else {
+        if !const_sum.is_zero() || next_items.is_empty() {
             next_items.push(arena.rat(const_sum.clone(), budget)?);
-            RuleId::ConstantFold
+        }
+        let next = if next_items.len() == 1 {
+            next_items[0]
+        } else {
+            arena.add(next_items.clone(), budget)?
         };
-        let next = arena.add(next_items.clone(), budget)?;
+        let note = format_const_sum_note(&rat_terms, &const_sum);
         cur = rec.record(
             arena,
             cur,
             next,
-            rule,
+            RuleId::ConstantFold,
             StepRelation::Equiv,
             Vec::new(),
             1,
-            String::from("fold rational terms in sum"),
+            note,
             budget,
         )?;
+        if next_items.len() == 1 {
+            return Ok(cur);
+        }
         items = next_items;
     }
 
-    // 3. Combine like terms
-    let mut groups: Vec<(Vec<ExprId>, ExactRat, usize)> = Vec::new();
-    let mut trailing_rat: Option<ExactRat> = None;
-    for &t in &items {
-        if let ExprNode::Rat(r) = arena.node(t) {
-            trailing_rat = Some(match trailing_rat {
-                Some(prev) => prev.add(r, budget)?,
-                None => r.clone(),
-            });
-            continue;
-        }
-        let (coeff, core) = split_term_coeff(arena, t);
-        if let Some(entry) = groups.iter_mut().find(|(k, _, _)| *k == core) {
-            entry.1 = entry.1.add(&coeff, budget)?;
-            entry.2 += 1;
-        } else {
-            groups.push((core, coeff, 1));
-        }
-    }
-
-    if groups.iter().any(|(_, _, count)| *count > 1) {
-        let mut rebuilt = Vec::new();
-        for (core, coeff, _) in groups {
-            if coeff.is_zero() {
+    // 3. Combine like terms ONE group per step for clear pedagogical granularity
+    type LikeTermGroup = (Vec<ExprId>, Vec<(usize, ExactRat)>);
+    loop {
+        let mut groups: Vec<LikeTermGroup> = Vec::new();
+        for (idx, &t) in items.iter().enumerate() {
+            if matches!(arena.node(t), ExprNode::Rat(_)) {
                 continue;
             }
-            if coeff.is_one() {
-                rebuilt.push(arena.mul(core, budget)?);
+            let (coeff, core) = split_term_coeff(arena, t);
+            if let Some(g) = groups.iter_mut().find(|(k, _)| *k == core) {
+                g.1.push((idx, coeff));
             } else {
-                let mut factors = Vec::with_capacity(core.len() + 1);
-                factors.push(arena.rat(coeff, budget)?);
-                factors.extend(core);
-                rebuilt.push(arena.mul(factors, budget)?);
+                groups.push((core, vec![(idx, coeff)]));
             }
         }
-        if let Some(r) = trailing_rat
-            && (!r.is_zero() || rebuilt.is_empty()) {
-                rebuilt.push(arena.rat(r, budget)?);
+
+        let Some((core, occs)) = groups.into_iter().find(|(_, v)| v.len() > 1) else {
+            break;
+        };
+
+        let mut sum_coeff = ExactRat::zero();
+        let mut coeff_strs = Vec::with_capacity(occs.len());
+        for (_, c) in &occs {
+            sum_coeff = sum_coeff.add(c, budget)?;
+            coeff_strs.push(format!("{c}"));
+        }
+
+        let first_idx = occs[0].0;
+        let mut rebuilt = Vec::with_capacity(items.len());
+        for (idx, &t) in items.iter().enumerate() {
+            if idx == first_idx {
+                if !sum_coeff.is_zero() {
+                    if sum_coeff.is_one() {
+                        rebuilt.push(if core.len() == 1 {
+                            core[0]
+                        } else {
+                            arena.mul(core.clone(), budget)?
+                        });
+                    } else {
+                        let mut factors = Vec::with_capacity(core.len() + 1);
+                        factors.push(arena.rat(sum_coeff.clone(), budget)?);
+                        factors.extend(core.iter().copied());
+                        rebuilt.push(arena.mul(factors, budget)?);
+                    }
+                }
+            } else if occs.iter().any(|&(oi, _)| oi == idx) {
+                continue;
+            } else {
+                rebuilt.push(t);
             }
-        let next = arena.add(rebuilt.clone(), budget)?;
-        let note = format!("combine like terms -> {} terms", rebuilt.len());
+        }
+        if rebuilt.is_empty() {
+            rebuilt.push(arena.int(0, budget)?);
+        }
+        let next = if rebuilt.len() == 1 {
+            rebuilt[0]
+        } else {
+            arena.add(rebuilt.clone(), budget)?
+        };
+        let note = if sum_coeff.is_zero() {
+            String::from("cancel opposite like terms (sum = 0)")
+        } else {
+            format!("combine like terms: {} = {sum_coeff}", coeff_strs.join(" + "))
+        };
         cur = rec.record(
             arena,
             cur,
@@ -920,6 +1143,11 @@ fn simplify_add(
             note,
             budget,
         )?;
+        items = if matches!(arena.node(next), ExprNode::Add(_)) {
+            rebuilt
+        } else {
+            break;
+        };
     }
 
     // 4. Canonical sort of sum terms
@@ -943,6 +1171,44 @@ fn simplify_add(
     }
 
     Ok(cur)
+}
+
+fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
+}
+
+fn format_const_sum_note(terms: &[ExactRat], sum: &ExactRat) -> String {
+    if terms.len() == 2
+        && let (Some(n1), Some(d1), Some(n2), Some(d2)) = (
+            terms[0].num().to_i64(),
+            terms[0].den().to_i64(),
+            terms[1].num().to_i64(),
+            terms[1].den().to_i64(),
+        )
+        && (d1 > 1 || d2 > 1)
+        && d1 <= 100
+        && d2 <= 100
+        && d1 != d2
+    {
+        let lcd = (d1 / gcd_i64(d1, d2)) * d2;
+        if lcd <= 1000 {
+            let s1 = n1 * (lcd / d1);
+            let s2 = n2 * (lcd / d2);
+            return format!(
+                "add fractions: {} + {} = {s1}/{lcd} + {s2}/{lcd} = {sum}",
+                terms[0], terms[1]
+            );
+        }
+    }
+    let joined: Vec<String> = terms.iter().map(|t| format!("{t}")).collect();
+    format!("add constants: {} = {sum}", joined.join(" + "))
 }
 
 fn split_term_coeff(arena: &ExprArena, term: ExprId) -> (ExactRat, Vec<ExprId>) {
