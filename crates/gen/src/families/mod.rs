@@ -107,8 +107,13 @@ pub fn generate_for_tag_v2(
         "physics" | "kinematics" | "work_energy" | "ode" | "rlc" | "rc" | "units" | "dimcheck" => {
             physics::gen_physics(id, tier, diff, trace_mode, rng)
         }
+        "relativity" | "quantum" | "bohr" | "lorentz" | "rotation" | "circuits"
+        | "photoelectric" => physics::gen_phys_modern_vec(id, tier, trace_mode, rng),
         "redox" | "balance" | "stoich" | "chem_eq" | "gibbs" | "ph" | "chemistry" => {
             chemistry::gen_chemistry(id, tier, diff, trace_mode, rng)
+        }
+        "smiles" | "ice" | "arrhenius" | "faraday" => {
+            chemistry::gen_chem_advanced_v06(id, tier, trace_mode, rng)
         }
         "vieta" | "telescoping" | "am_gm" | "cauchy_schwarz" | "mod_pow" | "ode2" | "grad"
         | "sys2" | "deg4" | "competition" => {

@@ -1,7 +1,8 @@
 use qedx_chem::{
-    AmountInput, BalancedReaction, balance_reaction, buffer_ph, element_by_z, gibbs_free_energy,
-    kinetics_conc, kinetics_half_life, molar_mass, molar_solubility_ksp, nernst_potential,
-    ph_strong_acid, ph_weak_acid, solve_hess_law, solve_stoichiometry,
+    AmountInput, BalancedReaction, arrhenius_rate_ratio, balance_reaction, buffer_ph, element_by_z,
+    faraday_electrolysis, gibbs_free_energy, kinetics_conc, kinetics_half_life, molar_mass,
+    molar_solubility_ksp, nernst_potential, parse_smiles_formula, ph_strong_acid, ph_weak_acid,
+    solve_hess_law, solve_ice_ab_to_cd, solve_stoichiometry,
 };
 use qedx_core::{Budget, ExactRat};
 
@@ -16,11 +17,227 @@ pub fn gen_chemistry(
     trace_mode: TraceMode,
     rng: &mut SplitMix64,
 ) -> Option<SyntheticSample> {
-    match rng.next_u64() % 4 {
+    match rng.next_u64() % 5 {
         0 => gen_chem_balance_dense(id, tier, trace_mode, rng),
         1 => gen_chem_stoich_dense(id, tier, rng),
         2 => gen_chem_ph_buffer_ksp(id, tier, rng),
-        _ => gen_chem_thermo_kinetics(id, tier, rng),
+        3 => gen_chem_thermo_kinetics(id, tier, rng),
+        _ => gen_chem_advanced_v06(id, tier, trace_mode, rng),
+    }
+}
+
+pub fn gen_chem_advanced_v06(
+    id: u64,
+    tier: u8,
+    trace_mode: TraceMode,
+    rng: &mut SplitMix64,
+) -> Option<SyntheticSample> {
+    let mut budget = Budget::default_native();
+    match rng.next_u64() % 4 {
+        0 => {
+            // ICE equilibrium A + B <-> C + D
+            let c0_a = (rng.range_i64(2, 40) as f64) / 10.0;
+            let c0_b = (rng.range_i64(2, 40) as f64) / 10.0;
+            let c0_c = if rng.chance(25) {
+                (rng.range_i64(1, 10) as f64) / 10.0
+            } else {
+                0.0
+            };
+            let kc = (rng.range_i64(1, 50) as f64) * 0.5;
+            let res = solve_ice_ab_to_cd(c0_a, c0_b, c0_c, 0.0, kc).ok()?;
+            let q_eq = (res.eq_c * res.eq_d) / (res.eq_a * res.eq_b);
+            if (q_eq - kc).abs() > 1e-4 * kc.max(1.0) {
+                return None;
+            }
+            let ans = format!("[C]_eq = {:.4} M", res.eq_c);
+            let steps = format!(
+                "ICE table for A + B <-> C + D:\n\
+                 Initial: [A]={c0_a:.2} M, [B]={c0_b:.2} M, [C]={c0_c:.2} M, [D]=0.00 M\n\
+                 Equilibrium: ({c0_c:.2} + x)*x / (({c0_a:.2} - x)*({c0_b:.2} - x)) = {kc:.2}\n\
+                 Physical root x = {:.4} M -> [A]={:.4} M, [B]={:.4} M, {ans}, [D]={:.4} M",
+                res.x, res.eq_a, res.eq_b, res.eq_d
+            );
+            Some(build_sample(
+                id,
+                "chemistry",
+                "chem_advanced_v06",
+                tier.max(3),
+                TraceStyle::DirectCoT,
+                0,
+                vec![String::from("chemistry"), String::from("ice"), String::from("equilibrium")],
+                format!(
+                    "For the gas-phase equilibrium A + B <-> C + D with Kc = {kc:.2} and initial concentrations [A]0 = {c0_a:.2} M, [B]0 = {c0_b:.2} M, [C]0 = {c0_c:.2} M, [D]0 = 0 M, find the equilibrium concentration [C]_eq."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        1 => {
+            // Arrhenius rate ratio k2 / k1
+            let ea = rng.range_i64(25, 140) as f64;
+            let t1 = rng.range_i64(270, 360) as f64;
+            let dt = rng.range_i64(15, 120) as f64;
+            let t2 = t1 + dt;
+            let ratio = arrhenius_rate_ratio(ea, t1, t2).ok()?;
+            let ans = format!("{ratio:.4}");
+            let steps = format!(
+                "Arrhenius equation: ln(k2 / k1) = (Ea / R) * (1/T1 - 1/T2)\n\
+                 With Ea = {ea:.0} kJ/mol, R = 8.31446e-3 kJ/(mol*K), T1 = {t1:.0} K, T2 = {t2:.0} K:\n\
+                 ln(k2 / k1) = {:.4} -> k2 / k1 = {ans}",
+                ratio.ln()
+            );
+            Some(build_sample(
+                id,
+                "chemistry",
+                "chem_advanced_v06",
+                tier.max(3),
+                TraceStyle::DirectCoT,
+                1,
+                vec![String::from("chemistry"), String::from("arrhenius"), String::from("kinetics")],
+                format!(
+                    "A reaction has activation energy Ea = {ea:.0} kJ/mol. By what factor (k2/k1) does its rate constant increase when heated from T1 = {t1:.0} K to T2 = {t2:.0} K?"
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        2 => {
+            // Faraday electrolysis
+            const METALS: [(&str, u32, f64); 6] = [
+                ("Cu2+", 2, 63.546),
+                ("Ag+", 1, 107.8682),
+                ("Al3+", 3, 26.9815),
+                ("Zn2+", 2, 65.38),
+                ("Fe3+", 3, 55.845),
+                ("Ni2+", 2, 58.6934),
+            ];
+            let &(ion, n_e, molar_m) = rng.choose(&METALS);
+            let cur = (rng.range_i64(1, 50) as f64) * 0.5;
+            let time_s = (rng.range_i64(5, 120) * 60) as f64;
+            let res = faraday_electrolysis(cur, time_s, n_e, molar_m).ok()?;
+            let ans = format!("{:.4} g", res.mass_deposited_g);
+            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!(
+                        "<c>faraday({cur}, {time_s}, {n_e}, {molar_m})</c><r>m={:.4} g ({:.4} mol)</r>",
+                        res.mass_deposited_g, res.moles_deposited
+                    ),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Total charge: Q = I*t = {cur:.1} * {time_s:.0} = {:.1} C\n\
+                         Moles of electrons: n(e-) = Q / F = {:.4} mol -> n(M) = n(e-) / {n_e} = {:.4} mol\n\
+                         Deposited mass: m = {:.4} * {molar_m} = {ans}",
+                        res.charge_c, res.moles_e, res.moles_deposited, res.moles_deposited
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "chemistry",
+                "chem_advanced_v06",
+                tier.max(2),
+                style,
+                2,
+                vec![String::from("chemistry"), String::from("faraday"), String::from("electrochem")],
+                format!(
+                    "Electrolysis of an aqueous {ion} solution (M = {molar_m} g/mol, z = {n_e}) runs at constant current I = {cur:.1} A for t = {time_s:.0} s. What mass of metal is deposited at the cathode?"
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        _ => {
+            // Organic SMILES -> Hill formula + IHD + molar mass (both named and procedural chains)
+            let (label, smiles) = if rng.chance(25) {
+                const NAMED: [(&str, &str); 8] = [
+                    ("aspirin", "CC(=O)Oc1ccccc1C(=O)O"),
+                    ("caffeine", "Cn1cnc2c1c(=O)n(C)c(=O)n2C"),
+                    ("benzene", "c1ccccc1"),
+                    ("ethanol", "CCO"),
+                    ("acetic acid", "CC(=O)O"),
+                    ("pyrrole", "c1cc[nH]c1"),
+                    ("acrylonitrile", "C=CC#N"),
+                    ("ibuprofen", "CC(C)Cc1ccc(cc1)C(C)C(=O)O"),
+                ];
+                let &(name, smi) = rng.choose(&NAMED);
+                (format!("{name} ({smi})"), smi.to_string())
+            } else {
+                let len = rng.range_i64(2, 16) as usize;
+                let mut smi = String::new();
+                let unsat = rng.next_u64() % 4; // 0: alkane, 1: alkene, 2: alkyne, 3: diene/carbonyl
+                for idx in 0..len {
+                    if idx > 0 {
+                        if idx == 1 && unsat == 1 {
+                            smi.push('=');
+                        } else if idx == 1 && unsat == 2 && len >= 3 {
+                            smi.push('#');
+                        } else if idx == 2 && unsat == 3 && len >= 4 {
+                            smi.push('=');
+                        }
+                    }
+                    smi.push('C');
+                    if idx > 0 && idx + 1 < len && rng.chance(30) {
+                        smi.push_str("(C)");
+                    }
+                }
+                match rng.next_u64() % 6 {
+                    0 => smi.push('O'),
+                    1 => smi.push_str("(=O)O"),
+                    2 => smi.push('N'),
+                    3 => smi.push_str("Cl"),
+                    4 => smi.push_str("Br"),
+                    _ => {}
+                }
+                (smi.clone(), smi)
+            };
+
+            let analysis = parse_smiles_formula(&smiles, &mut budget).ok()?;
+            let mass_f64 = analysis.molar_mass_g_mol.to_f64_approx();
+            let ans = format!("{}, IHD = {}, M = {:.2} g/mol", analysis.hill_formula, analysis.ihd, mass_f64);
+            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!(
+                        "<c>smiles({smiles})</c><r>{} (M={mass_f64:.4} g/mol, IHD={})</r>",
+                        analysis.hill_formula, analysis.ihd
+                    ),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Expand SMILES implicit hydrogens and count heavy atoms -> Hill formula {}\n\
+                         Index of hydrogen deficiency: IHD = C + 1 - (H + X - N)/2 = {}\n\
+                         Sum standard atomic weights -> {ans}",
+                        analysis.hill_formula, analysis.ihd
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "chemistry",
+                "chem_advanced_v06",
+                tier.max(3),
+                style,
+                3,
+                vec![String::from("chemistry"), String::from("smiles"), String::from("organic")],
+                format!(
+                    "Determine the molecular formula (Hill order), index of hydrogen deficiency (IHD), and molar mass for SMILES {label}."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
     }
 }
 

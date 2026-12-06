@@ -1,10 +1,12 @@
 use qedx_core::{Budget, ExactRat, ExprArena};
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_phys::{
-    IdealGasQuery, LawId, PhysVar, buoyant_force, capacitor_energy, carnot_efficiency,
-    classify_rlc, heat_transfer, hydrostatic_pressure, parse_dim_name,
-    prove_dimensional_consistency, solve_harmonic_oscillator, solve_ideal_gas, solve_physics,
-    solve_rc_charging, solve_thin_lens, wave_speed,
+    IdealGasQuery, LawId, PhysVar, Vec3Rat, bohr_hydrogen_transition, buoyant_force,
+    capacitor_energy, carnot_efficiency, classify_rlc, heat_transfer, hydrostatic_pressure,
+    lorentz_force, parse_dim_name, photoelectric_max_ke_ev, prove_dimensional_consistency,
+    relativistic_kinematics, resistors_parallel, resistors_series, solve_harmonic_oscillator,
+    solve_ideal_gas, solve_physics, solve_rc_charging, solve_rotation_const_alpha, solve_thin_lens,
+    wave_speed,
 };
 use qedx_units::{convert_rat, lookup_unit};
 use qedx_verify::{QtyTolerance, is_equiv_qty_str, is_equiv_str};
@@ -20,18 +22,315 @@ pub fn gen_physics(
     trace_mode: TraceMode,
     rng: &mut SplitMix64,
 ) -> Option<SyntheticSample> {
-    match rng.next_u64() % 7 {
+    match rng.next_u64() % 8 {
         0 | 1 => gen_phys_kinematics_energy(id, tier, rng),
         2 => gen_phys_thermo(id, tier, rng),
         3 => gen_phys_waves_optics(id, tier, rng),
         4 => gen_phys_fluids_em(id, tier, rng),
         5 => gen_phys_ode(id, tier, rng),
+        6 => gen_phys_modern_vec(id, tier, trace_mode, rng),
         _ => {
             if rng.chance(55) {
                 gen_phys_units_dense(id, tier, diff_cfg, trace_mode, rng)
             } else {
                 gen_phys_dimcheck(id, tier, rng)
             }
+        }
+    }
+}
+
+pub fn gen_phys_modern_vec(
+    id: u64,
+    tier: u8,
+    trace_mode: TraceMode,
+    rng: &mut SplitMix64,
+) -> Option<SyntheticSample> {
+    let mut budget = Budget::default_native();
+    let pick = rng.next_u64() % 100;
+    let sub = if pick < 22 {
+        0u16 // 3D Lorentz force
+    } else if pick < 44 {
+        1u16 // Rotational kinematics
+    } else if pick < 64 {
+        2u16 // Series-parallel resistors
+    } else if pick < 80 {
+        3u16 // Special relativity
+    } else if pick < 92 {
+        4u16 // Photoelectric effect
+    } else {
+        5u16 // Bohr hydrogen transition
+    };
+
+    match sub {
+        0 => {
+            let mut q = rng.range_i64(-6, 6);
+            if q == 0 {
+                q = 2;
+            }
+            let ex = rng.range_i64(-8, 8);
+            let ey = rng.range_i64(-8, 8);
+            let ez = rng.range_i64(-8, 8);
+            let mut vx = rng.range_i64(-7, 7);
+            let vy = rng.range_i64(-7, 7);
+            let vz = rng.range_i64(-7, 7);
+            if vx == 0 && vy == 0 && vz == 0 {
+                vx = 3;
+            }
+            let bx = rng.range_i64(-6, 6);
+            let mut by = rng.range_i64(-6, 6);
+            let bz = rng.range_i64(-6, 6);
+            if bx == 0 && by == 0 && bz == 0 {
+                by = 4;
+            }
+
+            let e_vec = Vec3Rat::from_i64(ex, ey, ez);
+            let v_vec = Vec3Rat::from_i64(vx, vy, vz);
+            let b_vec = Vec3Rat::from_i64(bx, by, bz);
+            let vxb = v_vec.cross(&b_vec, &mut budget).ok()?;
+            let q_rat = ExactRat::from_i64(q);
+            let force = lorentz_force(&q_rat, &e_vec, &v_vec, &b_vec, &mut budget).ok()?;
+
+            let ans = format!("[{}, {}, {}] N", force.x, force.y, force.z);
+            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!(
+                        "<c>cross({vx}, {vy}, {vz}, {bx}, {by}, {bz})</c><r>[{}, {}, {}]</r>\n\
+                         Add E-field and scale by q = {q} C: F = {q}*([{ex}, {ey}, {ez}] + [{}, {}, {}]) = {ans}",
+                        vxb.x, vxb.y, vxb.z, vxb.x, vxb.y, vxb.z
+                    ),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Compute v x B = [({vy})*({bz}) - ({vz})*({by}), ({vz})*({bx}) - ({vx})*({bz}), ({vx})*({by}) - ({vy})*({bx})] = [{}, {}, {}] V/m\n\
+                         Lorentz force F = q*(E + v x B) = {q}*([{ex}, {ey}, {ez}] + [{}, {}, {}]) = {ans}",
+                        vxb.x, vxb.y, vxb.z, vxb.x, vxb.y, vxb.z
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "physics",
+                "phys_modern_vec",
+                tier.max(3),
+                style,
+                0,
+                vec![String::from("physics"), String::from("lorentz"), String::from("vectors")],
+                format!(
+                    "A charge q = {q} C moves at v = [{vx}, {vy}, {vz}] m/s in fields E = [{ex}, {ey}, {ez}] V/m and B = [{bx}, {by}, {bz}] T. Find the Lorentz force vector F = q*(E + v x B)."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        1 => {
+            let inertia = rng.range_i64(1, 15);
+            let torque = rng.range_i64(1, 28);
+            let omega0 = rng.range_i64(0, 14);
+            let t = rng.range_i64(1, 12);
+            let res = solve_rotation_const_alpha(
+                &ExactRat::from_i64(inertia),
+                &ExactRat::from_i64(torque),
+                &ExactRat::from_i64(omega0),
+                &ExactRat::from_i64(t),
+                &mut budget,
+            )
+            .ok()?;
+
+            let ask_ke = rng.chance(50);
+            let (query_text, ans, extra_step) = if ask_ke {
+                let ans = format!("{} J", fmt_rat_with_decimal(&res.ke_rot_j));
+                let s = format!("Rotational kinetic energy: K_rot = (1/2)*I*omega^2 = (1/2)*{inertia}*({})^2 = {ans}", res.omega);
+                ("the final rotational kinetic energy K_rot", ans, s)
+            } else {
+                let ans = format!("{} rad", fmt_rat_with_decimal(&res.delta_theta));
+                let s = format!(
+                    "Angular displacement: theta = omega0*t + (1/2)*alpha*t^2 = {omega0}*{t} + (1/2)*({})*{t}^2 = {ans}",
+                    res.alpha
+                );
+                ("the total angular displacement Delta_theta", ans, s)
+            };
+
+            let steps = format!(
+                "Angular acceleration: alpha = tau / I = {torque} / {inertia} = {} rad/s^2\n\
+                 Final angular speed: omega = omega0 + alpha*t = {omega0} + ({})*{t} = {} rad/s\n\
+                 {extra_step}",
+                res.alpha, res.alpha, res.omega
+            );
+            Some(build_sample(
+                id,
+                "physics",
+                "phys_modern_vec",
+                tier.max(3),
+                TraceStyle::DirectCoT,
+                1,
+                vec![String::from("physics"), String::from("rotation"), String::from("mechanics")],
+                format!(
+                    "A rigid body with moment of inertia I = {inertia} kg*m^2 and initial angular speed omega0 = {omega0} rad/s experiences a constant net torque tau = {torque} N*m for t = {t} s. Find {query_text}."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        2 => {
+            let r1 = rng.range_i64(2, 60);
+            let r2 = rng.range_i64(2, 60);
+            let r3 = rng.range_i64(1, 50);
+            let r_par = resistors_parallel(&[ExactRat::from_i64(r1), ExactRat::from_i64(r2)], &mut budget).ok()?;
+            let r_tot = resistors_series(&[r_par.clone(), ExactRat::from_i64(r3)], &mut budget).ok()?;
+            if !is_equiv_str(&r_tot.to_string(), &format!("({r1}*{r2})/({r1}+{r2}) + {r3}"), &mut budget).equivalent {
+                return None;
+            }
+            let ans = format!("{} Ohm", fmt_rat_with_decimal(&r_tot));
+            let steps = format!(
+                "Parallel branch: R_par = (R1 * R2) / (R1 + R2) = ({r1} * {r2}) / ({r1} + {r2}) = {} Ohm\n\
+                 Add series resistor R3 = {r3} Ohm: R_eq = {} + {r3} = {ans}",
+                fmt_rat_with_decimal(&r_par),
+                r_par
+            );
+            Some(build_sample(
+                id,
+                "physics",
+                "phys_modern_vec",
+                tier.max(2),
+                TraceStyle::DirectCoT,
+                2,
+                vec![String::from("physics"), String::from("circuits"), String::from("resistors")],
+                format!(
+                    "Resistors R1 = {r1} Ohm and R2 = {r2} Ohm are connected in parallel, and this combination is connected in series with R3 = {r3} Ohm. Find the equivalent resistance R_eq."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        3 => {
+            let mass_kg = rng.range_i64(1, 50) as f64;
+            let beta_pct = rng.range_i64(20, 96);
+            let beta = (beta_pct as f64) / 100.0;
+            let res = relativistic_kinematics(mass_kg, beta).ok()?;
+            let ans = format!("gamma = {:.6}, K = {:.4e} J", res.gamma, res.kinetic_energy_j);
+            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!(
+                        "<c>relativity({mass_kg}, {beta:.2})</c><r>gamma={:.6}, E={:.4e} J, K={:.4e} J</r>",
+                        res.gamma, res.total_energy_j, res.kinetic_energy_j
+                    ),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Lorentz factor: gamma = 1 / sqrt(1 - beta^2) = 1 / sqrt(1 - {beta:.2}^2) = {:.6}\n\
+                         Rest energy: E0 = m*c^2 = {:.4e} J\n\
+                         Relativistic kinetic energy: K = (gamma - 1)*E0 = {:.4e} J",
+                        res.gamma, res.rest_energy_j, res.kinetic_energy_j
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "physics",
+                "phys_modern_vec",
+                tier.max(3),
+                style,
+                3,
+                vec![String::from("physics"), String::from("relativity")],
+                format!(
+                    "An object of rest mass m = {mass_kg} kg moves at speed v = {beta:.2}*c. Calculate its Lorentz factor gamma and relativistic kinetic energy K."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        4 => {
+            let lambda_nm = rng.range_i64(120, 750);
+            let phi_tenths = rng.range_i64(15, 55);
+            let phi_ev = (phi_tenths as f64) / 10.0;
+            let res = photoelectric_max_ke_ev(lambda_nm as f64, phi_ev).ok()?;
+            let ans = if res.ejected {
+                format!("{:.3} eV", res.max_ke_ev)
+            } else {
+                String::from("0 eV (no photoelectrons ejected)")
+            };
+            let steps = if res.ejected {
+                format!(
+                    "Photon energy: E_photon = h*c / lambda = {:.3} eV\n\
+                     Compare with work function phi = {phi_ev:.1} eV: E_photon > phi, so electrons are ejected\n\
+                     K_max = E_photon - phi = {:.3} - {phi_ev:.1} = {ans}",
+                    res.photon_energy_ev, res.photon_energy_ev
+                )
+            } else {
+                format!(
+                    "Photon energy: E_photon = h*c / lambda = {:.3} eV\n\
+                     Since E_photon = {:.3} eV <= phi = {phi_ev:.1} eV, the threshold is not reached: {ans}",
+                    res.photon_energy_ev, res.photon_energy_ev
+                )
+            };
+            Some(build_sample(
+                id,
+                "physics",
+                "phys_modern_vec",
+                tier.max(3),
+                TraceStyle::DirectCoT,
+                4,
+                vec![String::from("physics"), String::from("quantum"), String::from("photoelectric")],
+                format!(
+                    "Monochromatic light of wavelength lambda = {lambda_nm} nm illuminates a metal surface with work function phi = {phi_ev:.1} eV. Find the maximum kinetic energy K_max of emitted photoelectrons."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        _ => {
+            let n_init = rng.range_i64(1, 8) as u32;
+            let mut n_final = rng.range_i64(1, 8) as u32;
+            if n_final == n_init {
+                n_final = if n_init == 1 { 2 } else { 1 };
+            }
+            let b = bohr_hydrogen_transition(n_init, n_final).ok()?;
+            let kind = if b.is_emission { "emission" } else { "absorption" };
+            let ans = format!("dE = {:.4} eV, lambda = {:.2} nm", b.delta_e_ev, b.wavelength_nm);
+            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>bohr({n_init}, {n_final})</c><r>dE={:.4} eV, lambda={:.2} nm</r>", b.delta_e_ev, b.wavelength_nm),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Bohr energy levels: dE = |13.6057*(1/{n_final}^2 - 1/{n_init}^2)| = {:.4} eV ({kind})\n\
+                         Photon wavelength: lambda = h*c / dE = {:.2} nm",
+                        b.delta_e_ev, b.wavelength_nm
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "physics",
+                "phys_modern_vec",
+                tier.max(3),
+                style,
+                5,
+                vec![String::from("physics"), String::from("quantum"), String::from("bohr")],
+                format!(
+                    "An electron in a hydrogen atom transitions from state n_i = {n_init} to n_f = {n_final}. Find the transition photon energy dE (eV) and wavelength lambda (nm)."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
         }
     }
 }

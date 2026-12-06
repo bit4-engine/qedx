@@ -15,6 +15,7 @@ pub mod dim_proof;
 pub mod formula_graph;
 pub mod ode;
 pub mod v02;
+pub mod v06;
 
 pub use constants::{
     PhysicalConstant, avogadro, boltzmann, elementary_charge, gas_constant, gravitational_const,
@@ -30,4 +31,12 @@ pub use v02::{
     IdealGasQuery, SnellResult, ThinLensResult, buoyant_force, capacitor_energy, carnot_efficiency,
     coulomb_force, heat_transfer, hydrostatic_pressure, solve_ideal_gas, solve_snell,
     solve_thin_lens, wave_speed,
+};
+pub use v06::{
+    BohrTransition, C_LIGHT_MS, E_CHARGE_C, H_PLANCK_JS, PhotoelectricResult, ProjectileResult,
+    RYDBERG_EV, RelativityResult, RotationResult, Vec3Rat, bohr_hydrogen_transition,
+    capacitors_parallel, capacitors_series, de_broglie_wavelength, length_contraction,
+    lorentz_force, lorentz_gamma, photoelectric_max_ke_ev, relativistic_kinematics,
+    resistors_parallel, resistors_series, solve_projectile, solve_rotation_const_alpha,
+    time_dilation,
 };

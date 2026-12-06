@@ -3,7 +3,9 @@
 use std::env;
 use std::process;
 
-use qedx_chem::{balance_reaction, gibbs_free_energy, ph_weak_acid};
+use qedx_chem::{
+    balance_reaction, faraday_electrolysis, gibbs_free_energy, parse_smiles_formula, ph_weak_acid,
+};
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprNode, InequalityProof,
     LimitPoint, LimitValue, OdeForcing, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity,
@@ -21,8 +23,8 @@ use qedx_gen::{
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, format_step_graph, parse_expr};
 use qedx_phys::{
-    PhysVar, classify_rlc, parse_dim_name, prove_dimensional_consistency,
-    solve_harmonic_oscillator, solve_physics, solve_rc_charging,
+    PhysVar, bohr_hydrogen_transition, classify_rlc, parse_dim_name, prove_dimensional_consistency,
+    relativistic_kinematics, solve_harmonic_oscillator, solve_physics, solve_rc_charging,
 };
 use qedx_units::{DimVec, Unit, convert_rat, lookup_unit};
 use qedx_verify::{QtyTolerance, is_equiv_qty_str, is_equiv_str, score_math_steps};
@@ -53,8 +55,12 @@ fn print_usage() {
          \tqedx-cli taylor \"<expr>\" <var> <center> <order>\n\
          \tqedx-cli prove prop \"<premises> |- <goal>\" | sos \"<poly>\" | induction \"<f(k)>\" \"<F(n)>\"\n\
          \tqedx-cli balance \"<reaction>\"\n\
+         \tqedx-cli smiles \"<SMILES>\"\n\
+         \tqedx-cli faraday <I_A> <t_s> <n_e> <M_g_mol>\n\
          \tqedx-cli chem-eq ph-weak <C> <Ka> | gibbs <dH_kJ> <dS_J_K> <T_K>\n\
          \tqedx-cli phys <target> --given \"m=2 kg,F=10 N,dx=10 m,v0=0 m/s\" [--all-paths]\n\
+         \tqedx-cli relativity <mass_kg> <beta>\n\
+         \tqedx-cli bohr <n_init> <n_final>\n\
          \tqedx-cli ode rlc <R> <L> <C> | rc <R> <C> <V0> | sho <m> <k> <x0> <v0>\n\
          \tqedx-cli ode2 <a> <b> <c> <y0> <dy0> [--const <k> | --exp <k,rate>]\n\
          \tqedx-cli dimcheck \"<lhs = rhs>\" --dims \"F=force,m=mass,a=accel\"\n\
@@ -78,7 +84,11 @@ fn main() {
         "convert" => run_convert(&args[2..]),
         "solve" => run_solve(&args[2..]),
         "balance" => run_balance(&args[2..]),
+        "smiles" => run_smiles(&args[2..]),
+        "faraday" => run_faraday(&args[2..]),
         "phys" => run_phys(&args[2..]),
+        "relativity" => run_relativity(&args[2..]),
+        "bohr" => run_bohr(&args[2..]),
         "dimcheck" => run_dimcheck(&args[2..]),
         "equiv" => run_equiv(&args[2..]),
         "prm" => run_prm(&args[2..]),
@@ -1696,6 +1706,89 @@ fn run_ode2(args: &[String]) {
         }
         Err(err) => {
             eprintln!("ODE2 error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_smiles(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli smiles \"<SMILES>\"");
+        process::exit(2);
+    }
+    let mut budget = Budget::default_native();
+    match parse_smiles_formula(&args[0], &mut budget) {
+        Ok(a) => println!(
+            "formula = {}, mass = {} (~{:.4}) g/mol, rings = {}, IHD = {}",
+            a.hill_formula,
+            a.molar_mass_g_mol,
+            a.molar_mass_g_mol.to_f64_approx(),
+            a.ring_count,
+            a.ihd
+        ),
+        Err(err) => {
+            eprintln!("SMILES error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_faraday(args: &[String]) {
+    if args.len() != 4 {
+        eprintln!("Usage: qedx-cli faraday <I_A> <t_s> <n_e> <M_g_mol>");
+        process::exit(2);
+    }
+    let cur: f64 = args[0].parse().unwrap();
+    let t: f64 = args[1].parse().unwrap();
+    let n: u32 = args[2].parse().unwrap();
+    let m: f64 = args[3].parse().unwrap();
+    match faraday_electrolysis(cur, t, n, m) {
+        Ok(r) => println!(
+            "Q = {:.2} C, mol_e = {:.5}, mol_dep = {:.5}, mass = {:.4} g",
+            r.charge_c, r.moles_e, r.moles_deposited, r.mass_deposited_g
+        ),
+        Err(err) => {
+            eprintln!("Faraday error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_relativity(args: &[String]) {
+    if args.len() != 2 {
+        eprintln!("Usage: qedx-cli relativity <mass_kg> <beta>");
+        process::exit(2);
+    }
+    let m: f64 = args[0].parse().unwrap();
+    let beta: f64 = args[1].parse().unwrap();
+    match relativistic_kinematics(m, beta) {
+        Ok(r) => println!(
+            "gamma = {:.6}, E0 = {:.6e} J, E = {:.6e} J, K = {:.6e} J, p = {:.6e} kg*m/s",
+            r.gamma, r.rest_energy_j, r.total_energy_j, r.kinetic_energy_j, r.momentum_kg_ms
+        ),
+        Err(err) => {
+            eprintln!("Relativity error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_bohr(args: &[String]) {
+    if args.len() != 2 {
+        eprintln!("Usage: qedx-cli bohr <n_init> <n_final>");
+        process::exit(2);
+    }
+    let n1: u32 = args[0].parse().unwrap();
+    let n2: u32 = args[1].parse().unwrap();
+    match bohr_hydrogen_transition(n1, n2) {
+        Ok(b) => println!(
+            "{} dE = {:.4} eV, lambda = {:.2} nm",
+            if b.is_emission { "emission" } else { "absorption" },
+            b.delta_e_ev,
+            b.wavelength_nm
+        ),
+        Err(err) => {
+            eprintln!("Bohr error: {err}");
             process::exit(1);
         }
     }

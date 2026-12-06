@@ -17,6 +17,7 @@ pub mod formula;
 pub mod periodic;
 pub mod stoich;
 pub mod thermochem;
+pub mod v06;
 
 pub use balance::{
     BalancedReaction, Reaction, balance_parsed_reaction, balance_reaction, parse_reaction,
@@ -32,4 +33,9 @@ pub use stoich::{AmountInput, StoichReport, solve_stoichiometry};
 pub use thermochem::{
     GibbsResult, HessResult, HessStep, Spontaneity, gibbs_free_energy, kinetics_conc,
     kinetics_half_life, nernst_potential, solve_hess_law,
+};
+pub use v06::{
+    DiproticPhResult, FARADAY_C_MOL, FaradayResult, IceResult4, R_KJ_MOL_K, SmilesAnalysis,
+    arrhenius_rate_ratio, clausius_clapeyron_p2, diprotic_weak_acid_ph, faraday_electrolysis,
+    parse_smiles_formula, solve_ice_ab_to_cd,
 };

@@ -56,8 +56,8 @@ In `domain = mixed` (`generate_one_v2`), families are sampled in the following p
 | Calculus & Numerics | 11% | `diff_dense`, `integrate_dense`, `definite_integral`, `limit_lhopital`, `taylor_dense`, `numeric_simpson_roots` |
 | LinAlg, Number Theory & Proofs | 8% | `matrix_rref_solve`, `matrix_det_inv`, `matrix_eig_matmul`, `nt_crt_xgcd_dioph`, `combinatorics_prob`, `formal_proofs` |
 | Competition / MATH L4–L5 (`v0.6`) | 8% | `comp_vieta_symmetric`, `comp_telescoping_sum`, `comp_ineq_amgm_cs`, `comp_mod_chain`, `comp_deg4_sys2_ode2` (deg-4+, 2×2 nonlinear, 2nd-order ODE, gradient) |
-| Physics & Units | 16% | `phys_kinematics_energy`, `phys_thermo`, `phys_waves_optics`, `phys_fluids_em`, `phys_ode`, `phys_units_dense`, `phys_dimcheck` |
-| Chemistry | 14% | `chem_balance_dense`, `chem_stoich_dense`, `chem_ph_buffer_ksp`, `chem_thermo_kinetics` |
+| Physics & Units (`v0.6`) | 16% | `phys_kinematics_energy`, `phys_thermo`, `phys_waves_optics`, `phys_fluids_em`, `phys_ode`, `phys_modern_vec` (3D Lorentz force, rotation, parallel/series circuits, relativity, photoelectric, Bohr), `phys_units_dense`, `phys_dimcheck` |
+| Chemistry (`v0.6`) | 14% | `chem_balance_dense`, `chem_stoich_dense`, `chem_ph_buffer_ksp`, `chem_thermo_kinetics`, `chem_advanced_v06` (ICE equilibrium, Arrhenius, Faraday electrolysis, SMILES Hill formula + IHD + molar mass) |
 | Cross-Domain Chains | 6% | `cross_chem_to_gas` (Stoich → Ideal Gas), Chemistry → Calorimetry, RLC → Complex Roots, Unit → Calculus → Force |
 | Adversarial & Negative Examples | 6% | `adv_distractor` (`unused:` trap quantities), unsolvable / `UnitMismatch` / empty solution sets, `adv_backtrack` (catch wrong step & recover), TIR error recovery |
 
@@ -237,11 +237,11 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 | `balance_reaction` | `(rxn: str) -> str` | Balances neutral or ionic reactions via exact RREF (`MnO4^- + ...`), raises `ValueError` on unbalanceable input |
 | `diff` | `(expr: str, var: str = "x") -> str` | Exact symbolic derivative (`ParseMode::Lenient`) |
 | `grad` | `(expr: str, vars: str = "x,y") -> str` | Exact multivariate gradient `[df/dx, df/dy, ...]` |
-| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `convert(...)`, `balance(...)`, etc.) |
+| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `cross(...)`, `relativity(...)`, `bohr(...)`, `smiles(...)`, `faraday(...)`, `convert(...)`, `balance(...)`, etc.) |
 | `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed") -> list[dict]` | In-memory batch synthesis using `qedx-gen` |
 | `generate_stream` | `(out_dir, target_tokens=10M, shard_tokens=5M, ...) -> dict` | Parallel `O(1)` RAM `.zst` shard streaming directly from Python (returns manifest metrics) |
 | `filter_dataset` | `(input_path, out_pass, out_reject=None, min_prm=0.85, ...) -> dict` | Layer-B `.jsonl[.zst]` verification & PRM filtering directly from Python |
-| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0) -> list[dict]` | Online Hard-Example Mining (including `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`) |
+| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0) -> list[dict]` | Online Hard-Example Mining (including `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`, `"lorentz"`, `"rotation"`, `"circuits"`, `"relativity"`, `"photoelectric"`, `"bohr"`, `"smiles"`, `"ice"`, `"arrhenius"`, `"faraday"`) |
 
 ### 4.2 PRM Scoring Contract (`score_prm`)
 

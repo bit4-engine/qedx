@@ -13,11 +13,15 @@ use qedx_verify::is_equiv_str;
 use crate::matrix_api::{format_matrix_plain, parse_exact_matrix};
 
 #[cfg(feature = "chem")]
-use qedx_chem::{ChemError, balance_reaction, gibbs_free_energy, ph_weak_acid};
+use qedx_chem::{
+    ChemError, balance_reaction, faraday_electrolysis, gibbs_free_energy, parse_smiles_formula,
+    ph_weak_acid,
+};
 #[cfg(feature = "phys")]
 use qedx_phys::{
-    PhysVar, classify_rlc, parse_dim_name, prove_dimensional_consistency,
-    solve_harmonic_oscillator, solve_physics, solve_rc_charging,
+    PhysError, PhysVar, Vec3Rat, bohr_hydrogen_transition, classify_rlc, parse_dim_name,
+    prove_dimensional_consistency, relativistic_kinematics, solve_harmonic_oscillator, solve_physics,
+    solve_rc_charging,
 };
 
 /// Stateful Tool-Integrated Reasoning (TIR) session for Bit4 live browser inference.
@@ -183,6 +187,14 @@ impl TirSession {
         if let Some(inner) = strip_call(trimmed, "gibbs") {
             return exec_gibbs(inner, &mut budget);
         }
+        #[cfg(feature = "chem")]
+        if let Some(inner) = strip_call(trimmed, "smiles") {
+            return exec_smiles(inner, &mut budget);
+        }
+        #[cfg(feature = "chem")]
+        if let Some(inner) = strip_call(trimmed, "faraday") {
+            return exec_faraday(inner);
+        }
 
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "dimcheck") {
@@ -195,6 +207,18 @@ impl TirSession {
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "ode") {
             return exec_ode(inner, &mut budget);
+        }
+        #[cfg(feature = "phys")]
+        if let Some(inner) = strip_call(trimmed, "cross") {
+            return exec_cross(inner, &mut budget);
+        }
+        #[cfg(feature = "phys")]
+        if let Some(inner) = strip_call(trimmed, "relativity") {
+            return exec_relativity(inner);
+        }
+        #[cfg(feature = "phys")]
+        if let Some(inner) = strip_call(trimmed, "bohr") {
+            return exec_bohr(inner);
         }
 
         exec_eval(trimmed, &self.bindings, &mut budget)
@@ -1171,8 +1195,13 @@ fn is_reserved_ident(s: &str) -> bool {
             | "crt"
             | "phys"
             | "ode"
+            | "cross"
+            | "relativity"
+            | "bohr"
             | "ph_weak"
             | "gibbs"
+            | "smiles"
+            | "faraday"
     )
 }
 
@@ -1313,5 +1342,110 @@ fn exec_ode2(inner: &str, budget: &mut Budget) -> String {
     ) {
         Ok(sol) => ok_tag(&format_expr(&arena, sol.y_expr, FormatKind::Plain)),
         Err(err) => err_from_qedx(&err),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_smiles(inner: &str, budget: &mut Budget) -> String {
+    let smi = inner.trim().trim_matches('"').trim_matches('\'');
+    match parse_smiles_formula(smi, budget) {
+        Ok(a) => ok_tag(&format!(
+            "{} (M={:.4} g/mol, IHD={})",
+            a.hill_formula,
+            a.molar_mass_g_mol.to_f64_approx(),
+            a.ihd
+        )),
+        Err(err) => err_from_chem(&err),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_faraday(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag("InvalidArgs", "faraday expects faraday(I_A, t_s, n_e, M_g_mol)");
+    }
+    let (Ok(cur), Ok(t), Ok(n), Ok(m)) = (
+        args[0].parse::<f64>(),
+        args[1].parse::<f64>(),
+        args[2].parse::<u32>(),
+        args[3].parse::<f64>(),
+    ) else {
+        return err_tag("InvalidArgs", "invalid numeric arguments for faraday");
+    };
+    match faraday_electrolysis(cur, t, n, m) {
+        Ok(res) => ok_tag(&format!(
+            "m={:.4} g ({:.4} mol)",
+            res.mass_deposited_g, res.moles_deposited
+        )),
+        Err(err) => err_from_chem(&err),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn err_from_phys(err: &PhysError) -> String {
+    let code = match err {
+        PhysError::NoPathFound(_) => "NoPathFound",
+        PhysError::InvalidPhysicalDomain(_) => "InvalidPhysicalDomain",
+        PhysError::Unit(_) => "UnitError",
+        PhysError::Core(_) => "CoreError",
+    };
+    err_tag(code, &err.to_string())
+}
+
+#[cfg(feature = "phys")]
+fn exec_cross(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 6 {
+        return err_tag("InvalidArgs", "cross expects cross(ax, ay, az, bx, by, bz)");
+    }
+    let mut nums = Vec::with_capacity(6);
+    for s in args {
+        match parse_rat_or_decimal(s, budget) {
+            Ok(r) => nums.push(r),
+            Err(err) => return err_from_qedx(&err),
+        }
+    }
+    let va = Vec3Rat::new(nums[0].clone(), nums[1].clone(), nums[2].clone());
+    let vb = Vec3Rat::new(nums[3].clone(), nums[4].clone(), nums[5].clone());
+    match va.cross(&vb, budget) {
+        Ok(c) => ok_tag(&format!("[{}, {}, {}]", c.x, c.y, c.z)),
+        Err(err) => err_from_phys(&err),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_relativity(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "relativity expects relativity(mass_kg, beta)");
+    }
+    let (Ok(m), Ok(beta)) = (args[0].parse::<f64>(), args[1].parse::<f64>()) else {
+        return err_tag("InvalidArgs", "invalid floats for relativity");
+    };
+    match relativistic_kinematics(m, beta) {
+        Ok(r) => ok_tag(&format!(
+            "gamma={:.6}, E={:.4e} J, K={:.4e} J",
+            r.gamma, r.total_energy_j, r.kinetic_energy_j
+        )),
+        Err(err) => err_from_phys(&err),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_bohr(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "bohr expects bohr(n_init, n_final)");
+    }
+    let (Ok(n1), Ok(n2)) = (args[0].parse::<u32>(), args[1].parse::<u32>()) else {
+        return err_tag("InvalidArgs", "bohr levels must be positive integers");
+    };
+    match bohr_hydrogen_transition(n1, n2) {
+        Ok(b) => ok_tag(&format!(
+            "dE={:.4} eV, lambda={:.2} nm",
+            b.delta_e_ev, b.wavelength_nm
+        )),
+        Err(err) => err_from_phys(&err),
     }
 }

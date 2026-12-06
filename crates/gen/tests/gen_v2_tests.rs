@@ -53,7 +53,7 @@ fn v2_equivalence_cross_domain_and_adversarial_families_coverage() {
     let cfg = GenConfig {
         seed: 99,
         shard_id: 0,
-        count: 900,
+        count: 1200,
         domain: Domain::Mixed,
         difficulty: DifficultyVec {
             include_tir: false,
@@ -72,6 +72,8 @@ fn v2_equivalence_cross_domain_and_adversarial_families_coverage() {
         "comp_ineq_amgm_cs",
         "comp_mod_chain",
         "comp_deg4_sys2_ode2",
+        "phys_modern_vec",
+        "chem_advanced_v06",
         "adv_distractor",
         "adv_unsolvable_mismatch",
         "adv_backtrack",

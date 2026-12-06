@@ -188,10 +188,20 @@ fn v05_wasm_tir_and_json_endpoints() {
     assert!(ev.contains("\"final_plain\":\"2/x\""));
     assert!(ev.contains("\"final_latex\":\"\\\\frac{2}{x}\""));
 
-    // v0.6 Track A TIR commands: grad, sys2, ode2, deg-4 solve
+    // v0.6 Track A + Track C TIR commands
     assert_eq!(sess.exec("<c>grad(x^2*y + y^3, x, y)</c>"), "<r>[2*x*y, x^2 + 3*y^2]</r>");
     assert_eq!(sess.exec("<c>sys2(x + y = 7, x*y = 12, x, y)</c>"), "<r>(3, 4), (4, 3)</r>");
     let ode2_r = sess.exec("<c>ode2(1, -3, 2, 3, 1, 4)</c>");
     assert!(ode2_r.starts_with("<r>") && ode2_r.contains("exp("), "got {ode2_r}");
     assert_eq!(sess.exec("<c>solve(x^4 - 5*x^2 + 4 = 0, x)</c>"), "<r>x in {-2, -1, 1, 2}</r>");
+
+    assert_eq!(sess.exec("<c>cross(1, 0, 0, 0, 1, 0)</c>"), "<r>[0, 0, 1]</r>");
+    let rel_r = sess.exec("<c>relativity(1, 0.6)</c>");
+    assert!(rel_r.contains("gamma=1.250000"), "got {rel_r}");
+    let bohr_r = sess.exec("<c>bohr(3, 2)</c>");
+    assert!(bohr_r.contains("lambda=656."), "got {bohr_r}");
+    let smi_r = sess.exec("<c>smiles(CC(=O)Oc1ccccc1C(=O)O)</c>");
+    assert!(smi_r.contains("C9H8O4") && smi_r.contains("IHD=6"), "got {smi_r}");
+    let far_r = sess.exec("<c>faraday(2, 964.8533, 2, 63.546)</c>");
+    assert!(far_r.contains("0.6355 g"), "got {far_r}");
 }
