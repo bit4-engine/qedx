@@ -6,11 +6,12 @@ use std::process;
 use qedx_chem::{balance_reaction, gibbs_free_energy, ph_weak_acid};
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprNode, InequalityProof,
-    LimitPoint, LimitValue, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity, diff,
-    expand_expr, extended_gcd, integrate, is_prime, limit, nintegrate_simpson, nroots_interval,
-    parse_prop, partial_fractions, prime_factorize, prove_poly_nonneg, prove_prop,
-    prove_sum_induction, simplify_identities, solve_crt, solve_equation, solve_equation_complex,
-    solve_inequality, taylor_series, verify_graph,
+    LimitPoint, LimitValue, OdeForcing, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity,
+    diff, expand_expr, extended_gcd, gradient, integrate, is_prime, limit, nintegrate_simpson,
+    nroots_interval, parse_prop, partial_fractions, prime_factorize, prove_poly_nonneg,
+    prove_prop, prove_sum_induction, simplify_identities, solve_crt, solve_equation,
+    solve_equation_complex, solve_inequality, solve_ode2_const_coeff, solve_system_2x2,
+    taylor_series, verify_graph,
 };
 use qedx_core::linalg::{LinearSolution, solve_linear_system};
 use qedx_gen::{
@@ -45,6 +46,8 @@ fn print_usage() {
          \tqedx-cli nroots \"<expr>\" [var] <a> <b>\n\
          \tqedx-cli numtheory prime <n> | factor <n> | xgcd <a> <b> | crt \"<a1 mod m1; a2 mod m2>\"\n\
          \tqedx-cli diff \"<expr>\" [var]\n\
+         \tqedx-cli grad \"<expr>\" <var1,var2,...>\n\
+         \tqedx-cli sys2 \"<eq1>\" \"<eq2>\" [x] [y]\n\
          \tqedx-cli integrate \"<expr>\" [var]\n\
          \tqedx-cli limit \"<expr>\" <var> <point>\n\
          \tqedx-cli taylor \"<expr>\" <var> <center> <order>\n\
@@ -53,6 +56,7 @@ fn print_usage() {
          \tqedx-cli chem-eq ph-weak <C> <Ka> | gibbs <dH_kJ> <dS_J_K> <T_K>\n\
          \tqedx-cli phys <target> --given \"m=2 kg,F=10 N,dx=10 m,v0=0 m/s\" [--all-paths]\n\
          \tqedx-cli ode rlc <R> <L> <C> | rc <R> <C> <V0> | sho <m> <k> <x0> <v0>\n\
+         \tqedx-cli ode2 <a> <b> <c> <y0> <dy0> [--const <k> | --exp <k,rate>]\n\
          \tqedx-cli dimcheck \"<lhs = rhs>\" --dims \"F=force,m=mass,a=accel\"\n\
          \tqedx-cli equiv \"<lhs>\" \"<rhs>\" [--qty] [--rel-tol <f64>]\n\
          \tqedx-cli prm \"<step1> || <step2> || ...\"\n\
@@ -91,10 +95,13 @@ fn main() {
         "prove" => run_prove(&args[2..]),
         "chem-eq" => run_chem_eq(&args[2..]),
         "diff" => run_diff(&args[2..]),
+        "grad" => run_grad(&args[2..]),
+        "sys2" => run_sys2(&args[2..]),
         "integrate" => run_integrate(&args[2..]),
         "limit" => run_limit(&args[2..]),
         "taylor" => run_taylor(&args[2..]),
         "ode" => run_ode(&args[2..]),
+        "ode2" => run_ode2(&args[2..]),
         "-h" | "--help" => print_usage(),
         other => {
             eprintln!("Unknown subcommand: {other}");
@@ -1586,6 +1593,110 @@ fn run_numtheory(args: &[String]) {
         _ => {
             eprintln!("Invalid numtheory arguments");
             process::exit(2);
+        }
+    }
+}
+
+fn run_grad(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli grad \"<expr>\" [x,y,...]");
+        process::exit(2);
+    }
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let vars_str = args.get(1).map_or("x,y", String::as_str);
+    let syms: Vec<_> = vars_str
+        .split(',')
+        .map(|s| arena.intern_sym(s.trim()))
+        .collect();
+    match gradient(&mut arena, expr, &syms, &mut budget) {
+        Ok(parts) => {
+            let rendered: Vec<String> = parts
+                .iter()
+                .map(|&p| format_expr(&arena, p, FormatKind::Plain))
+                .collect();
+            println!("[{}]", rendered.join(", "));
+        }
+        Err(err) => {
+            eprintln!("Grad error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_sys2(args: &[String]) {
+    if args.len() < 2 {
+        eprintln!("Usage: qedx-cli sys2 \"<eq1>\" \"<eq2>\" [x] [y]");
+        process::exit(2);
+    }
+    let vx = args.get(2).map_or("x", String::as_str);
+    let vy = args.get(3).map_or("y", String::as_str);
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let e1 = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let e2 = parse_expr(&args[1], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let sx = arena.intern_sym(vx);
+    let sy = arena.intern_sym(vy);
+    match solve_system_2x2(&mut arena, e1, e2, sx, sy, &mut budget) {
+        Ok(pairs) => {
+            let rendered: Vec<String> = pairs
+                .iter()
+                .map(|&(px, py)| {
+                    format!(
+                        "({}, {})",
+                        format_expr(&arena, px, FormatKind::Plain),
+                        format_expr(&arena, py, FormatKind::Plain)
+                    )
+                })
+                .collect();
+            println!("{}", rendered.join(", "));
+        }
+        Err(err) => {
+            eprintln!("System solve error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_ode2(args: &[String]) {
+    if args.len() < 5 {
+        eprintln!("Usage: qedx-cli ode2 <a> <b> <c> <y0> <dy0> [--const <k> | --exp <k,rate>]");
+        process::exit(2);
+    }
+    let mut budget = Budget::default_native();
+    let a = parse_rat_or_decimal(&args[0], &mut budget).unwrap();
+    let b = parse_rat_or_decimal(&args[1], &mut budget).unwrap();
+    let c = parse_rat_or_decimal(&args[2], &mut budget).unwrap();
+    let y0 = parse_rat_or_decimal(&args[3], &mut budget).unwrap();
+    let dy0 = parse_rat_or_decimal(&args[4], &mut budget).unwrap();
+    let forcing = match args.get(5).map(String::as_str) {
+        Some("--const") => OdeForcing::Constant(
+            parse_rat_or_decimal(args.get(6).expect("--const requires k"), &mut budget).unwrap(),
+        ),
+        Some("--exp") => {
+            let arg = args.get(6).expect("--exp requires k,rate");
+            let (ks, rs) = arg.split_once(',').expect("expected k,rate");
+            OdeForcing::Exp {
+                coeff: parse_rat_or_decimal(ks.trim(), &mut budget).unwrap(),
+                rate: parse_rat_or_decimal(rs.trim(), &mut budget).unwrap(),
+            }
+        }
+        _ => OdeForcing::Zero,
+    };
+    let mut arena = ExprArena::new();
+    let t_sym = arena.intern_sym("t");
+    match solve_ode2_const_coeff(&mut arena, &a, &b, &c, &y0, &dy0, t_sym, &forcing, &mut budget) {
+        Ok(sol) => {
+            println!("regime = {}", sol.regime);
+            for st in &sol.steps {
+                println!("  {st}");
+            }
+            println!("y(t) = {}", format_expr(&arena, sol.y_expr, FormatKind::Plain));
+        }
+        Err(err) => {
+            eprintln!("ODE2 error: {err}");
+            process::exit(1);
         }
     }
 }

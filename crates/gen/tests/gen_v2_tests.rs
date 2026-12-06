@@ -67,6 +67,11 @@ fn v2_equivalence_cross_domain_and_adversarial_families_coverage() {
         "equiv_frac_decimal",
         "prime_cancel_ratio",
         "algebraic_equiv_judge",
+        "comp_vieta_symmetric",
+        "comp_telescoping_sum",
+        "comp_ineq_amgm_cs",
+        "comp_mod_chain",
+        "comp_deg4_sys2_ode2",
         "adv_distractor",
         "adv_unsolvable_mismatch",
         "adv_backtrack",
@@ -199,6 +204,42 @@ fn layer_b_filter_extracts_math_from_prose_steps() {
     assert_eq!(rep.passed_records, 2, "reasons: {:?}", rep.reject_reasons);
     assert_eq!(rep.rejected_records, 1);
     assert_eq!(rep.prose_steps_skipped, 1);
+    assert_eq!(rep.reject_reasons.get("AlgebraicMismatch").copied(), Some(1));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn layer_b_filter_handles_gsm8k_markdown_and_chained_eq() {
+    let tmp = std::env::temp_dir().join(format!("qedx_filter_gsm8k_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let in_path = tmp.join("gsm8k_input.jsonl");
+    let pass_path = tmp.join("gsm8k_pass.jsonl");
+    let rej_path = tmp.join("gsm8k_rej.jsonl");
+
+    let input_data = concat!(
+        "{\"prompt\":\"Chained solve\",\"steps\":[\"**Step 1:** 2*x + 4 = 10 => 2*x = 6 => x = 3\"],\"final_answer\":\"3\",\"reference\":\"3\"}\n",
+        "{\"prompt\":\"GSM8K ok\",\"steps\":[\"Natalia sold <<48/2=24>> clips in May.\",\"Altogether <<48+24=72>> clips.\"],\"final_answer\":\"72\",\"reference\":\"72\"}\n",
+        "{\"prompt\":\"GSM8K arithmetic bug\",\"steps\":[\"Natalia sold <<48/2=25>> clips in May.\",\"Altogether <<48+25=73>> clips.\"],\"final_answer\":\"73\"}\n"
+    );
+    fs::write(&in_path, input_data).unwrap();
+
+    let rep = filter_dataset(&FilterConfig {
+        input_path: in_path.to_string_lossy().to_string(),
+        out_pass: pass_path.to_string_lossy().to_string(),
+        out_reject: Some(rej_path.to_string_lossy().to_string()),
+        min_prm: 0.70,
+        reject_first_error: true,
+        max_records: None,
+        prose_steps_mode: ProseStepsMode::Extract,
+    })
+    .unwrap();
+
+    assert_eq!(rep.total_records, 3);
+    assert_eq!(rep.passed_records, 2, "reasons: {:?}", rep.reject_reasons);
+    assert_eq!(rep.rejected_records, 1);
     assert_eq!(rep.reject_reasons.get("AlgebraicMismatch").copied(), Some(1));
 
     let _ = fs::remove_dir_all(&tmp);

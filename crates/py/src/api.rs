@@ -1,7 +1,9 @@
 use qedx_chem::balance_reaction;
-use qedx_core::{Budget, ExprArena, diff};
+use qedx_core::{Budget, ExprArena, diff, gradient};
 use qedx_gen::{
-    DifficultyVec, Domain, FailureTelemetry, GenConfig, generate_batch, mine_hard_examples,
+    Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
+    GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
+    generate_batch, generate_stream, mine_hard_examples,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{PrmErrorKind, QtyTolerance, is_equiv_qty_str, is_equiv_str, score_math_steps};
@@ -123,6 +125,129 @@ pub fn diff_str(expr_str: &str, var_name: &str) -> Result<String, String> {
     let var = arena.intern_sym(var_name);
     let d = diff(&mut arena, expr, var, &mut budget).map_err(|e| e.to_string())?;
     Ok(format_expr(&arena, d, FormatKind::Plain))
+}
+
+pub fn grad_str(expr_str: &str, vars_csv: &str) -> Result<String, String> {
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(expr_str, ParseMode::Lenient, &mut arena, &mut budget)
+        .map_err(|e| e.to_string())?;
+    let syms: Vec<_> = vars_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| arena.intern_sym(s))
+        .collect();
+    if syms.is_empty() {
+        return Err(String::from("vars_csv must contain at least one variable"));
+    }
+    let parts = gradient(&mut arena, expr, &syms, &mut budget).map_err(|e| e.to_string())?;
+    let rendered: Vec<String> = parts
+        .iter()
+        .map(|&p| format_expr(&arena, p, FormatKind::Plain))
+        .collect();
+    Ok(format!("[{}]", rendered.join(", ")))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_stream_json(
+    out_dir: &str,
+    seed: u64,
+    start_shard_id: u32,
+    target_tokens: u64,
+    shard_tokens: u64,
+    domain: &str,
+    format: &str,
+    trace_mode: &str,
+    curriculum: &str,
+    compress: &str,
+) -> Result<String, String> {
+    let fmt = match format.trim().to_ascii_lowercase().as_str() {
+        "chatml" => OutputFormat::ChatMl,
+        "jsonl" => OutputFormat::Jsonl,
+        _ => OutputFormat::Textbook,
+    };
+    let tmode = match trace_mode.trim().to_ascii_lowercase().as_str() {
+        "tir" => TraceMode::Tir,
+        "mixed" => TraceMode::Mixed,
+        _ => TraceMode::PureCoT,
+    };
+    let prof = match curriculum.trim().to_ascii_lowercase().as_str() {
+        "pretrain" => CurriculumProfile::Pretrain,
+        "hard" => CurriculumProfile::Hard,
+        _ => CurriculumProfile::Balanced,
+    };
+    let comp = match compress.trim().to_ascii_lowercase().as_str() {
+        "none" => Compression::None,
+        _ => Compression::Zstd,
+    };
+    let cfg = StreamGenConfig {
+        out_dir: out_dir.to_string(),
+        seed,
+        start_shard_id,
+        target_tokens,
+        shard_tokens,
+        chunk_size: 16_384,
+        domain: parse_domain(domain),
+        format: fmt,
+        trace_mode: tmode,
+        curriculum: prof,
+        compression: comp,
+        max_samples: None,
+    };
+    let m = generate_stream(&cfg).map_err(|e| e.to_string())?;
+    let shards: Vec<String> = m.shards.iter().map(|s| format!("\"{}\"", json_escape(s))).collect();
+    Ok(format!(
+        "{{\"out_dir\":\"{}\",\"total_samples\":{},\"total_approx_tokens\":{},\"elapsed_secs\":{:.3},\"tokens_per_sec\":{:.1},\"dedup_rejects\":{},\"quota_rejects\":{},\"shards\":[{}]}}",
+        json_escape(&m.out_dir),
+        m.total_samples,
+        m.total_approx_tokens,
+        m.elapsed_secs,
+        m.tokens_per_sec,
+        m.dedup_rejects,
+        m.quota_rejects,
+        shards.join(","),
+    ))
+}
+
+pub fn filter_dataset_json(
+    input_path: &str,
+    out_pass: &str,
+    out_reject: Option<&str>,
+    min_prm: f64,
+    reject_first_error: bool,
+    prose_steps_mode: &str,
+    max_records: Option<usize>,
+) -> Result<String, String> {
+    let pmode = match prose_steps_mode.trim().to_ascii_lowercase().as_str() {
+        "strict" => ProseStepsMode::Strict,
+        "skip" => ProseStepsMode::Skip,
+        _ => ProseStepsMode::Extract,
+    };
+    let cfg = FilterConfig {
+        input_path: input_path.to_string(),
+        out_pass: out_pass.to_string(),
+        out_reject: out_reject.filter(|s| !s.is_empty()).map(str::to_string),
+        min_prm,
+        reject_first_error,
+        max_records,
+        prose_steps_mode: pmode,
+    };
+    let rep = filter_dataset(&cfg).map_err(|e| e.to_string())?;
+    let reasons: Vec<String> = rep
+        .reject_reasons
+        .iter()
+        .map(|(k, v)| format!("\"{}\":{v}", json_escape(k)))
+        .collect();
+    Ok(format!(
+        "{{\"total_records\":{},\"passed_records\":{},\"rejected_records\":{},\"prose_steps_skipped\":{},\"elapsed_secs\":{:.3},\"reject_reasons\":{{{}}}}}",
+        rep.total_records,
+        rep.passed_records,
+        rep.rejected_records,
+        rep.prose_steps_skipped,
+        rep.elapsed_secs,
+        reasons.join(","),
+    ))
 }
 
 fn parse_domain(s: &str) -> Domain {

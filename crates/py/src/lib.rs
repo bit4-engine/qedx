@@ -164,6 +164,108 @@ pub unsafe extern "C" fn qedx_diff(expr: *const c_char, var: *const c_char) -> *
 }
 
 /// # Safety
+/// `expr` and `vars_csv` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_grad(expr: *const c_char, vars_csv: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(e) = (unsafe { cstr_to_str(expr) }) else {
+            return into_c_ptr(String::from("ERR:invalid_utf8_or_null"));
+        };
+        let v = unsafe { cstr_to_str(vars_csv) }.unwrap_or("x,y");
+        match api::grad_str(e, v) {
+            Ok(s) => into_c_ptr(s),
+            Err(err) => into_c_ptr(format!("ERR:{err}")),
+        }
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("ERR:panic")))
+}
+
+/// # Safety
+/// All string pointer arguments must be NULL or valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_stream_json(
+    out_dir: *const c_char,
+    seed: u64,
+    start_shard_id: u32,
+    target_tokens: u64,
+    shard_tokens: u64,
+    domain: *const c_char,
+    format: *const c_char,
+    trace_mode: *const c_char,
+    curriculum: *const c_char,
+    compress: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(dir) = (unsafe { cstr_to_str(out_dir) }) else {
+            return into_c_ptr(String::from("{\"error\":\"out_dir is required\"}"));
+        };
+        let dom = unsafe { cstr_to_str(domain) }.unwrap_or("mixed");
+        let fmt = unsafe { cstr_to_str(format) }.unwrap_or("textbook");
+        let tmode = unsafe { cstr_to_str(trace_mode) }.unwrap_or("pure_cot");
+        let prof = unsafe { cstr_to_str(curriculum) }.unwrap_or("balanced");
+        let comp = unsafe { cstr_to_str(compress) }.unwrap_or("zstd");
+        match api::generate_stream_json(
+            dir,
+            seed,
+            start_shard_id,
+            target_tokens,
+            shard_tokens,
+            dom,
+            fmt,
+            tmode,
+            prof,
+            comp,
+        ) {
+            Ok(j) => into_c_ptr(j),
+            Err(e) => into_c_ptr(format!("{{\"error\":\"{}\"}}", e.replace('"', "\\\""))),
+        }
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"error\":\"panic\"}")))
+}
+
+/// # Safety
+/// String pointer arguments must be NULL or valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_filter_dataset_json(
+    input_path: *const c_char,
+    out_pass: *const c_char,
+    out_reject: *const c_char,
+    min_prm: f64,
+    reject_first_error: i32,
+    prose_steps_mode: *const c_char,
+    max_records: usize,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(inp) = (unsafe { cstr_to_str(input_path) }) else {
+            return into_c_ptr(String::from("{\"error\":\"input_path is required\"}"));
+        };
+        let Some(pass_p) = (unsafe { cstr_to_str(out_pass) }) else {
+            return into_c_ptr(String::from("{\"error\":\"out_pass is required\"}"));
+        };
+        let rej_p = unsafe { cstr_to_str(out_reject) };
+        let pmode = unsafe { cstr_to_str(prose_steps_mode) }.unwrap_or("extract");
+        let max_rec = if max_records == 0 {
+            None
+        } else {
+            Some(max_records)
+        };
+        match api::filter_dataset_json(
+            inp,
+            pass_p,
+            rej_p,
+            min_prm,
+            reject_first_error != 0,
+            pmode,
+            max_rec,
+        ) {
+            Ok(j) => into_c_ptr(j),
+            Err(e) => into_c_ptr(format!("{{\"error\":\"{}\"}}", e.replace('"', "\\\""))),
+        }
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"error\":\"panic\"}")))
+}
+
+/// # Safety
 /// `ptr` must have been allocated by `qedx_*` and not previously freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_free_str(ptr: *mut c_char) {

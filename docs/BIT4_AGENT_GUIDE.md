@@ -51,12 +51,13 @@ In `domain = mixed` (`generate_one_v2`), families are sampled in the following p
 
 | Slice | Share | Families / Sub-generators |
 | --- | --- | --- |
-| Equivalence & Arithmetic | 18% | `equiv_frac_decimal`, `prime_cancel_ratio`, `distributive_mental`, `radical_exponent_norm`, `algebraic_equiv_judge`, `stepgraph_simplify`, `exact_frac_chain` |
-| Algebra & Equations | 16% | `poly_expand_factor`, `partial_fractions`, `factor_cancel_rational`, `linear_quadratic_cubic`, `complex_quadratic`, `nonlinear_elementary`, `inequality_interval` |
-| Calculus & Numerics | 12% | `diff_dense`, `integrate_dense`, `definite_integral`, `limit_lhopital`, `taylor_dense`, `numeric_simpson_roots` |
-| LinAlg, Number Theory & Proofs | 9% | `matrix_rref_solve`, `matrix_det_inv`, `matrix_eig_matmul`, `nt_crt_xgcd_dioph`, `combinatorics_prob`, `formal_proofs` |
-| Physics & Units | 18% | `phys_kinematics_energy`, `phys_thermo`, `phys_waves_optics`, `phys_fluids_em`, `phys_ode`, `phys_units_dense`, `phys_dimcheck` |
-| Chemistry | 15% | `chem_balance_dense`, `chem_stoich_dense`, `chem_ph_buffer_ksp`, `chem_thermo_kinetics` |
+| Equivalence & Arithmetic | 16% | `equiv_frac_decimal`, `prime_cancel_ratio`, `distributive_mental`, `radical_exponent_norm`, `algebraic_equiv_judge`, `stepgraph_simplify`, `exact_frac_chain` |
+| Algebra & Equations | 15% | `poly_expand_factor`, `partial_fractions`, `factor_cancel_rational`, `linear_quadratic_cubic`, `complex_quadratic`, `nonlinear_elementary`, `inequality_interval` |
+| Calculus & Numerics | 11% | `diff_dense`, `integrate_dense`, `definite_integral`, `limit_lhopital`, `taylor_dense`, `numeric_simpson_roots` |
+| LinAlg, Number Theory & Proofs | 8% | `matrix_rref_solve`, `matrix_det_inv`, `matrix_eig_matmul`, `nt_crt_xgcd_dioph`, `combinatorics_prob`, `formal_proofs` |
+| Competition / MATH L4–L5 (`v0.6`) | 8% | `comp_vieta_symmetric`, `comp_telescoping_sum`, `comp_ineq_amgm_cs`, `comp_mod_chain`, `comp_deg4_sys2_ode2` (deg-4+, 2×2 nonlinear, 2nd-order ODE, gradient) |
+| Physics & Units | 16% | `phys_kinematics_energy`, `phys_thermo`, `phys_waves_optics`, `phys_fluids_em`, `phys_ode`, `phys_units_dense`, `phys_dimcheck` |
+| Chemistry | 14% | `chem_balance_dense`, `chem_stoich_dense`, `chem_ph_buffer_ksp`, `chem_thermo_kinetics` |
 | Cross-Domain Chains | 6% | `cross_chem_to_gas` (Stoich → Ideal Gas), Chemistry → Calorimetry, RLC → Complex Roots, Unit → Calculus → Force |
 | Adversarial & Negative Examples | 6% | `adv_distractor` (`unused:` trap quantities), unsolvable / `UnitMismatch` / empty solution sets, `adv_backtrack` (catch wrong step & recover), TIR error recovery |
 
@@ -201,7 +202,7 @@ Use `qedx-cli filter` to clean and score external natural-language STEM corpora 
 
 ### `--prose-steps` Modes (Handling FineMath / GSM8K Natural-Language Traces)
 External open datasets commonly mix English explanations with equations (e.g. `"Subtract 4 from both sides to get 2*x = 6."`). Choose `--prose-steps`:
-- **`extract` (default)**: Runs `extract_math_from_step` (checks pure math, `$...$`/`\(...\)` LaTeX spans, prose connectors `"to get"`/`"gives"`/`"therefore"`/`":"`, and embedded `LHS = RHS` equations, rejecting plain English words). If `>= 2` symbolic steps are extracted, runs full 3-axis PRM verification; if a trace is pure prose (`< 2` extractable math steps), increments `prose_steps_skipped` and still enforces `AnswerMismatch` + `ConservationViolation` instead of dropping valid English reasoning as `ParseFailure`.
+- **`extract` (default)**: Runs `extract_all_math_from_step` — strips Markdown step prefixes (`**Step 1:**`, `1.`, `- `), extracts GSM8K `<<expr=val>>` calculator tags (verifying constant equalities immediately), splits single-line chained `=>` derivations, extracts `$...$`/`\(...\)` LaTeX spans, splits prose connectors (`"to get"`/`"gives"`/`"therefore"`/`":"`), and isolates embedded `LHS = RHS` equations (rejecting plain English words). If `>= 2` symbolic steps are extracted, runs full 3-axis PRM verification; if a trace is pure prose (`< 2` extractable math steps), increments `prose_steps_skipped` and still enforces `AnswerMismatch` + `ConservationViolation` instead of dropping valid English reasoning as `ParseFailure`.
 - **`strict`**: Passes raw `steps[i]` directly to `score_math_steps` (recommended for clean symbolic traces).
 - **`skip`**: Skips step-level PRM and enforces only answer equivalence + chemistry conservation.
 
@@ -235,9 +236,12 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 | `score_prm` | `(steps: list[str]) -> dict` | 3-axis step-by-step Process Reward Verifier; returns `first_error_step`, `overall_score`, and per-transition scores |
 | `balance_reaction` | `(rxn: str) -> str` | Balances neutral or ionic reactions via exact RREF (`MnO4^- + ...`), raises `ValueError` on unbalanceable input |
 | `diff` | `(expr: str, var: str = "x") -> str` | Exact symbolic derivative (`ParseMode::Lenient`) |
-| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `eval(...)`, `convert(...)`, `balance(...)`, etc.) |
-| `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed") -> list[dict]` | In-memory batch synthesis using `qedx-gen v2` |
-| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0) -> list[dict]` | Online Hard-Example Mining conditioned on RLVR failure telemetry |
+| `grad` | `(expr: str, vars: str = "x,y") -> str` | Exact multivariate gradient `[df/dx, df/dy, ...]` |
+| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `convert(...)`, `balance(...)`, etc.) |
+| `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed") -> list[dict]` | In-memory batch synthesis using `qedx-gen` |
+| `generate_stream` | `(out_dir, target_tokens=10M, shard_tokens=5M, ...) -> dict` | Parallel `O(1)` RAM `.zst` shard streaming directly from Python (returns manifest metrics) |
+| `filter_dataset` | `(input_path, out_pass, out_reject=None, min_prm=0.85, ...) -> dict` | Layer-B `.jsonl[.zst]` verification & PRM filtering directly from Python |
+| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0) -> list[dict]` | Online Hard-Example Mining (including `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`) |
 
 ### 4.2 PRM Scoring Contract (`score_prm`)
 

@@ -16,6 +16,7 @@ pub mod linalg;
 pub mod num;
 pub mod num_theory;
 pub mod numeric;
+pub mod ode;
 pub mod poly;
 pub mod proof;
 pub mod simplify;
@@ -25,8 +26,8 @@ pub mod step;
 pub use ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
 pub use budget::Budget;
 pub use calculus::{
-    IntegralResult, LimitPoint, LimitValue, definite_integral, diff, diff_n, integrate, limit,
-    substitute, taylor_series,
+    IntegralResult, LimitPoint, LimitValue, definite_integral, diff, diff_n, divergence, gradient,
+    hessian, integrate, jacobian, limit, substitute, taylor_series,
 };
 pub use combinatorics::{
     binomial_prob, catalan, combinations, factorial, hypergeometric_prob, multinomial, permutations,
@@ -46,6 +47,7 @@ pub use numeric::{
     PlotSampleReport, eval_expr_f64, nintegrate_simpson, nroots_interval, ode_rk4_1st, ode_rk4_2nd,
     sample_plot_2d,
 };
+pub use ode::{Ode2Solution, OdeForcing, solve_ode2_const_coeff};
 pub use poly::{Factorization, PartialFractionTerm, UniPoly, partial_fractions};
 pub use proof::{
     InductionProof, InequalityProof, Prop, PropProofResult, SosTerm, parse_prop,
@@ -54,6 +56,6 @@ pub use proof::{
 pub use simplify::{expand_expr, simplify};
 pub use solve::{
     Bound, EquationSolution, Interval, IntervalSet, QuadMethod, SolveResult, SolveStep,
-    extract_poly_deg3, solve_equation, solve_equation_complex, solve_inequality,
+    extract_poly_deg3, solve_equation, solve_equation_complex, solve_inequality, solve_system_2x2,
 };
 pub use step::{RuleId, Step, StepGraph, StepId, StepRelation, Verbosity};

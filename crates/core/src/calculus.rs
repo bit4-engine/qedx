@@ -106,6 +106,65 @@ pub fn diff_n(
     Ok(cur)
 }
 
+/// Symbolic gradient `[∂f/∂v_1, ..., ∂f/∂v_n]`.
+pub fn gradient(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    vars: &[SymId],
+    budget: &mut Budget,
+) -> QedxResult<Vec<ExprId>> {
+    let mut out = Vec::with_capacity(vars.len());
+    for &v in vars {
+        out.push(diff(arena, expr, v, budget)?);
+    }
+    Ok(out)
+}
+
+/// Symbolic Jacobian matrix `J[i][j] = ∂exprs[i] / ∂vars[j]`.
+pub fn jacobian(
+    arena: &mut ExprArena,
+    exprs: &[ExprId],
+    vars: &[SymId],
+    budget: &mut Budget,
+) -> QedxResult<Vec<Vec<ExprId>>> {
+    let mut rows = Vec::with_capacity(exprs.len());
+    for &e in exprs {
+        rows.push(gradient(arena, e, vars, budget)?);
+    }
+    Ok(rows)
+}
+
+/// Symbolic divergence `∑ ∂field[i] / ∂vars[i]`.
+pub fn divergence(
+    arena: &mut ExprArena,
+    field: &[ExprId],
+    vars: &[SymId],
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    if field.len() != vars.len() {
+        return Err(QedxError::DomainError(
+            "divergence requires vector field dimension to match variable count",
+        ));
+    }
+    let mut terms = Vec::with_capacity(vars.len());
+    for (&f, &v) in field.iter().zip(vars.iter()) {
+        terms.push(diff(arena, f, v, budget)?);
+    }
+    let sum = arena.add(terms, budget)?;
+    Ok(simplify_identities(arena, sum, budget)?.final_expr)
+}
+
+/// Symbolic Hessian matrix `H[i][j] = ∂²f / (∂vars[i] ∂vars[j])`.
+pub fn hessian(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    vars: &[SymId],
+    budget: &mut Budget,
+) -> QedxResult<Vec<Vec<ExprId>>> {
+    let g = gradient(arena, expr, vars, budget)?;
+    jacobian(arena, &g, vars, budget)
+}
+
 fn diff_raw(
     arena: &mut ExprArena,
     expr: ExprId,
@@ -408,7 +467,36 @@ fn integrate_elementary(
                     steps: vec![String::from("power rule on linear base")],
                 }));
             }
-            // Match `1 / (c2*x^2 + c0)` -> arctan and `1 / sqrt(c0 - c2*x^2)` -> arcsin
+            // Match `1 / cos(a*x+b)^2` -> `tan(a*x+b)/a` and `1 / sin(a*x+b)^2` -> `-1/(a*tan(a*x+b))`
+            if matches!(arena.node(e), ExprNode::Rat(r) if *r == ExactRat::from_i32(-2)) {
+                match arena.node(b).clone() {
+                    ExprNode::Unary(UnaryOp::Cos, u) => {
+                        if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                            let t_u = arena.unary(UnaryOp::Tan, u, budget)?;
+                            let res = arena.div(t_u, a, budget)?;
+                            return Ok(Some(IntegralResult {
+                                antiderivative: res,
+                                method: "elementary",
+                                steps: vec![String::from("int sec^2(a*x+b) dx = tan(a*x+b)/a")],
+                            }));
+                        }
+                    }
+                    ExprNode::Unary(UnaryOp::Sin, u) => {
+                        if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                            let t_u = arena.unary(UnaryOp::Tan, u, budget)?;
+                            let a_tan = arena.mul(vec![a, t_u], budget)?;
+                            let minus_one = arena.int(-1, budget)?;
+                            let res = arena.div(minus_one, a_tan, budget)?;
+                            return Ok(Some(IntegralResult {
+                                antiderivative: res,
+                                method: "elementary",
+                                steps: vec![String::from("int csc^2(a*x+b) dx = -cot(a*x+b)/a")],
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if matches!(arena.node(e), ExprNode::Rat(r) if *r == ExactRat::from_i32(-1))
                 && let Some(p) = UniPoly::from_expr(arena, b, var, budget)?
                 && p.degree() == 2
@@ -528,6 +616,21 @@ fn integrate_elementary(
                     antiderivative: res,
                     method: "elementary",
                     steps: vec![String::from("int cosh(a*x+b) dx = sinh(a*x+b)/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Tan, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let c_u = arena.unary(UnaryOp::Cos, u, budget)?;
+                let abs_c = arena.unary(UnaryOp::Abs, c_u, budget)?;
+                let ln_c = arena.unary(UnaryOp::Ln, abs_c, budget)?;
+                let neg_ln = arena.neg(ln_c, budget)?;
+                let res = arena.div(neg_ln, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "elementary",
+                    steps: vec![String::from("int tan(a*x+b) dx = -ln|cos(a*x+b)|/a")],
                 }));
             }
             Ok(None)

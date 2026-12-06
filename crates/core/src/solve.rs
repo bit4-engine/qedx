@@ -6,10 +6,14 @@ use core::cmp::Ordering;
 
 use crate::ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
 use crate::budget::Budget;
+use crate::calculus::substitute;
 use crate::error::{QedxError, QedxResult};
+use crate::identities::simplify_identities;
 use crate::num::{ExactInt, ExactRat};
 use crate::num_theory::lcm;
-use crate::simplify::simplify;
+use crate::numeric::eval_expr_f64;
+use crate::poly::UniPoly;
+use crate::simplify::{expand_expr, simplify};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuadMethod {
@@ -196,11 +200,16 @@ pub fn solve_equation(
 ) -> QedxResult<SolveResult> {
     let diff = arena.sub(lhs, rhs, budget)?;
     let Some(poly) = extract_poly_deg3(arena, diff, var, budget)? else {
+        if let Some(upoly) = UniPoly::from_expr(arena, diff, var, budget)?
+            && (4..=12).contains(&upoly.degree())
+        {
+            return solve_higher_deg_real(arena, &upoly, var, quad_method, budget);
+        }
         if let Some(nl_res) = try_solve_nonlinear(arena, diff, var, budget)? {
             return Ok(nl_res);
         }
         return Err(QedxError::DomainError(
-            "equation is not a degree <= 3 rational polynomial in target variable",
+            "equation is not a solvable polynomial (deg <= 12) or elementary form in target variable",
         ));
     };
 
@@ -296,7 +305,7 @@ pub fn solve_equation(
 }
 
 /// Solve an equation allowing exact complex conjugate roots (`a ± b*i`) when quadratic
-/// discriminant `Δ < 0`.
+/// factors have negative discriminant `Δ < 0`, up to degree 12 via rational factorization.
 pub fn solve_equation_complex(
     arena: &mut ExprArena,
     lhs: ExprId,
@@ -305,12 +314,19 @@ pub fn solve_equation_complex(
     quad_method: QuadMethod,
     budget: &mut Budget,
 ) -> QedxResult<SolveResult> {
+    let diff = arena.sub(lhs, rhs, budget)?;
+    if let Some(upoly) = UniPoly::from_expr(arena, diff, var, budget)?
+        && upoly.degree() >= 4
+        && upoly.degree() <= 12
+    {
+        return solve_higher_deg_complex(arena, &upoly, var, quad_method, budget);
+    }
+
     let real_res = solve_equation(arena, lhs, rhs, var, quad_method, budget)?;
     if !matches!(real_res.solution, EquationSolution::NoRealSolution) {
         return Ok(real_res);
     }
 
-    let diff = arena.sub(lhs, rhs, budget)?;
     let Some(poly) = extract_poly_deg3(arena, diff, var, budget)? else {
         return Ok(real_res);
     };
@@ -318,17 +334,38 @@ pub fn solve_equation_complex(
         return Ok(real_res);
     }
 
-    let a = &poly[2];
-    let b = &poly[1];
-    let c = &poly[0];
+    let (r_minus_s, r_plus_s, disc) =
+        build_complex_conjugate_pair(arena, &poly[2], &poly[1], &poly[0], budget)?;
+    if !disc.is_neg() {
+        return Ok(real_res);
+    }
+
+    let mut steps = real_res.steps;
+    steps.push(SolveStep {
+        rule: "ComplexConjugateRoots",
+        description: format!("Δ = {disc} < 0 -> complex conjugate pair over C"),
+        expr: None,
+    });
+
+    Ok(SolveResult {
+        solution: EquationSolution::Roots(vec![r_minus_s, r_plus_s]),
+        steps,
+        method_used: "complex_quadratic",
+    })
+}
+
+fn build_complex_conjugate_pair(
+    arena: &mut ExprArena,
+    a: &ExactRat,
+    b: &ExactRat,
+    c: &ExactRat,
+    budget: &mut Budget,
+) -> QedxResult<(ExprId, ExprId, ExactRat)> {
     let four = ExactRat::from_i32(4);
     let two = ExactRat::from_i32(2);
     let disc = b
         .mul(b, budget)?
         .sub(&four.mul(a, budget)?.mul(c, budget)?, budget)?;
-    if !disc.is_neg() {
-        return Ok(real_res);
-    }
 
     let neg_disc = disc.neg(budget)?;
     let two_a = two.mul(a, budget)?;
@@ -352,7 +389,7 @@ pub fn solve_equation_complex(
     let (r_minus, r_plus) = if real_part.is_zero() {
         (arena.neg(imag_term, budget)?, imag_term)
     } else {
-        let rp_e = arena.rat(real_part.clone(), budget)?;
+        let rp_e = arena.rat(real_part, budget)?;
         (
             arena.sub(rp_e, imag_term, budget)?,
             arena.add(vec![rp_e, imag_term], budget)?,
@@ -360,18 +397,140 @@ pub fn solve_equation_complex(
     };
     let r_minus_s = simplify(arena, r_minus, budget)?.final_expr;
     let r_plus_s = simplify(arena, r_plus, budget)?.final_expr;
+    Ok((r_minus_s, r_plus_s, disc))
+}
 
-    let mut steps = real_res.steps;
-    steps.push(SolveStep {
-        rule: "ComplexConjugateRoots",
-        description: format!("Δ = {disc} < 0 -> complex conjugate pair over C"),
+fn solve_higher_deg_real(
+    arena: &mut ExprArena,
+    upoly: &UniPoly,
+    var: SymId,
+    quad_method: QuadMethod,
+    budget: &mut Budget,
+) -> QedxResult<SolveResult> {
+    let fact = upoly.factor_over_q(budget)?;
+    if fact.factors.iter().any(|(f, _)| f.degree() > 2) {
+        return Err(QedxError::DomainError(
+            "polynomial has irreducible factor of degree >= 3 without rational roots",
+        ));
+    }
+    let mut steps = vec![SolveStep {
+        rule: "FactorOverQ",
+        description: format!("factor polynomial as {} = 0", fact.format_plain(arena.sym_name(var))),
         expr: None,
-    });
-
+    }];
+    let mut all_roots: Vec<(RootVal, u32)> = Vec::new();
+    for (f, mult) in &fact.factors {
+        match f.degree() {
+            1 => {
+                let r = f.coeffs[0].neg(budget)?.div(&f.coeffs[1], budget)?;
+                all_roots.push((RootVal::Rat(r), *mult));
+            }
+            2 => {
+                let (q_roots, _) = solve_quadratic_roots(
+                    arena,
+                    &f.coeffs[2],
+                    &f.coeffs[1],
+                    &f.coeffs[0],
+                    var,
+                    quad_method,
+                    &mut steps,
+                    budget,
+                )?;
+                for (rv, rm) in q_roots {
+                    all_roots.push((rv, rm * (*mult)));
+                }
+            }
+            _ => {}
+        }
+    }
+    sort_and_merge_roots(&mut all_roots, budget)?;
+    if all_roots.is_empty() {
+        return Ok(SolveResult {
+            solution: EquationSolution::NoRealSolution,
+            steps,
+            method_used: "factor_deflation_deg4plus",
+        });
+    }
+    let exprs = roots_to_exprs(arena, &all_roots, budget)?;
     Ok(SolveResult {
-        solution: EquationSolution::Roots(vec![r_minus_s, r_plus_s]),
+        solution: EquationSolution::Roots(exprs),
         steps,
-        method_used: "complex_quadratic",
+        method_used: "factor_deflation_deg4plus",
+    })
+}
+
+fn solve_higher_deg_complex(
+    arena: &mut ExprArena,
+    upoly: &UniPoly,
+    var: SymId,
+    quad_method: QuadMethod,
+    budget: &mut Budget,
+) -> QedxResult<SolveResult> {
+    let fact = upoly.factor_over_q(budget)?;
+    if fact.factors.iter().any(|(f, _)| f.degree() > 2) {
+        return Err(QedxError::DomainError(
+            "polynomial has irreducible factor of degree >= 3 without rational roots",
+        ));
+    }
+    let mut steps = vec![SolveStep {
+        rule: "FactorOverQ",
+        description: format!("factor polynomial over Q: {} = 0", fact.format_plain(arena.sym_name(var))),
+        expr: None,
+    }];
+    let mut real_roots: Vec<(RootVal, u32)> = Vec::new();
+    let mut complex_roots: Vec<ExprId> = Vec::new();
+    for (f, mult) in &fact.factors {
+        match f.degree() {
+            1 => {
+                let r = f.coeffs[0].neg(budget)?.div(&f.coeffs[1], budget)?;
+                real_roots.push((RootVal::Rat(r), *mult));
+            }
+            2 => {
+                let (q_roots, _) = solve_quadratic_roots(
+                    arena,
+                    &f.coeffs[2],
+                    &f.coeffs[1],
+                    &f.coeffs[0],
+                    var,
+                    quad_method,
+                    &mut steps,
+                    budget,
+                )?;
+                if q_roots.is_empty() {
+                    let (rm, rp, disc) = build_complex_conjugate_pair(
+                        arena,
+                        &f.coeffs[2],
+                        &f.coeffs[1],
+                        &f.coeffs[0],
+                        budget,
+                    )?;
+                    steps.push(SolveStep {
+                        rule: "ComplexConjugateRoots",
+                        description: format!("factor Δ = {disc} < 0 -> complex conjugate pair"),
+                        expr: None,
+                    });
+                    if !complex_roots.contains(&rm) {
+                        complex_roots.push(rm);
+                    }
+                    if !complex_roots.contains(&rp) {
+                        complex_roots.push(rp);
+                    }
+                } else {
+                    for (rv, rm) in q_roots {
+                        real_roots.push((rv, rm * (*mult)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    sort_and_merge_roots(&mut real_roots, budget)?;
+    let mut exprs = roots_to_exprs(arena, &real_roots, budget)?;
+    exprs.extend(complex_roots);
+    Ok(SolveResult {
+        solution: EquationSolution::Roots(exprs),
+        steps,
+        method_used: "complex_factor_deflation",
     })
 }
 
@@ -1281,4 +1440,215 @@ fn sqrt_f64(x: f64) -> f64 {
         g = next;
     }
     g
+}
+
+fn expr_to_eq_diff(arena: &mut ExprArena, eq: ExprId, budget: &mut Budget) -> QedxResult<ExprId> {
+    let raw = match arena.node(eq).clone() {
+        ExprNode::Rel(RelOp::Eq, l, r) => arena.sub(l, r, budget)?,
+        ExprNode::Rel(_, _, _) => {
+            return Err(QedxError::DomainError("system requires equality equations"));
+        }
+        _ => eq,
+    };
+    expand_expr(arena, raw, budget)
+}
+
+fn strip_linear_var_factor(
+    arena: &mut ExprArena,
+    term: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<ExprId>> {
+    match arena.node(term).clone() {
+        ExprNode::Var(s) if s == var => Ok(Some(arena.int(1, budget)?)),
+        ExprNode::Unary(UnaryOp::Neg, x) => {
+            let Some(c) = strip_linear_var_factor(arena, x, var, budget)? else {
+                return Ok(None);
+            };
+            Ok(Some(arena.neg(c, budget)?))
+        }
+        ExprNode::Mul(factors) => {
+            let mut found = false;
+            let mut coeff_parts = Vec::with_capacity(factors.len());
+            for f in factors {
+                if !arena.free_vars(f).contains(&var) {
+                    coeff_parts.push(f);
+                } else if !found && let Some(sub_c) = strip_linear_var_factor(arena, f, var, budget)? {
+                    found = true;
+                    coeff_parts.push(sub_c);
+                } else {
+                    return Ok(None);
+                }
+            }
+            if !found {
+                return Ok(None);
+            }
+            if coeff_parts.is_empty() {
+                Ok(Some(arena.int(1, budget)?))
+            } else {
+                Ok(Some(arena.mul(coeff_parts, budget)?))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn try_isolate_linear_var(
+    arena: &mut ExprArena,
+    diff_expr: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<(ExprId, ExprId, ExprId)>> {
+    let terms = match arena.node(diff_expr).clone() {
+        ExprNode::Add(ts) => ts,
+        _ => vec![diff_expr],
+    };
+    let mut a_terms = Vec::new();
+    let mut b_terms = Vec::new();
+    for t in terms {
+        if !arena.free_vars(t).contains(&var) {
+            b_terms.push(t);
+        } else if let Some(coeff) = strip_linear_var_factor(arena, t, var, budget)? {
+            a_terms.push(coeff);
+        } else {
+            return Ok(None);
+        }
+    }
+    if a_terms.is_empty() {
+        return Ok(None);
+    }
+    let a_raw = arena.add(a_terms, budget)?;
+    let a_expr = simplify_identities(arena, a_raw, budget)?.final_expr;
+    if matches!(arena.node(a_expr), ExprNode::Rat(r) if r.is_zero()) {
+        return Ok(None);
+    }
+    let b_raw = if b_terms.is_empty() {
+        arena.int(0, budget)?
+    } else {
+        arena.add(b_terms, budget)?
+    };
+    let neg_b = arena.neg(b_raw, budget)?;
+    let rhs = arena.div(neg_b, a_expr, budget)?;
+    let rhs_s = simplify_identities(arena, rhs, budget)?.final_expr;
+    Ok(Some((rhs_s, a_expr, b_raw)))
+}
+
+fn max_var_degree_hint(arena: &ExprArena, id: ExprId, var: SymId) -> usize {
+    match arena.node(id) {
+        ExprNode::Rat(_) | ExprNode::Const(_) => 0,
+        ExprNode::Var(s) => usize::from(*s == var),
+        ExprNode::Unary(_, x) => max_var_degree_hint(arena, *x, var),
+        ExprNode::Add(ts) => ts.iter().map(|&t| max_var_degree_hint(arena, t, var)).max().unwrap_or(0),
+        ExprNode::Mul(fs) => fs.iter().map(|&f| max_var_degree_hint(arena, f, var)).sum(),
+        ExprNode::Pow(b, e) => {
+            let base_d = max_var_degree_hint(arena, *b, var);
+            if base_d == 0 {
+                return 0;
+            }
+            if let ExprNode::Rat(r) = arena.node(*e)
+                && r.is_int()
+                && let Some(k) = r.num().to_i64()
+                && k >= 0
+            {
+                return base_d.saturating_mul(k as usize);
+            }
+            2
+        }
+        ExprNode::Rel(_, l, r) => max_var_degree_hint(arena, *l, var).max(max_var_degree_hint(arena, *r, var)),
+    }
+}
+
+fn verify_pair_zero(
+    arena: &mut ExprArena,
+    eqs: [ExprId; 2],
+    vars: (SymId, SymId),
+    vals: (ExprId, ExprId),
+    budget: &mut Budget,
+) -> QedxResult<bool> {
+    for f in eqs {
+        let sx = substitute(arena, f, vars.0, vals.0, budget)?;
+        let sxy = substitute(arena, sx, vars.1, vals.1, budget)?;
+        let simp = simplify_identities(arena, sxy, budget)?.final_expr;
+        let is_zero = matches!(arena.node(simp), ExprNode::Rat(r) if r.is_zero())
+            || eval_expr_f64(arena, simp, &[]).is_some_and(|v| v.abs() < 1e-8);
+        if !is_zero {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Exact 2×2 real nonlinear/linear system solver via symbolic elimination.
+///
+/// Accepts `eq1` and `eq2` (equalities or zero expressions) in unknowns `(x, y)` and
+/// returns verified real `(x, y)` solution pairs.
+pub fn solve_system_2x2(
+    arena: &mut ExprArena,
+    eq1: ExprId,
+    eq2: ExprId,
+    x: SymId,
+    y: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Vec<(ExprId, ExprId)>> {
+    let f1 = expr_to_eq_diff(arena, eq1, budget)?;
+    let f2 = expr_to_eq_diff(arena, eq2, budget)?;
+
+    for (elim_eq, other_eq, target, other_var, swapped) in [
+        (f1, f2, y, x, false),
+        (f1, f2, x, y, true),
+        (f2, f1, y, x, false),
+        (f2, f1, x, y, true),
+    ] {
+        if let Some((rhs_target, denom_expr, _)) =
+            try_isolate_linear_var(arena, elim_eq, target, budget)?
+        {
+            let deg_hint = max_var_degree_hint(arena, other_eq, target).clamp(1, 6);
+            let sub = substitute(arena, other_eq, target, rhs_target, budget)?;
+            let cleared_raw = if !arena.free_vars(denom_expr).is_empty() {
+                let p_e = arena.int(deg_hint as i64, budget)?;
+                let mult = arena.pow(denom_expr, p_e, budget)?;
+                arena.mul(vec![sub, mult], budget)?
+            } else {
+                sub
+            };
+            let cleared = expand_expr(arena, cleared_raw, budget)?;
+            let zero_e = arena.int(0, budget)?;
+            if let Ok(res) = solve_equation(
+                arena,
+                cleared,
+                zero_e,
+                other_var,
+                QuadMethod::QuadraticFormula,
+                budget,
+            ) {
+                let candidates: Vec<ExprId> = match res.solution {
+                    EquationSolution::Roots(rs) => rs,
+                    _ => Vec::new(),
+                };
+                let mut pairs: Vec<(ExprId, ExprId)> = Vec::new();
+                for cand in candidates {
+                    if !arena.free_vars(denom_expr).is_empty() {
+                        let d_sub = substitute(arena, denom_expr, other_var, cand, budget)?;
+                        let d_simp = simplify_identities(arena, d_sub, budget)?.final_expr;
+                        if matches!(arena.node(d_simp), ExprNode::Rat(r) if r.is_zero()) {
+                            continue;
+                        }
+                    }
+                    let tgt_raw = substitute(arena, rhs_target, other_var, cand, budget)?;
+                    let tgt_val = simplify_identities(arena, tgt_raw, budget)?.final_expr;
+                    let pair = if swapped { (tgt_val, cand) } else { (cand, tgt_val) };
+                    if verify_pair_zero(arena, [f1, f2], (x, y), pair, budget)?
+                        && !pairs.contains(&pair)
+                    {
+                        pairs.push(pair);
+                    }
+                }
+                return Ok(pairs);
+            }
+        }
+    }
+
+    Err(QedxError::DomainError(
+        "2x2 system could not be reduced to a solvable univariate equation",
+    ))
 }

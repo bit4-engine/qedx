@@ -80,6 +80,34 @@ _LIB.qedx_tir_exec.restype = ctypes.c_void_p
 _LIB.qedx_diff.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
 _LIB.qedx_diff.restype = ctypes.c_void_p
 
+_LIB.qedx_grad.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_grad.restype = ctypes.c_void_p
+
+_LIB.qedx_generate_stream_json.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_uint64,
+    ctypes.c_uint32,
+    ctypes.c_uint64,
+    ctypes.c_uint64,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_stream_json.restype = ctypes.c_void_p
+
+_LIB.qedx_filter_dataset_json.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_double,
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+]
+_LIB.qedx_filter_dataset_json.restype = ctypes.c_void_p
+
 _LIB.qedx_free_str.argtypes = [ctypes.c_void_p]
 _LIB.qedx_free_str.restype = None
 
@@ -144,6 +172,71 @@ def generate_samples(
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
 
 
+def grad(expr: str, vars: str = "x,y") -> str:
+    out = _take_c_str(_LIB.qedx_grad(expr.encode("utf-8"), vars.encode("utf-8")))
+    if out.startswith("ERR:"):
+        raise ValueError(out[4:])
+    return out
+
+
+def generate_stream(
+    out_dir: str,
+    target_tokens: int = 10_000_000,
+    shard_tokens: int = 5_000_000,
+    seed: int = 2026,
+    start_shard_id: int = 0,
+    domain: str = "mixed",
+    output_format: str = "textbook",
+    trace_mode: str = "pure_cot",
+    curriculum: str = "balanced",
+    compress: str = "zstd",
+) -> dict[str, Any]:
+    raw_json = _take_c_str(
+        _LIB.qedx_generate_stream_json(
+            out_dir.encode("utf-8"),
+            seed,
+            start_shard_id,
+            target_tokens,
+            shard_tokens,
+            domain.encode("utf-8"),
+            output_format.encode("utf-8"),
+            trace_mode.encode("utf-8"),
+            curriculum.encode("utf-8"),
+            compress.encode("utf-8"),
+        )
+    )
+    res = json.loads(raw_json)
+    if "error" in res:
+        raise RuntimeError(res["error"])
+    return res
+
+
+def filter_dataset(
+    input_path: str,
+    out_pass: str,
+    out_reject: str | None = None,
+    min_prm: float = 0.85,
+    reject_first_error: bool = False,
+    prose_steps_mode: str = "extract",
+    max_records: int | None = None,
+) -> dict[str, Any]:
+    raw_json = _take_c_str(
+        _LIB.qedx_filter_dataset_json(
+            input_path.encode("utf-8"),
+            out_pass.encode("utf-8"),
+            out_reject.encode("utf-8") if out_reject else None,
+            min_prm,
+            int(reject_first_error),
+            prose_steps_mode.encode("utf-8"),
+            max_records or 0,
+        )
+    )
+    res = json.loads(raw_json)
+    if "error" in res:
+        raise RuntimeError(res["error"])
+    return res
+
+
 def tir_exec(cmd: str) -> str:
     return _take_c_str(_LIB.qedx_tir_exec(cmd.encode("utf-8")))
 
@@ -174,3 +267,68 @@ def mine_hard_examples(
         )
     )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def grad(expr: str, vars: str = "x,y") -> str:
+    out = _take_c_str(_LIB.qedx_grad(expr.encode("utf-8"), vars.encode("utf-8")))
+    if out.startswith("ERR:"):
+        raise ValueError(out[4:])
+    return out
+
+
+def generate_stream(
+    out_dir: str,
+    target_tokens: int = 10_000_000,
+    shard_tokens: int = 5_000_000,
+    seed: int = 2026,
+    start_shard_id: int = 0,
+    domain: str = "mixed",
+    output_format: str = "textbook",
+    trace_mode: str = "pure_cot",
+    curriculum: str = "balanced",
+    compress: str = "zstd",
+) -> dict[str, Any]:
+    raw_json = _take_c_str(
+        _LIB.qedx_generate_stream_json(
+            out_dir.encode("utf-8"),
+            seed,
+            start_shard_id,
+            target_tokens,
+            shard_tokens,
+            domain.encode("utf-8"),
+            output_format.encode("utf-8"),
+            trace_mode.encode("utf-8"),
+            curriculum.encode("utf-8"),
+            compress.encode("utf-8"),
+        )
+    )
+    res = json.loads(raw_json)
+    if "error" in res:
+        raise RuntimeError(res["error"])
+    return res
+
+
+def filter_dataset(
+    input_path: str,
+    out_pass: str,
+    out_reject: str | None = None,
+    min_prm: float = 0.85,
+    reject_first_error: bool = False,
+    prose_steps_mode: str = "extract",
+    max_records: int | None = None,
+) -> dict[str, Any]:
+    raw_json = _take_c_str(
+        _LIB.qedx_filter_dataset_json(
+            input_path.encode("utf-8"),
+            out_pass.encode("utf-8"),
+            out_reject.encode("utf-8") if out_reject else None,
+            min_prm,
+            int(reject_first_error),
+            prose_steps_mode.encode("utf-8"),
+            max_records or 0,
+        )
+    )
+    res = json.loads(raw_json)
+    if "error" in res:
+        raise RuntimeError(res["error"])
+    return res

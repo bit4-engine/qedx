@@ -1,9 +1,10 @@
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprId, ExprNode, LimitPoint,
-    LimitValue, QedxError, QuadMethod, RelOp, UniPoly, diff, expand_expr, extended_gcd,
-    integrate, is_prime, limit, nintegrate_simpson, nroots_interval, partial_fractions,
-    prime_factorize, simplify_identities, solve_crt, solve_equation, solve_equation_complex,
-    solve_inequality, substitute, taylor_series, verify_graph,
+    LimitValue, OdeForcing, QedxError, QuadMethod, RelOp, UniPoly, diff, expand_expr,
+    extended_gcd, gradient, integrate, is_prime, limit, nintegrate_simpson, nroots_interval,
+    partial_fractions, prime_factorize, simplify_identities, solve_crt, solve_equation,
+    solve_equation_complex, solve_inequality, solve_ode2_const_coeff, solve_system_2x2,
+    substitute, taylor_series, verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_units::{Unit, UnitError, convert_rat, lookup_unit};
@@ -108,6 +109,15 @@ impl TirSession {
         }
         if let Some(inner) = strip_call(trimmed, "diff") {
             return exec_diff(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "grad") {
+            return exec_grad(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "sys2") {
+            return exec_sys2(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "ode2") {
+            return exec_ode2(inner, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "integrate") {
             return exec_integrate(inner, &self.bindings, &mut budget);
@@ -1140,6 +1150,9 @@ fn is_reserved_ident(s: &str) -> bool {
             | "balance"
             | "dimcheck"
             | "diff"
+            | "grad"
+            | "sys2"
+            | "ode2"
             | "integrate"
             | "nintegrate"
             | "nroots"
@@ -1198,5 +1211,107 @@ pub(crate) fn parse_rat_or_decimal(s: &str, budget: &mut Budget) -> Result<Exact
         ExactRat::new(num, den, budget)
     } else {
         ExactRat::from_decimal_str(s, budget)
+    }
+}
+
+fn exec_grad(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.is_empty() {
+        return err_tag("InvalidArgs", "grad expects grad(expr, v1, v2, ...)");
+    }
+    let var_names: Vec<&str> = if args.len() == 1 {
+        vec!["x", "y"]
+    } else {
+        args[1..].iter().map(|s| s.trim()).collect()
+    };
+    let mut arena = ExprArena::new();
+    let expr = match parse_with_bindings(args[0], bindings, &var_names, &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let syms: Vec<_> = var_names.iter().map(|v| arena.intern_sym(v)).collect();
+    match gradient(&mut arena, expr, &syms, budget) {
+        Ok(parts) => {
+            let rendered: Vec<String> = parts
+                .iter()
+                .map(|&p| format_expr(&arena, p, FormatKind::Plain))
+                .collect();
+            ok_tag(&format!("[{}]", rendered.join(", ")))
+        }
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_sys2(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 && args.len() != 4 {
+        return err_tag("InvalidArgs", "sys2 expects sys2(eq1, eq2 [, x, y])");
+    }
+    let vx = if args.len() == 4 { args[2].trim() } else { "x" };
+    let vy = if args.len() == 4 { args[3].trim() } else { "y" };
+    let mut arena = ExprArena::new();
+    let e1 = match parse_with_bindings(args[0], bindings, &[vx, vy], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let e2 = match parse_with_bindings(args[1], bindings, &[vx, vy], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let sx = arena.intern_sym(vx);
+    let sy = arena.intern_sym(vy);
+    match solve_system_2x2(&mut arena, e1, e2, sx, sy, budget) {
+        Ok(pairs) => {
+            if pairs.is_empty() {
+                return ok_tag("no real solutions");
+            }
+            let rendered: Vec<String> = pairs
+                .iter()
+                .map(|&(px, py)| {
+                    format!(
+                        "({}, {})",
+                        format_expr(&arena, px, FormatKind::Plain),
+                        format_expr(&arena, py, FormatKind::Plain)
+                    )
+                })
+                .collect();
+            ok_tag(&rendered.join(", "))
+        }
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_ode2(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 5 && args.len() != 6 {
+        return err_tag("InvalidArgs", "ode2 expects ode2(a, b, c, y0, dy0 [, const_k])");
+    }
+    let mut vals = Vec::with_capacity(args.len());
+    for a in &args {
+        match parse_rat_or_decimal(a, budget) {
+            Ok(r) => vals.push(r),
+            Err(err) => return err_from_qedx(&err),
+        }
+    }
+    let forcing = if vals.len() == 6 {
+        OdeForcing::Constant(vals[5].clone())
+    } else {
+        OdeForcing::Zero
+    };
+    let mut arena = ExprArena::new();
+    let t_sym = arena.intern_sym("t");
+    match solve_ode2_const_coeff(
+        &mut arena,
+        &vals[0],
+        &vals[1],
+        &vals[2],
+        &vals[3],
+        &vals[4],
+        t_sym,
+        &forcing,
+        budget,
+    ) {
+        Ok(sol) => ok_tag(&format_expr(&arena, sol.y_expr, FormatKind::Plain)),
+        Err(err) => err_from_qedx(&err),
     }
 }

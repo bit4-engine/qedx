@@ -4,7 +4,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use qedx_core::{Budget, ExprArena};
+use qedx_core::{Budget, ExprArena, ExprNode, RelOp};
 use qedx_parse::{ParseMode, parse_expr};
 use qedx_verify::{
     PrmErrorKind, QtyTolerance, is_equiv_qty_str, is_equiv_str, score_chem_reaction_step,
@@ -240,15 +240,15 @@ fn verify_record(line: &str, cfg: &FilterConfig) -> VerifyOutcome {
         return Ok((line.to_string(), f64::from(chem_score.soundness), false));
     }
 
-    // 3. Step-by-step PRM gate (with optional prose math extraction)
+    // 3. Step-by-step PRM gate (with optional prose/GSM8K/chained math extraction)
     let steps = extract_json_string_array(line, "steps");
     let mut prose_skipped = false;
-    if steps.len() >= 2 {
+    if steps.len() >= 2 || (cfg.prose_steps_mode == ProseStepsMode::Extract && !steps.is_empty()) {
         match cfg.prose_steps_mode {
             ProseStepsMode::Skip => {
                 prose_skipped = true;
             }
-            ProseStepsMode::Strict => {
+            ProseStepsMode::Strict if steps.len() >= 2 => {
                 let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
                 let rep = score_math_steps(&step_refs, &mut budget);
                 if cfg.reject_first_error
@@ -265,11 +265,18 @@ fn verify_record(line: &str, cfg: &FilterConfig) -> VerifyOutcome {
                 }
                 return Ok((line.to_string(), f64::from(rep.overall_score), false));
             }
+            ProseStepsMode::Strict => {}
             ProseStepsMode::Extract => {
-                let extracted: Vec<String> = steps
-                    .iter()
-                    .filter_map(|s| extract_math_from_step(s, &mut budget))
-                    .collect();
+                let mut extracted: Vec<String> = Vec::new();
+                for step in &steps {
+                    let parts = extract_all_math_from_step(step, &mut budget);
+                    for p in parts {
+                        if !is_true_if_constant_eq(&p, &mut budget) {
+                            return Err((line.to_string(), String::from("AlgebraicMismatch")));
+                        }
+                        extracted.push(p);
+                    }
+                }
                 if extracted.len() >= 2 {
                     let step_refs: Vec<&str> = extracted.iter().map(String::as_str).collect();
                     let rep = score_math_steps(&step_refs, &mut budget);
@@ -287,7 +294,9 @@ fn verify_record(line: &str, cfg: &FilterConfig) -> VerifyOutcome {
                     }
                     return Ok((line.to_string(), f64::from(rep.overall_score), false));
                 }
-                prose_skipped = true;
+                if steps.len() >= 2 {
+                    prose_skipped = true;
+                }
             }
         }
     }
@@ -459,8 +468,87 @@ fn extract_embedded_equation(s: &str) -> Option<&str> {
     None
 }
 
+/// Extract one or more mathematical statements from a prose/GSM8K/markdown/chained step.
+fn extract_all_math_from_step(raw: &str, budget: &mut Budget) -> Vec<String> {
+    let trimmed = strip_markdown_step_prefix(raw);
+
+    // 1. Check for GSM8K calculator annotations `<<expr=val>>`
+    let mut gsm8k_found = Vec::new();
+    let mut rest = trimmed;
+    while let Some(start) = rest.find("<<") {
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find(">>") {
+            let cand = clean_candidate(&after[..end]);
+            if is_plausible_math_candidate(cand, budget) {
+                gsm8k_found.push(cand.to_string());
+            }
+            rest = &after[end + 2..];
+        } else {
+            break;
+        }
+    }
+    if !gsm8k_found.is_empty() {
+        return gsm8k_found;
+    }
+
+    // 2. Check for single-line chained `=>` derivations (e.g. "2*x + 4 = 10 => 2*x = 6 => x = 3")
+    if trimmed.contains("=>") {
+        let chained: Vec<String> = trimmed
+            .split("=>")
+            .filter_map(|seg| extract_math_from_step(seg, budget))
+            .collect();
+        if chained.len() >= 2 {
+            return chained;
+        }
+    }
+
+    extract_math_from_step(trimmed, budget).into_iter().collect()
+}
+
+fn is_true_if_constant_eq(expr_s: &str, budget: &mut Budget) -> bool {
+    let mut arena = ExprArena::new();
+    let Ok(id) = parse_expr(expr_s, ParseMode::Lenient, &mut arena, budget) else {
+        return true;
+    };
+    if let ExprNode::Rel(RelOp::Eq, lhs, rhs) = arena.node(id).clone()
+        && arena.free_vars(lhs).is_empty()
+        && arena.free_vars(rhs).is_empty()
+    {
+        return qedx_core::simplify_identities(&mut arena, id, budget).is_ok_and(|g| {
+            matches!(arena.node(g.final_expr), ExprNode::Rat(r) if !r.is_zero())
+                || qedx_verify::is_equiv_expr(&mut arena, lhs, rhs, budget).equivalent
+        });
+    }
+    true
+}
+
+fn strip_markdown_step_prefix(s: &str) -> &str {
+    let mut t = s.trim();
+    for bullet in ["- ", "* ", "• "] {
+        if let Some(rest) = t.strip_prefix(bullet) {
+            t = rest.trim();
+        }
+    }
+    t = t.trim_start_matches('*').trim();
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("step ")
+        && let Some(colon) = t.find(':')
+        && colon <= 14
+    {
+        t = t[colon + 1..].trim().trim_start_matches('*').trim();
+    } else if let Some(dot) = t.find('.')
+        && dot > 0
+        && dot <= 3
+        && t[..dot].bytes().all(|b| b.is_ascii_digit())
+    {
+        t = t[dot + 1..].trim();
+    }
+    t
+}
+
 /// Extract a parseable algebraic expression or equation from a prose+math reasoning step.
 pub fn extract_math_from_step(raw: &str, budget: &mut Budget) -> Option<String> {
+    let raw = strip_markdown_step_prefix(raw);
     let cleaned = clean_candidate(raw);
     if is_plausible_math_candidate(cleaned, budget) {
         return Some(cleaned.to_string());

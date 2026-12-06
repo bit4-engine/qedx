@@ -34,7 +34,7 @@ jobs:
       - name: Enforce zero Clippy warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build & post-process WASM binary & enforce < 300 KiB gzipped budget
+      - name: Build & post-process WASM binary & enforce < 400 KiB gzipped budget
         run: |
           cargo build -p qedx-wasm --target wasm32-unknown-unknown --profile wasm-release
           wasm-bindgen target/wasm32-unknown-unknown/wasm-release/qedx_wasm.wasm \
@@ -44,7 +44,7 @@ jobs:
             --remove-producers-section
           GZ_BYTES=$(gzip -c target/wasm-pkg/qedx_wasm_bg.wasm | wc -c)
           echo "Gzipped WASM size: $GZ_BYTES bytes"
-          test "$GZ_BYTES" -lt 307200
+          test "$GZ_BYTES" -lt 409600
 
       - name: Build Python FFI library and release CLI
         run: cargo build -p qedx-py -p qedx-cli --release
