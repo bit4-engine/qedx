@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 184 52" width="184" height="52">
+  <g transform="translate(2, 2) scale(0.75)">
+    <path fill="#F4F4F5" d="M 18 8 H 48 L 36 20 H 20 V 36 L 8 48 V 18 Q 8 8 18 8 Z" />
+    <path fill="#71717A" d="M 52 12 V 43 L 57 48 L 48 57 L 43 52 H 12 L 24 40 H 40 V 24 Z" />
+  </g>
+  <text x="58" y="36" fill="#F4F4F5" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="32" font-weight="700" letter-spacing="-1.4">qedx</text>
+</svg>

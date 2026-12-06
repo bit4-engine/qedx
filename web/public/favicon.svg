@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <style>
+    .q-primary { fill: #111114; }
+    .q-secondary { fill: #71717A; }
+    @media (prefers-color-scheme: dark) {
+      .q-primary { fill: #F4F4F5; }
+      .q-secondary { fill: #71717A; }
+    }
+  </style>
+  <path class="q-primary" d="M 18 8 H 48 L 36 20 H 20 V 36 L 8 48 V 18 Q 8 8 18 8 Z" />
+  <path class="q-secondary" d="M 52 12 V 43 L 57 48 L 48 57 L 43 52 H 12 L 24 40 H 40 V 24 Z" />
+</svg>

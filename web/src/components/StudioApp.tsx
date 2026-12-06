@@ -5,6 +5,7 @@ import { Grapher2D } from './Grapher2D';
 import { MatrixNumericLab } from './MatrixNumericLab';
 import { NotebookLab } from './NotebookLab';
 import { Plot3DImplicitLab } from './Plot3DImplicitLab';
+import { QedxLogo } from './QedxLogo';
 import { ThemeToggle } from './ThemeToggle';
 
 type StudioTab = 'grapher' | 'plot3d' | 'notebook' | 'matrix';
@@ -46,6 +47,7 @@ export const StudioApp: React.FC = () => {
               Technical Report
             </a>
             <div className="flex items-center gap-2">
+              <QedxLogo className="w-6 h-6 text-[var(--ink)] shrink-0" />
               <span className="font-serif-display text-xl font-semibold tracking-tight text-[var(--ink)]">
                 qedx Studio
               </span>

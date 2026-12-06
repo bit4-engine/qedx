@@ -1,4 +1,8 @@
-# qedx
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
+  <img alt="qedx" src="assets/logo-light.svg" width="184" height="52" />
+</picture>
 
 **Exact STEM Computation, Proof-Carrying StepGraphs, and Microsecond RLVR/PRM Verification.**
 
