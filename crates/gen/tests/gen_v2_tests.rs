@@ -282,3 +282,42 @@ fn v07_families_coverage_and_pure_cot_safety() {
         assert!(!s.response.contains("<err"), "unexpected <err in PureCoT");
     }
 }
+
+#[test]
+fn v07_high_entropy_no_early_dedup_ceiling() {
+    use qedx_gen::families::math_v07::{
+        gen_v07_combinatorics, gen_v07_limits_critical2d, gen_v07_rational_gcd_radical,
+        gen_v07_stats_linreg,
+    };
+    use qedx_gen::rng::SplitMix64;
+
+    let check_family = |name: &str,
+                        f: fn(u64, u8, TraceMode, &mut SplitMix64) -> Option<qedx_gen::SyntheticSample>,
+                        seed: u64| {
+        let mut rng = SplitMix64::from_coords(seed, 0, 0);
+        let mut unique = std::collections::HashSet::with_capacity(2000);
+        let mut produced = 0usize;
+        let mut attempts = 0usize;
+        while produced < 2000 && attempts < 6000 {
+            if let Some(s) = f(attempts as u64, 3, TraceMode::PureCoT, &mut rng) {
+                assert!(s.verified);
+                assert!(!s.response.contains("<c>"), "unexpected <c> in PureCoT for {name}");
+                assert!(!s.response.contains("<r>"), "unexpected <r> in PureCoT for {name}");
+                unique.insert(s.prompt);
+                produced += 1;
+            }
+            attempts += 1;
+        }
+        assert_eq!(produced, 2000, "{name}: only produced {produced}/2000 in {attempts} attempts");
+        assert!(
+            unique.len() >= 1900,
+            "{name}: uniqueness {}/2000 below 1900 threshold",
+            unique.len()
+        );
+    };
+
+    check_family("v07_combinatorics", gen_v07_combinatorics, 1001);
+    check_family("v07_limits_critical2d", gen_v07_limits_critical2d, 1002);
+    check_family("v07_stats_linreg", gen_v07_stats_linreg, 1003);
+    check_family("v07_rational_gcd_radical", gen_v07_rational_gcd_radical, 1004);
+}

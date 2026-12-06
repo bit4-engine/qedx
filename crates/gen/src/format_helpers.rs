@@ -87,7 +87,7 @@ pub fn fmt_shift(v: &str, r: i64) -> String {
 }
 
 /// Cleanly format polynomial terms from highest degree to constant.
-fn format_poly_terms(terms: &[(i64, String)]) -> String {
+pub fn format_poly_terms(terms: &[(i64, String)]) -> String {
     let mut out = String::new();
     for (coeff, var_part) in terms {
         if *coeff == 0 {
