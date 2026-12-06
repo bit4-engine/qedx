@@ -30,8 +30,8 @@ fn gen_cross_chem_to_gas(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synt
     // Chem stoich (n_H2, n_O2 or Al + HCl -> H2 gas) -> PV = nRT
     let mut budget = Budget::default_native();
     let bal = balance_reaction("Al + HCl -> AlCl3 + H2", &mut budget).ok()?;
-    let n_al = rng.range_i64(2, 8);
-    let n_hcl = rng.range_i64(4, 24);
+    let n_al = rng.range_i64(2, 40);
+    let n_hcl = rng.range_i64(4, 120);
     let rep = solve_stoichiometry(
         &bal,
         &[
@@ -54,8 +54,8 @@ fn gen_cross_chem_to_gas(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synt
         return None;
     }
 
-    let t_k = rng.range_i64(280, 360);
-    let vol_l = rng.range_i64(10, 50);
+    let t_k = rng.range_i64(260, 520);
+    let vol_l = rng.range_i64(5, 250);
     let vol_m3 = ExactRat::new(ExactInt::from_i64(vol_l), ExactInt::from_i64(1000), &mut budget).ok()?;
     let mol_u = lookup_unit("mol", &mut budget).ok()?;
     let m3_u = lookup_unit("m^3", &mut budget).ok()?;
@@ -99,8 +99,8 @@ fn gen_cross_chem_to_gas(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synt
 fn gen_cross_chem_to_thermo(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
     let bal = balance_reaction("CH4 + O2 -> CO2 + H2O", &mut budget).ok()?;
-    let n_ch4 = rng.range_i64(1, 4);
-    let n_o2 = rng.range_i64(2, 10);
+    let n_ch4 = rng.range_i64(1, 30);
+    let n_o2 = rng.range_i64(2, 90);
     let rep = solve_stoichiometry(
         &bal,
         &[
@@ -120,7 +120,7 @@ fn gen_cross_chem_to_thermo(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<S
     .ok()?;
     let xi = &rep.reaction_extent_mol;
     let q_j = xi.mul(&ExactRat::from_i64(890_000), &mut budget).ok()?;
-    let m_water = ExactRat::from_i64(rng.range_i64(50, 200));
+    let m_water = ExactRat::from_i64(rng.range_i64(20, 800));
     let c_water = ExactRat::from_i64(4184);
     let cap = heat_transfer(&m_water, &c_water, &ExactRat::one(), &mut budget).ok()?;
     let dt = q_j.div(&cap, &mut budget).ok()?;
@@ -149,15 +149,20 @@ fn gen_cross_chem_to_thermo(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<S
 
 fn gen_cross_phys_to_complex(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
-    let r = ExactRat::from_i64(rng.range_i64(1, 4));
-    let l = ExactRat::from_i64(rng.range_i64(1, 3));
-    let c = ExactRat::from_i64(1);
+    let r_i = rng.range_i64(1, 80);
+    let l_i = rng.range_i64(1, 40);
+    let c_i = rng.range_i64(1, 25);
+    let r = ExactRat::from_i64(r_i);
+    let l = ExactRat::from_i64(l_i);
+    let c = ExactRat::from_i64(c_i);
     let rlc = classify_rlc(&r, &l, &c, &mut budget).ok()?;
 
-    // L*s^2 + R*s + 1/C = 0
+    // Multiply L*s^2 + R*s + 1/C = 0 by C => (L*C)*s^2 + (R*C)*s + 1 = 0
+    let lc = l_i * c_i;
+    let rc = r_i * c_i;
     let mut arena = ExprArena::new();
     let s = arena.intern_sym("s");
-    let eq_s = format!("{l}*s^2 + {r}*s + 1 = 0");
+    let eq_s = format!("{lc}*s^2 + {rc}*s + 1 = 0");
     let parsed = parse_expr(&eq_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
     let ExprNode::Rel(RelOp::Eq, lhs, rhs) = arena.node(parsed).clone() else {
         return None;
@@ -173,7 +178,7 @@ fn gen_cross_phys_to_complex(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<
         .join(", ");
     let ans = format!("{:?}; s in {{{r_str}}}", rlc.damping);
     let steps = format!(
-        "Step 1 (ODE Characteristic): {l}*s^2 + {r}*s + 1 = 0\n\
+        "Step 1 (ODE Characteristic): {l_i}*s^2 + {r_i}*s + 1/{c_i} = 0 => {eq_s}\n\
          Step 2 (Physics Damping): alpha = {}, omega0^2 = {}, Delta = {} => {:?}\n\
          Step 3 (Complex/Real Roots): s = {r_str}",
         rlc.alpha, rlc.omega0_sq, rlc.discriminant, rlc.damping
@@ -186,7 +191,7 @@ fn gen_cross_phys_to_complex(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<
         TraceStyle::DirectCoT,
         0,
         vec![String::from("cross_domain"), String::from("rlc"), String::from("complex_roots")],
-        format!("Given series RLC circuit R = {r} ohm, L = {l} H, C = 1 F, classify damping and solve characteristic roots s."),
+        format!("Given series RLC circuit R = {r} ohm, L = {l} H, C = {c} F, classify damping and solve characteristic roots s."),
         steps,
         ans,
         rng,
@@ -197,16 +202,17 @@ fn gen_cross_unit_phys_calc(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<S
     let mut arena = ExprArena::new();
     let mut budget = Budget::default_native();
     let t = arena.intern_sym("t");
-    let a_c = rng.range_i64(1, 4);
-    let b_c = rng.range_i64(1, 6);
-    let mass_g = rng.range_i64(2, 9) * 250;
-    let t0 = rng.range_i64(1, 5);
+    let a_c = rng.range_i64(1, 15);
+    let b_c = rng.range_i64(1, 25);
+    let c0 = rng.range_i64(1, 50);
+    let mass_g = rng.range_i64(1, 40) * 100;
+    let t0 = rng.range_i64(1, 25);
 
     let g_u = lookup_unit("g", &mut budget).ok()?;
     let kg_u = lookup_unit("kg", &mut budget).ok()?;
     let m_kg = convert_rat(&ExactRat::from_i64(mass_g), &g_u, &kg_u, &mut budget).ok()?;
 
-    let pos_s = format!("{a_c}*t^3 + {b_c}*t^2 + 5");
+    let pos_s = format!("{a_c}*t^3 + {b_c}*t^2 + {c0}");
     let pos_id = parse_expr(&pos_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
     let vel_id = diff(&mut arena, pos_id, t, &mut budget).ok()?;
     let acc_id = diff(&mut arena, vel_id, t, &mut budget).ok()?;

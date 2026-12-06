@@ -92,10 +92,16 @@ fn prm_detects_first_error_step_extraneous_roots_and_chem_conservation() {
     assert_eq!(ext.first_error_step, Some(0));
     assert_eq!(ext.step_scores[0].error_kind, PrmErrorKind::ExtraneousRoot);
 
-    // Redundant no-op step
+    // Redundant no-op step and insufficient-step traces receive zero PRM reward (anti-reward-hacking)
     let noop = score_math_steps(&["x + 1", "x + 1"], &mut budget);
     assert_eq!(noop.step_scores[0].error_kind, PrmErrorKind::NoProgress);
     assert_eq!(noop.step_scores[0].progress, 0.0);
+    assert_eq!(noop.overall_score, 0.0);
+
+    let single = score_math_steps(&["x = 3"], &mut budget);
+    assert_eq!(single.overall_score, 0.0);
+    let empty = score_math_steps(&[], &mut budget);
+    assert_eq!(empty.overall_score, 0.0);
 
     // Chemistry conservation check
     let chem_ok = score_chem_reaction_step("MnO4^- + 5 Fe^2+ + 8 H^+ -> Mn^2+ + 5 Fe^3+ + 4 H2O", &mut budget);

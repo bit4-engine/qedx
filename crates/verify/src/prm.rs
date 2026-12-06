@@ -48,7 +48,7 @@ pub fn score_math_steps(steps: &[&str], budget: &mut Budget) -> PrmReport {
         return PrmReport {
             step_scores: Vec::new(),
             first_error_step: None,
-            overall_score: 1.0,
+            overall_score: 0.0,
         };
     }
 
@@ -71,7 +71,13 @@ pub fn score_math_steps(steps: &[&str], budget: &mut Budget) -> PrmReport {
     } else {
         let sum: f32 = scores
             .iter()
-            .map(|s| 0.7 * s.soundness + 0.2 * s.progress + 0.1 * s.bridgeability)
+            .map(|s| {
+                if s.error_kind == PrmErrorKind::NoProgress {
+                    0.0
+                } else {
+                    0.7 * s.soundness + 0.2 * s.progress + 0.1 * s.bridgeability
+                }
+            })
             .sum();
         sum / (scores.len() as f32)
     };

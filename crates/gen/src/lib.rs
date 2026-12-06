@@ -21,6 +21,6 @@ pub use config::{
     estimate_tokens,
 };
 pub use factory::{generate_batch, generate_batch_with, mine_hard_examples};
-pub use filter::{FilterConfig, FilterReport, filter_dataset};
+pub use filter::{FilterConfig, FilterReport, ProseStepsMode, extract_math_from_step, filter_dataset};
 pub use qedx_core::StepGraph;
 pub use streaming::{StreamManifest, generate_stream};

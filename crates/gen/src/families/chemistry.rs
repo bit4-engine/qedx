@@ -190,16 +190,24 @@ pub fn gen_chem_balance_dense(
         "MnO4^- + C2O4^2- + H^+ -> Mn^2+ + CO2 + H2O",
         "Al + NaOH + H2O -> NaAl(OH)4 + H2",
     ];
-    let rxn_owned: String = if rng.chance(50) {
-        let n = rng.range_i64(1, 18);
-        match rng.next_u64() % 4 {
+    let rxn_owned: String = if rng.chance(82) {
+        let n = rng.range_i64(1, 60);
+        match rng.next_u64() % 6 {
             0 => format!("C{n}H{} + O2 -> CO2 + H2O", 2 * n + 2),
             1 => format!("C{n}H{} + O2 -> CO2 + H2O", 2 * n),
             2 => {
                 let n2 = n.max(2);
                 format!("C{n2}H{} + O2 -> CO2 + H2O", 2 * n2 - 2)
             }
-            _ => format!("C{n}H{}OH + O2 -> CO2 + H2O", 2 * n + 1),
+            3 => format!("C{n}H{}OH + O2 -> CO2 + H2O", 2 * n + 1),
+            4 => {
+                let n2 = n.max(2);
+                format!("C{n2}H{}O + O2 -> CO2 + H2O", 2 * n2)
+            }
+            _ => {
+                let n2 = n.max(2);
+                format!("C{n2}H{}O2 + O2 -> CO2 + H2O", 2 * n2)
+            }
         }
     } else {
         String::from(*rng.choose(&STATIC_RXNS))
@@ -380,9 +388,14 @@ pub fn gen_chem_stoich_dense(
 pub fn gen_chem_ph_buffer_ksp(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     match rng.next_u64() % 4 {
         0 => {
-            let exp = rng.range_i64(1, 4);
-            let mult = rng.range_i64(1, 5) as f64;
+            let exp = rng.range_i64(1, 5);
+            let mult = (rng.range_i64(10, 99) as f64) / 10.0;
             let conc = mult * 10.0_f64.powi(-(exp as i32));
+            let conc_disp = if exp <= 3 {
+                format!("{conc:.4}")
+            } else {
+                format!("{conc:.2e}")
+            };
             let res = ph_strong_acid(conc).ok()?;
             let ans = format!("{:.2}", res.ph);
             let steps = format!("[H+] = {conc:.4e} M (complete dissociation) => pH = -log10([H+]) = {ans}");
@@ -394,16 +407,17 @@ pub fn gen_chem_ph_buffer_ksp(id: u64, tier: u8, rng: &mut SplitMix64) -> Option
                 TraceStyle::DirectCoT,
                 0,
                 vec![String::from("ph"), String::from("acid_base")],
-                format!("Compute the pH of a {conc:.4} M strong monoprotic acid (HCl) solution."),
+                format!("Compute the pH of a {conc_disp} M strong monoprotic acid (HCl) solution."),
                 steps,
                 ans,
                 rng,
             ))
         }
         1 => {
-            let conc = (rng.range_i64(5, 45) as f64) / 100.0;
-            let ka_exp = rng.range_i64(3, 6);
-            let ka = 1.8 * 10.0_f64.powi(-(ka_exp as i32));
+            let conc = (rng.range_i64(5, 250) as f64) / 100.0;
+            let ka_mant = (rng.range_i64(10, 99) as f64) / 10.0;
+            let ka_exp = rng.range_i64(2, 8);
+            let ka = ka_mant * 10.0_f64.powi(-(ka_exp as i32));
             let res = ph_weak_acid(conc, ka).ok()?;
             let ans = format!("{:.2}", res.ph);
             let steps = format!(
@@ -427,9 +441,9 @@ pub fn gen_chem_ph_buffer_ksp(id: u64, tier: u8, rng: &mut SplitMix64) -> Option
             ))
         }
         2 => {
-            let pka = 3.5 + (rng.range_i64(0, 6) as f64) * 0.4;
-            let acid_m = (rng.range_i64(10, 40) as f64) / 100.0;
-            let base_m = (rng.range_i64(10, 40) as f64) / 100.0;
+            let pka = 2.0 + (rng.range_i64(0, 180) as f64) * 0.05;
+            let acid_m = (rng.range_i64(5, 200) as f64) / 100.0;
+            let base_m = (rng.range_i64(5, 200) as f64) / 100.0;
             let ph = buffer_ph(pka, acid_m, base_m).ok()?;
             let ans = format!("{ph:.2}");
             let steps = format!(
@@ -453,8 +467,9 @@ pub fn gen_chem_ph_buffer_ksp(id: u64, tier: u8, rng: &mut SplitMix64) -> Option
         _ => {
             const STOICH: [(u32, u32); 6] = [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1), (2, 3)];
             let (m, n) = *rng.choose(&STOICH);
-            let exp = rng.range_i64(6, 12);
-            let ksp = 1.6 * 10.0_f64.powi(-(exp as i32));
+            let ksp_mant = (rng.range_i64(10, 99) as f64) / 10.0;
+            let exp = rng.range_i64(5, 28);
+            let ksp = ksp_mant * 10.0_f64.powi(-(exp as i32));
             let s = molar_solubility_ksp(ksp, m, n).ok()?;
             let ans = format!("{s:.3e} M");
             let coeff = m.pow(m) * n.pow(n);

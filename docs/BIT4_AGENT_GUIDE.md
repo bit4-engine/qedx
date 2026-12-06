@@ -150,24 +150,27 @@ Each line produced by `--format jsonl` (or `qedx.generate_samples(...)`) has sch
 }
 ```
 
-Each streaming directory writes `manifest.json`:
+Each streaming directory writes `manifest.json` (real observed 2M-token `--format textbook --no-tir --curriculum balanced` benchmark at **12.02M tok/s**):
 
 ```json
 {
-  "total_samples": 24822,
-  "total_approx_tokens": 2000060,
-  "elapsed_secs": 0.357,
-  "tokens_per_sec": 5598970.0,
-  "dedup_rejects": 7484,
+  "total_samples": 24167,
+  "total_approx_tokens": 2000058,
+  "elapsed_secs": 0.166,
+  "tokens_per_sec": 12021626.3,
+  "dedup_rejects": 2210,
   "quota_rejects": 0,
+  "dedup_rejects_by_family": {"chem_balance_dense": 705, "phys_dimcheck": 169, "algebraic_equiv_judge": 147, "...": 0},
   "shards": ["shard_00000.txt.zst", "shard_00001.txt.zst"],
-  "by_domain": {"chemistry": 3741, "math": 14635, "physics": 6446},
-  "by_tier": {"tier_1": 3180, "tier_2": 7291, "tier_3": 7689, "tier_4": 4388, "tier_5": 2274},
-  "by_answer_style": {"boxed": 4512, "labeled": 10184, "natural": 10126},
-  "by_style": {"backtrack": 489, "direct_cot": 21242, "...": 0},
-  "by_family": {"partial_fractions": 742, "...": 0}
+  "by_domain": {"chemistry": 3678, "math": 14564, "physics": 5925},
+  "by_tier": {"tier_1": 1833, "tier_2": 8193, "tier_3": 8926, "tier_4": 4412, "tier_5": 803},
+  "by_answer_style": {"boxed": 4394, "labeled": 9891, "natural": 9882},
+  "by_style": {"backtrack": 531, "direct_cot": 20547, "multi_path": 1621, "proof_and_refutation": 1128, "unsolvable": 340},
+  "by_family": {"phys_kinematics_energy": 1371, "chem_stoich_dense": 1015, "...": 0}
 }
 ```
+
+> **Large-Scale Dedup & Quota Behavior (`1B–2B` tokens)**: `QuotaTracker` maintains a 2-generation sliding window of 4M 64-bit prompt hashes (`2M` per generation) and logs per-family collisions in `dedup_rejects_by_family`. Finite-pool families (`chem_balance_dense` capped at `450`, `phys_dimcheck` capped at `300` when `est_samples > 10,000`) automatically freeze once exhausted so multi-million-sample runs never spin on finite reaction/equation pools.
 
 ---
 
@@ -176,15 +179,31 @@ Each streaming directory writes `manifest.json`:
 Use `qedx-cli filter` to clean and score external natural-language STEM corpora (`.jsonl` or `.jsonl.zst`) with Rayon parallelism before adding them into Bit4's natural-language/STEM mix.
 
 ```bash
+# Always audit the first 1,000 rows of any external dataset before a full multi-million-row pass:
+./target/release/qedx-cli filter \
+  --input ./data/external_stem.jsonl.zst \
+  --out-pass /tmp/audit_pass.jsonl \
+  --out-reject /tmp/audit_rej.jsonl \
+  --prose-steps extract \
+  --min-prm 0.85 \
+  --reject-first-error \
+  --max-records 1000
+
+# Full streaming run once ParseFailure rate is verified low:
 ./target/release/qedx-cli filter \
   --input ./data/external_stem.jsonl.zst \
   --out-pass ./data/katman_b_pass.jsonl.zst \
   --out-reject ./data/katman_b_reject.jsonl.zst \
+  --prose-steps extract \
   --min-prm 0.85 \
   --reject-first-error
 ```
 
-Optional cap for quick audits: `--max-records 100000`.
+### `--prose-steps` Modes (Handling FineMath / GSM8K Natural-Language Traces)
+External open datasets commonly mix English explanations with equations (e.g. `"Subtract 4 from both sides to get 2*x = 6."`). Choose `--prose-steps`:
+- **`extract` (default)**: Runs `extract_math_from_step` (checks pure math, `$...$`/`\(...\)` LaTeX spans, prose connectors `"to get"`/`"gives"`/`"therefore"`/`":"`, and embedded `LHS = RHS` equations, rejecting plain English words). If `>= 2` symbolic steps are extracted, runs full 3-axis PRM verification; if a trace is pure prose (`< 2` extractable math steps), increments `prose_steps_skipped` and still enforces `AnswerMismatch` + `ConservationViolation` instead of dropping valid English reasoning as `ParseFailure`.
+- **`strict`**: Passes raw `steps[i]` directly to `score_math_steps` (recommended for clean symbolic traces).
+- **`skip`**: Skips step-level PRM and enforces only answer equivalence + chemistry conservation.
 
 ### Input JSONL Fields Recognized
 `filter_dataset` inspects each JSON line for:
@@ -228,13 +247,18 @@ Given `steps = [s_0, s_1, ..., s_k]`, `score_math_steps` evaluates every adjacen
 - **`bridgeability`** (`0.4`..`1.0`): Step jump size penalty based on `|ast_size(s_i) - ast_size(s_{i+1})|`.
 
 `overall_score` formula:
+- If `steps.len() < 2`: `overall_score = 0.0` (zero free PRM credit when no reasoning transition exists).
 - If `first_error_step` is `Some(idx)` (`soundness < 0.5`): `overall_score = idx / num_transitions` (prefix credit).
-- If all transitions are sound: `mean(0.7 * soundness + 0.2 * progress + 0.1 * bridgeability)`.
+- If all transitions are sound: `mean(transition_score)` where `PrmErrorKind::NoProgress` transitions (`x = x`, repeated steps) score **`0.0`** and real transitions score `0.7 * soundness + 0.2 * progress + 0.1 * bridgeability`.
 
 Possible `error_kind` strings:
 `"None"`, `"AlgebraicMismatch"`, `"UnitMismatch"`, `"ConservationViolation"`, `"DomainDropped"`, `"ExtraneousRoot"`, `"ParseFailure"`, `"NoProgress"`.
 
-### 4.3 Example Bit4 RLVR Reward + Online Mining Loop
+### 4.3 Example Bit4 RLVR Reward + Online Mining Loop (GRPO-Safe)
+
+> **Critical anti-reward-hacking rules**:
+> 1. **Never default `prm_score = 1.0` when `len(reasoning_steps) < 2`** — otherwise GRPO learns within ~50 updates to delete all intermediate reasoning steps to collect free `0.30` reward on wrong answers. Default is `0.0`.
+> 2. **Cap partial PRM credit on wrong answers** (`min(0.15, 0.2 * effective_prm)`) so wrong guesses with a couple of plausible opening lines never rival correct answers.
 
 ```python
 import qedx
@@ -254,25 +278,33 @@ def compute_bit4_reward(
     else:
         outcome_ok = qedx.is_equiv(model_answer, ground_truth)
 
-    outcome_reward = 1.0 if outcome_ok else 0.0
-
-    # 2. Process reward shaping (PRM)
-    prm_score = 1.0
+    # 2. Process reward shaping (PRM) — NEVER award free credit without >= 2 genuine steps
+    effective_prm = 0.0
     first_err = None
     err_kind = "None"
     if reasoning_steps and len(reasoning_steps) >= 2:
         prm = qedx.score_prm(reasoning_steps)
-        prm_score = prm["overall_score"]
         first_err = prm["first_error_step"]
         if first_err is not None and first_err < len(prm["steps"]):
             err_kind = prm["steps"][first_err]["error_kind"]
+        # Guard against padding / no-op transitions (already zeroed in qedx >= v0.5, reinforced here)
+        has_real_progress = any(
+            s["soundness"] >= 0.5 and s["progress"] > 0.2 and s["error_kind"] != "NoProgress"
+            for s in prm["steps"]
+        )
+        if has_real_progress:
+            effective_prm = float(prm["overall_score"])
 
-    # Composite GRPO/PPO reward: reward correct final answer + valid reasoning prefix
-    total_reward = 0.7 * outcome_reward + 0.3 * prm_score
+    # 3. Anti-reward-hacking GRPO composite score in [0.0, 1.0]
+    if outcome_ok:
+        total_reward = 0.70 + 0.30 * effective_prm
+    else:
+        total_reward = min(0.15, 0.20 * effective_prm)
+
     return {
         "reward": total_reward,
         "outcome_ok": outcome_ok,
-        "prm_score": prm_score,
+        "prm_score": effective_prm,
         "first_error_step": first_err,
         "error_kind": err_kind,
     }

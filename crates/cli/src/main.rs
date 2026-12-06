@@ -16,6 +16,7 @@ use qedx_core::linalg::{LinearSolution, solve_linear_system};
 use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FilterConfig, GenConfig, OutputFormat,
     StreamGenConfig, TraceMode, filter_dataset, generate_batch_with, generate_stream,
+    ProseStepsMode,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, format_step_graph, parse_expr};
 use qedx_phys::{
@@ -56,7 +57,7 @@ fn print_usage() {
          \tqedx-cli equiv \"<lhs>\" \"<rhs>\" [--qty] [--rel-tol <f64>]\n\
          \tqedx-cli prm \"<step1> || <step2> || ...\"\n\
          \tqedx-cli gen --count <N> [--seed <u64>] [--shard <u32>] [--domain math|phys|chem|mixed] [--format textbook|chatml|jsonl] [--no-tir|--tir] [--curriculum pretrain|balanced|hard] [--out-dir <dir> --target-tokens <T> --shard-tokens <S> --compress zstd|none]\n\
-         \tqedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error]\n\
+         \tqedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error] [--prose-steps extract|strict|skip] [--max-records <N>]\n\
          \tqedx-cli tir \"<cmd1>; <cmd2>\""
     );
 }
@@ -781,8 +782,13 @@ fn run_gen(args: &[String]) {
                 } else {
                     100.0 * (boxed_cnt as f64) / (m.total_samples as f64)
                 };
+                let top_dup = m
+                    .dedup_rejects_by_family
+                    .iter()
+                    .max_by_key(|(_, v)| *v)
+                    .map_or_else(|| String::from("none"), |(k, v)| format!("{k}:{v}"));
                 println!(
-                    "stream done: samples={} approx_tokens={} shards={} elapsed={:.2}s ({:.0} tok/s) boxed={:.1}% dedup_rej={} quota_rej={}",
+                    "stream done: samples={} approx_tokens={} shards={} elapsed={:.2}s ({:.0} tok/s) boxed={:.1}% dedup_rej={} (top={}) quota_rej={}",
                     m.total_samples,
                     m.total_approx_tokens,
                     m.shards.len(),
@@ -790,6 +796,7 @@ fn run_gen(args: &[String]) {
                     m.tokens_per_sec,
                     boxed_pct,
                     m.dedup_rejects,
+                    top_dup,
                     m.quota_rejects
                 );
             }
@@ -840,6 +847,7 @@ fn run_filter(args: &[String]) {
     let mut min_prm = 0.85_f64;
     let mut reject_first_error = false;
     let mut max_records: Option<usize> = None;
+    let mut prose_steps_mode = ProseStepsMode::Extract;
 
     let mut i = 0;
     while i < args.len() {
@@ -865,6 +873,18 @@ fn run_filter(args: &[String]) {
                 i += 1;
                 max_records = args.get(i).and_then(|s| s.parse().ok());
             }
+            "--prose-steps" => {
+                i += 1;
+                prose_steps_mode = match args.get(i).map(String::as_str) {
+                    Some("strict") => ProseStepsMode::Strict,
+                    Some("extract") => ProseStepsMode::Extract,
+                    Some("skip") => ProseStepsMode::Skip,
+                    _ => {
+                        eprintln!("--prose-steps must be extract, strict, or skip");
+                        process::exit(2);
+                    }
+                };
+            }
             other => {
                 eprintln!("Unknown filter option: {other}");
                 process::exit(2);
@@ -875,7 +895,7 @@ fn run_filter(args: &[String]) {
 
     let (Some(input_path), Some(out_pass)) = (input_path, out_pass) else {
         eprintln!(
-            "Usage: qedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error]"
+            "Usage: qedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error] [--prose-steps extract|strict|skip] [--max-records <N>]"
         );
         process::exit(2);
     };
@@ -887,14 +907,16 @@ fn run_filter(args: &[String]) {
         min_prm,
         reject_first_error,
         max_records,
+        prose_steps_mode,
     };
     match filter_dataset(&cfg) {
         Ok(rep) => {
             println!(
-                "filter done: total={} passed={} rejected={} elapsed={:.2}s reasons={:?}",
+                "filter done: total={} passed={} rejected={} prose_skipped={} elapsed={:.2}s reasons={:?}",
                 rep.total_records,
                 rep.passed_records,
                 rep.rejected_records,
+                rep.prose_steps_skipped,
                 rep.elapsed_secs,
                 rep.reject_reasons
             );

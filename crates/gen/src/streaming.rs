@@ -24,6 +24,7 @@ pub struct StreamManifest {
     pub tokens_per_sec: f64,
     pub dedup_rejects: u64,
     pub quota_rejects: u64,
+    pub dedup_rejects_by_family: BTreeMap<String, u64>,
     pub by_domain: BTreeMap<String, u64>,
     pub by_family: BTreeMap<String, u64>,
     pub by_tier: BTreeMap<u8, u64>,
@@ -86,7 +87,11 @@ pub fn generate_stream(cfg: &StreamGenConfig) -> io::Result<StreamManifest> {
 
     let est_samples = (cfg.target_tokens / 110).max(1_000);
     let max_per_bucket = (est_samples / 45).max(1_000);
-    let mut tracker = QuotaTracker::new(max_per_bucket, 2_000_000);
+    let mut tracker = QuotaTracker::new(max_per_bucket, 4_000_000);
+    if est_samples > 10_000 {
+        tracker.set_family_cap("chem_balance_dense", 450);
+        tracker.set_family_cap("phys_dimcheck", 300);
+    }
 
     let chunk_size = cfg.chunk_size.clamp(64, 65_536);
     let diff = DifficultyVec {
@@ -201,6 +206,11 @@ pub fn generate_stream(cfg: &StreamGenConfig) -> io::Result<StreamManifest> {
         tokens_per_sec,
         dedup_rejects: tracker.dedup_rejects,
         quota_rejects: tracker.quota_rejects,
+        dedup_rejects_by_family: tracker
+            .dedup_rejects_by_family
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
         by_domain: tracker.by_domain.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         by_family: tracker.by_family.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         by_tier: tracker.by_tier,
@@ -239,13 +249,14 @@ fn write_manifest_json(path: &PathBuf, m: &StreamManifest) -> io::Result<()> {
         .map(|s| format!("\"{}\"", json_escape(s)))
         .collect();
     let body = format!(
-        "{{\n  \"total_samples\": {},\n  \"total_approx_tokens\": {},\n  \"elapsed_secs\": {:.3},\n  \"tokens_per_sec\": {:.1},\n  \"dedup_rejects\": {},\n  \"quota_rejects\": {},\n  \"shards\": [{}],\n  \"by_domain\": {},\n  \"by_tier\": {},\n  \"by_answer_style\": {},\n  \"by_style\": {},\n  \"by_family\": {}\n}}\n",
+        "{{\n  \"total_samples\": {},\n  \"total_approx_tokens\": {},\n  \"elapsed_secs\": {:.3},\n  \"tokens_per_sec\": {:.1},\n  \"dedup_rejects\": {},\n  \"quota_rejects\": {},\n  \"dedup_rejects_by_family\": {},\n  \"shards\": [{}],\n  \"by_domain\": {},\n  \"by_tier\": {},\n  \"by_answer_style\": {},\n  \"by_style\": {},\n  \"by_family\": {}\n}}\n",
         m.total_samples,
         m.total_approx_tokens,
         m.elapsed_secs,
         m.tokens_per_sec,
         m.dedup_rejects,
         m.quota_rejects,
+        fmt_map_str(&m.dedup_rejects_by_family),
         shards_json.join(", "),
         fmt_map_str(&m.by_domain),
         fmt_map_u8(&m.by_tier),

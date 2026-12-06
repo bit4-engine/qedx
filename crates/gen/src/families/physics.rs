@@ -284,12 +284,21 @@ pub fn gen_phys_fluids_em(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Syn
     match rng.next_u64() % 3 {
         0 => {
             let p0 = ExactRat::from_i64(101_325);
-            let rho = ExactRat::from_i64(1000);
+            const LIQUIDS: [(&str, i64); 5] = [
+                ("water", 1000),
+                ("seawater", 1025),
+                ("olive oil", 920),
+                ("glycerin", 1260),
+                ("ethanol", 789),
+            ];
+            let (liq, rho_i) = *rng.choose(&LIQUIDS);
+            let rho = ExactRat::from_i64(rho_i);
             let g = ExactRat::new(qedx_core::ExactInt::from_i64(98), qedx_core::ExactInt::from_i64(10), &mut budget).ok()?;
-            let h = ExactRat::from_i64(rng.range_i64(2, 40));
+            let h = ExactRat::from_i64(rng.range_i64(2, 400));
             let p = hydrostatic_pressure(&p0, &rho, &g, &h, &mut budget).ok()?;
-            let ans = format!("{p} Pa");
-            let steps = format!("P = P0 + rho * g * h = 101325 + 1000 * 9.8 * {h} = {p} Pa");
+            let p_disp = fmt_rat_with_decimal(&p);
+            let ans = format!("{p_disp} Pa");
+            let steps = format!("P = P0 + rho * g * h = 101325 + {rho_i} * 9.8 * {h} = {p_disp} Pa");
             Some(build_sample(
                 id,
                 "physics",
@@ -298,16 +307,16 @@ pub fn gen_phys_fluids_em(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Syn
                 TraceStyle::DirectCoT,
                 0,
                 vec![String::from("physics"), String::from("fluids")],
-                format!("Calculate absolute hydrostatic pressure at depth {h} m in water (rho = 1000 kg/m^3, g = 9.8 m/s^2, P0 = 101325 Pa)."),
+                format!("Calculate absolute hydrostatic pressure at depth {h} m in {liq} (rho = {rho_i} kg/m^3, g = 9.8 m/s^2, P0 = 101325 Pa)."),
                 steps,
                 ans,
                 rng,
             ))
         }
         1 => {
-            let c_uf = rng.range_i64(2, 50);
+            let c_uf = rng.range_i64(2, 2000);
             let c = ExactRat::new(qedx_core::ExactInt::from_i64(c_uf), qedx_core::ExactInt::from_i64(1_000_000), &mut budget).ok()?;
-            let v = ExactRat::from_i64(rng.range_i64(5, 40));
+            let v = ExactRat::from_i64(rng.range_i64(5, 400));
             let u = capacitor_energy(&c, &v, &mut budget).ok()?;
             let u_disp = fmt_rat_with_decimal(&u);
             let ans = format!("{u_disp} J");
@@ -330,7 +339,7 @@ pub fn gen_phys_fluids_em(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Syn
             ))
         }
         _ => {
-            let v_cm3 = rng.range_i64(100, 1500);
+            let v_cm3 = rng.range_i64(50, 9500);
             let vol = ExactRat::new(qedx_core::ExactInt::from_i64(v_cm3), qedx_core::ExactInt::from_i64(1_000_000), &mut budget).ok()?;
             let rho = ExactRat::from_i64(1000);
             let g = ExactRat::new(qedx_core::ExactInt::from_i64(98), qedx_core::ExactInt::from_i64(10), &mut budget).ok()?;
@@ -363,9 +372,9 @@ pub fn gen_phys_ode(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synthetic
     let mut budget = Budget::default_native();
     match rng.next_u64() % 3 {
         0 => {
-            let r = ExactRat::from_i64(rng.range_i64(1, 10));
-            let l = ExactRat::from_i64(rng.range_i64(1, 5));
-            let c = ExactRat::from_i64(rng.range_i64(1, 5));
+            let r = ExactRat::from_i64(rng.range_i64(1, 90));
+            let l = ExactRat::from_i64(rng.range_i64(1, 45));
+            let c = ExactRat::from_i64(rng.range_i64(1, 35));
             let res = classify_rlc(&r, &l, &c, &mut budget).ok()?;
             let ans = format!("{:?}", res.damping);
             let steps = format!(
@@ -389,9 +398,9 @@ pub fn gen_phys_ode(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synthetic
             ))
         }
         1 => {
-            let r = ExactRat::from_i64(rng.range_i64(2, 12));
-            let c = ExactRat::from_i64(rng.range_i64(1, 6));
-            let v0 = ExactRat::from_i64(rng.range_i64(5, 24));
+            let r = ExactRat::from_i64(rng.range_i64(2, 90));
+            let c = ExactRat::from_i64(rng.range_i64(1, 45));
+            let v0 = ExactRat::from_i64(rng.range_i64(5, 240));
             let mut arena = ExprArena::new();
             let t_sym = arena.intern_sym("t");
             let sol = solve_rc_charging(&mut arena, &r, &c, &v0, t_sym, &mut budget).ok()?;
@@ -424,10 +433,10 @@ pub fn gen_phys_ode(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synthetic
             ))
         }
         _ => {
-            let k_mult = rng.range_i64(1, 5);
-            let m = ExactRat::from_i64(rng.range_i64(1, 4));
+            let k_mult = rng.range_i64(1, 20);
+            let m = ExactRat::from_i64(rng.range_i64(1, 40));
             let k = m.mul(&ExactRat::from_i64(k_mult * k_mult), &mut budget).ok()?;
-            let x0 = ExactRat::from_i64(rng.range_i64(1, 6));
+            let x0 = ExactRat::from_i64(rng.range_i64(1, 50));
             let v0 = ExactRat::from_i64(0);
             let mut arena = ExprArena::new();
             let t_sym = arena.intern_sym("t");
@@ -468,71 +477,123 @@ pub fn gen_phys_units_dense(
     let mut budget = Budget::default_native();
     match rng.next_u64() % 3 {
         0 => {
-            // km/h -> m/s -> distance or speed
-            let mult = rng.range_i64(1, 12);
-            let kmh = 18 * mult;
-            let u_from = lookup_unit("km/h", &mut budget).ok()?;
-            let u_to = lookup_unit("m/s", &mut budget).ok()?;
-            let ms = convert_rat(&ExactRat::from_i64(kmh), &u_from, &u_to, &mut budget).ok()?;
-            let ans = format!("{ms} m/s");
-            let use_tir = trace_mode == TraceMode::Tir && diff_cfg.include_tir && rng.chance(25);
-            let (style, steps) = if use_tir {
-                (TraceStyle::Tir, format!("<c>convert({kmh}, km/h, m/s)</c><r>{ans}</r>"))
+            if rng.chance(60) {
+                let kmh = rng.range_i64(2, 900);
+                let u_from = lookup_unit("km/h", &mut budget).ok()?;
+                let u_to = lookup_unit("m/s", &mut budget).ok()?;
+                let ms = convert_rat(&ExactRat::from_i64(kmh), &u_from, &u_to, &mut budget).ok()?;
+                let ms_disp = fmt_rat_with_decimal(&ms);
+                let ans = format!("{ms_disp} m/s");
+                let use_tir = trace_mode == TraceMode::Tir && diff_cfg.include_tir && rng.chance(25);
+                let (style, steps) = if use_tir {
+                    (TraceStyle::Tir, format!("<c>convert({kmh}, km/h, m/s)</c><r>{ans}</r>"))
+                } else {
+                    (
+                        TraceStyle::DirectCoT,
+                        format!(
+                            "{kmh} km/h * (1000 m / 1 km) * (1 h / 3600 s) = {kmh} * (5 / 18) m/s = {ans}"
+                        ),
+                    )
+                };
+                Some(build_sample(
+                    id,
+                    "physics",
+                    "phys_units_dense",
+                    1,
+                    style,
+                    0,
+                    vec![String::from("units"), String::from("simplify")],
+                    format!("Convert {kmh} km/h to m/s with unit cancellation steps."),
+                    steps,
+                    ans,
+                    rng,
+                ))
             } else {
-                (
+                let ms = rng.range_i64(1, 350);
+                let u_from = lookup_unit("m/s", &mut budget).ok()?;
+                let u_to = lookup_unit("km/h", &mut budget).ok()?;
+                let kmh = convert_rat(&ExactRat::from_i64(ms), &u_from, &u_to, &mut budget).ok()?;
+                let kmh_disp = fmt_rat_with_decimal(&kmh);
+                let ans = format!("{kmh_disp} km/h");
+                let steps = format!(
+                    "{ms} m/s * (1 km / 1000 m) * (3600 s / 1 h) = {ms} * (18 / 5) km/h = {ans}"
+                );
+                Some(build_sample(
+                    id,
+                    "physics",
+                    "phys_units_dense",
+                    1,
                     TraceStyle::DirectCoT,
-                    format!(
-                        "{kmh} km/h * (1000 m / 1 km) * (1 h / 3600 s) = {kmh} * (1000 / 3600) m/s = {kmh} * (5 / 18) m/s = {ans}"
-                    ),
-                )
-            };
-            Some(build_sample(
-                id,
-                "physics",
-                "phys_units_dense",
-                1,
-                style,
-                0,
-                vec![String::from("units"), String::from("simplify")],
-                format!("Convert {kmh} km/h to m/s with unit cancellation steps."),
-                steps,
-                ans,
-                rng,
-            ))
+                    3,
+                    vec![String::from("units"), String::from("simplify")],
+                    format!("Convert {ms} m/s to km/h with exact unit cancellation."),
+                    steps,
+                    ans,
+                    rng,
+                ))
+            }
         }
         1 => {
-            // Celsius <-> Fahrenheit exact affine scale conversion
-            let c_temp = rng.range_i64(-40, 150);
-            let u_c = lookup_unit("C", &mut budget).ok()?;
-            let u_f = lookup_unit("F", &mut budget).ok()?;
-            let f_val = convert_rat(&ExactRat::from_i64(c_temp), &u_c, &u_f, &mut budget).ok()?;
-            let ans = format!("{f_val} F");
-            let steps = format!(
-                "F = (9/5)*C + 32\n\
-                 F = (9/5)*({c_temp}) + 32 = {ans}"
-            );
-            Some(build_sample(
-                id,
-                "physics",
-                "phys_units_dense",
-                1,
-                TraceStyle::DirectCoT,
-                1,
-                vec![String::from("units"), String::from("temperature")],
-                format!("Convert {c_temp} °C exactly to degrees Fahrenheit."),
-                steps,
-                ans,
-                rng,
-            ))
+            let c_temp = rng.range_i64(-120, 1500);
+            if rng.chance(55) {
+                let u_c = lookup_unit("C", &mut budget).ok()?;
+                let u_f = lookup_unit("F", &mut budget).ok()?;
+                let f_val = convert_rat(&ExactRat::from_i64(c_temp), &u_c, &u_f, &mut budget).ok()?;
+                let f_disp = fmt_rat_with_decimal(&f_val);
+                let ans = format!("{f_disp} F");
+                let steps = format!(
+                    "F = (9/5)*C + 32\n\
+                     F = (9/5)*({c_temp}) + 32 = {ans}"
+                );
+                Some(build_sample(
+                    id,
+                    "physics",
+                    "phys_units_dense",
+                    1,
+                    TraceStyle::DirectCoT,
+                    1,
+                    vec![String::from("units"), String::from("temperature")],
+                    format!("Convert {c_temp} °C exactly to degrees Fahrenheit."),
+                    steps,
+                    ans,
+                    rng,
+                ))
+            } else {
+                let u_c = lookup_unit("C", &mut budget).ok()?;
+                let u_k = lookup_unit("K", &mut budget).ok()?;
+                let k_val = convert_rat(&ExactRat::from_i64(c_temp), &u_c, &u_k, &mut budget).ok()?;
+                let k_disp = fmt_rat_with_decimal(&k_val);
+                let ans = format!("{k_disp} K");
+                let steps = format!("T(K) = T(°C) + 273.15 = {c_temp} + 273.15 = {ans}");
+                Some(build_sample(
+                    id,
+                    "physics",
+                    "phys_units_dense",
+                    1,
+                    TraceStyle::DirectCoT,
+                    4,
+                    vec![String::from("units"), String::from("temperature")],
+                    format!("Convert {c_temp} °C exactly to Kelvin (K)."),
+                    steps,
+                    ans,
+                    rng,
+                ))
+            }
         }
         _ => {
-            // kJ <-> J <-> kWh / MW*s / MPa -> Pa
-            let val = rng.range_i64(2, 45);
-            let u_from = lookup_unit("kJ", &mut budget).ok()?;
-            let u_to = lookup_unit("J", &mut budget).ok()?;
-            let j_val = convert_rat(&ExactRat::from_i64(val), &u_from, &u_to, &mut budget).ok()?;
-            let ans = format!("{j_val} J");
-            let steps = format!("1 kJ = 1000 J => {val} kJ * (1000 J / 1 kJ) = {ans}");
+            const SCALES: [(&str, &str, i64); 4] = [
+                ("kJ", "J", 1000),
+                ("MJ", "kJ", 1000),
+                ("kPa", "Pa", 1000),
+                ("MPa", "kPa", 1000),
+            ];
+            let (from_u, to_u, factor) = *rng.choose(&SCALES);
+            let val = rng.range_i64(2, 5000);
+            let u_from = lookup_unit(from_u, &mut budget).ok()?;
+            let u_to = lookup_unit(to_u, &mut budget).ok()?;
+            let out_val = convert_rat(&ExactRat::from_i64(val), &u_from, &u_to, &mut budget).ok()?;
+            let ans = format!("{out_val} {to_u}");
+            let steps = format!("1 {from_u} = {factor} {to_u} => {val} {from_u} * ({factor} {to_u} / 1 {from_u}) = {ans}");
             Some(build_sample(
                 id,
                 "physics",
@@ -541,7 +602,7 @@ pub fn gen_phys_units_dense(
                 TraceStyle::DirectCoT,
                 2,
                 vec![String::from("units")],
-                format!("Express {val} kJ in base SI Joules (J)."),
+                format!("Express {val} {from_u} in {to_u}."),
                 steps,
                 ans,
                 rng,
@@ -576,15 +637,25 @@ pub fn gen_phys_dimcheck(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synt
     ];
     let is_valid = rng.chance(55);
     let eq = if is_valid {
-        String::from(*rng.choose(&VALID_EQS))
+        let base = *rng.choose(&VALID_EQS);
+        let k = rng.range_i64(1, 20);
+        if k == 1 {
+            String::from(base)
+        } else {
+            let (lhs, rhs) = base.split_once(" = ")?;
+            format!("{lhs} = {k} * ({rhs})")
+        }
     } else {
-        let p = rng.range_i64(1, 5);
-        match rng.next_u64() % 5 {
+        let p = rng.range_i64(1, 12);
+        match rng.next_u64() % 8 {
             0 => format!("F = m * v^{p}"),
             1 => format!("E = m * a^{p}"),
             2 => format!("P = m * v^{p}"),
             3 => format!("p = F * h^{p}"),
-            _ => format!("F = P * h^{p}"),
+            4 => format!("F = P * h^{p}"),
+            5 => format!("E = F * v^{p}"),
+            6 => format!("a = v * h^{p}"),
+            _ => format!("p = E * h^{p}"),
         }
     };
 

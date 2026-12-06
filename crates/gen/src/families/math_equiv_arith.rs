@@ -331,35 +331,52 @@ pub fn gen_radical_exponent_norm(
 ) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
     if rng.chance(55) {
-        let sq = rng.range_i64(2, 35);
-        let sf = *rng.choose(&[2i64, 3, 5, 6, 7, 10, 11, 13, 14, 15, 17, 19, 21, 22, 26, 30]);
+        let sq = rng.range_i64(2, 120);
+        let sf = *rng.choose(&[
+            2i64, 3, 5, 6, 7, 10, 11, 13, 14, 15, 17, 19, 21, 22, 23, 26, 29, 30, 31, 33, 34, 35,
+            37, 38, 39,
+        ]);
+        let outer_c = rng.range_i64(1, 12);
         let rad = sq * sq * sf;
-        let ans = format!("{sq}*sqrt({sf})");
-        if !is_equiv_str(&format!("sqrt({rad})"), &ans, &mut budget).equivalent {
+        let ans = format!("{}*sqrt({sf})", outer_c * sq);
+        let prompt_expr = if outer_c == 1 {
+            format!("sqrt({rad})")
+        } else {
+            format!("{outer_c}*sqrt({rad})")
+        };
+        if !is_equiv_str(&prompt_expr, &ans, &mut budget).equivalent {
             return None;
         }
-        let steps = format!(
-            "Factor largest square out of {rad}: {rad} = {} * {sf} = {sq}^2 * {sf}\n\
-             sqrt({rad}) = sqrt({sq}^2) * sqrt({sf}) = {sq}*sqrt({sf})",
-            sq * sq
-        );
+        let steps = if outer_c == 1 {
+            format!(
+                "Factor largest square out of {rad}: {rad} = {} * {sf} = {sq}^2 * {sf}\n\
+                 sqrt({rad}) = sqrt({sq}^2) * sqrt({sf}) = {ans}",
+                sq * sq
+            )
+        } else {
+            format!(
+                "Factor largest square out of {rad}: {rad} = {} * {sf} = {sq}^2 * {sf}\n\
+                 {outer_c}*sqrt({rad}) = {outer_c} * {sq}*sqrt({sf}) = {ans}",
+                sq * sq
+            )
+        };
         Some(build_sample(
             id,
             "math",
             "radical_exponent_norm",
             tier.min(3),
             TraceStyle::DirectCoT,
-            0,
+            if outer_c == 1 { 0 } else { 2 },
             vec![String::from("radical"), String::from("simplify")],
-            format!("Simplify sqrt({rad}) to canonical radical form."),
+            format!("Simplify {prompt_expr} to canonical radical form."),
             steps,
             ans,
             rng,
         ))
     } else {
-        let base = rng.range_i64(2, 10);
-        let root_idx = rng.range_i64(2, 4);
-        let outer_pow = rng.range_i64(2, 6);
+        let base = rng.range_i64(2, 18);
+        let root_idx = rng.range_i64(2, 5);
+        let outer_pow = rng.range_i64(1, 7);
         let rad_base = base.checked_pow(root_idx as u32)?;
         let ans = base.checked_pow(outer_pow as u32)?;
         let expr = format!("{rad_base}^({outer_pow}/{root_idx})");

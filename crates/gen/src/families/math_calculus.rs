@@ -150,9 +150,9 @@ pub fn gen_integrate_dense(
     let mut budget = Budget::default_native();
     let v = pick_var(rng);
     let sym = arena.intern_sym(v);
-    let a = rng.range_i64(2, 6);
-    let b = rng.range_i64(1, 5);
-    let k = rng.range_i64(1, 3);
+    let a = rng.range_i64(2, 25);
+    let b = rng.range_i64(1, 25);
+    let k = rng.range_i64(1, 5);
 
     let tpl = (rng.next_u64() % 6) as u16;
     let bv = fmt_linear(b, 0, v);
@@ -268,8 +268,8 @@ pub fn gen_limit_lhopital_dense(
     let mut budget = Budget::default_native();
     let v = pick_var(rng);
     let sym = arena.intern_sym(v);
-    let a = rng.range_i64(2, 8);
-    let b = rng.range_i64(1, 6);
+    let a = rng.range_i64(2, 40);
+    let b = rng.range_i64(1, 35);
 
     let tpl = (rng.next_u64() % 3) as u16;
     let bv = fmt_linear(b, 0, v);
@@ -330,14 +330,24 @@ pub fn gen_taylor_dense(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synth
     let mut budget = Budget::default_native();
     let v = pick_var(rng);
     let sym = arena.intern_sym(v);
-    let a = rng.range_i64(1, 4);
+    let a = if rng.chance(65) {
+        rng.range_i64(1, 15)
+    } else {
+        -rng.range_i64(1, 15)
+    };
+    let scale = rng.range_i64(1, 12);
     let order = rng.range_i64(2, 4) as u32;
     let tpl = (rng.next_u64() % 3) as u16;
     let arg = fmt_linear(a, 0, v);
-    let expr_s = match tpl {
+    let base_fn = match tpl {
         0 => format!("exp({arg})"),
         1 => format!("sin({arg})"),
         _ => format!("cos({arg})"),
+    };
+    let expr_s = if scale == 1 {
+        base_fn
+    } else {
+        format!("{scale}*{base_fn}")
     };
     let expr = parse_expr(&expr_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
     let poly = taylor_series(&mut arena, expr, sym, &ExactRat::zero(), order, &mut budget).ok()?;
@@ -380,20 +390,29 @@ pub fn gen_numeric_quad_roots(
     let mut budget = Budget::default_native();
     let x = arena.intern_sym("x");
     if rng.chance(50) {
-        let a = rng.range_i64(1, 3);
-        let expr_s = format!("exp(-{a}*x^2)");
+        let a_t = rng.range_i64(2, 45);
+        let a_s = crate::format_helpers::fmt_exact_decimal(a_t, 10)?;
+        let kind = rng.next_u64() % 3;
+        let expr_s = match kind {
+            0 => format!("exp(-{a_s}*x^2)"),
+            1 => format!("sin({a_s}*x^2)"),
+            _ => format!("1/(1 + {a_s}*x^3)"),
+        };
         let expr = parse_expr(&expr_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
-        let b = rng.range_i64(1, 3) as f64;
-        let val = nintegrate_simpson(&arena, expr, x, 0.0, b, 1e-6, &mut budget).ok()?;
-        let h = b / 2.0;
-        let f0 = eval_expr_f64(&arena, expr, &[(x, 0.0)])?;
-        let fm = eval_expr_f64(&arena, expr, &[(x, h)])?;
-        let fb = eval_expr_f64(&arena, expr, &[(x, b)])?;
-        let coarse = (b / 6.0) * (f0 + 4.0 * fm + fb);
+        let lo_t = rng.range_i64(0, 15);
+        let hi_t = lo_t + rng.range_i64(5, 35);
+        let lo = (lo_t as f64) / 10.0;
+        let hi = (hi_t as f64) / 10.0;
+        let val = nintegrate_simpson(&arena, expr, x, lo, hi, 1e-6, &mut budget).ok()?;
+        let mid = 0.5 * (lo + hi);
+        let f0 = eval_expr_f64(&arena, expr, &[(x, lo)])?;
+        let fm = eval_expr_f64(&arena, expr, &[(x, mid)])?;
+        let fb = eval_expr_f64(&arena, expr, &[(x, hi)])?;
+        let coarse = ((hi - lo) / 6.0) * (f0 + 4.0 * fm + fb);
         let ans = format!("{val:.6}");
         let steps = format!(
-            "No elementary antiderivative for exp(-{a}*x^2); use Adaptive Simpson on [0, {b:.1}].\n\
-             Coarse 2-panel S([0, {b:.1}]) = ({b:.1}/6)*({f0:.4} + 4*{fm:.4} + {fb:.4}) = {coarse:.6}\n\
+            "No elementary closed form needed; use Adaptive Simpson on [{lo:.1}, {hi:.1}].\n\
+             Coarse 2-panel S([{lo:.1}, {hi:.1}]) = (({hi:.1} - {lo:.1})/6)*({f0:.4} + 4*{fm:.4} + {fb:.4}) = {coarse:.6}\n\
              Adaptive refinement to tol=1e-6 yields {ans}"
         );
         Some(build_sample(
@@ -402,24 +421,34 @@ pub fn gen_numeric_quad_roots(
             "numeric_simpson_roots",
             tier.max(4),
             TraceStyle::DirectCoT,
-            0,
+            kind as u16,
             vec![String::from("numeric"), String::from("nintegrate")],
-            format!("Approximate the definite integral of {expr_s} from x = 0 to {b:.1} to 6 decimal places."),
+            format!("Approximate the definite integral of {expr_s} from x = {lo:.1} to {hi:.1} to 6 decimal places."),
             steps,
             ans,
             rng,
         ))
     } else {
-        let k = rng.range_i64(1, 4);
-        let expr_s = format!("cos(x) - {k}*x");
+        let a = rng.range_i64(1, 20);
+        let k = rng.range_i64(1, 20);
+        let c = rng.range_i64(1, 60);
+        let kind = rng.next_u64() % 3;
+        let (expr_s, lo, hi) = match kind {
+            0 => (format!("cos({a}*x) - {k}*x"), 0.0_f64, 1.5_f64),
+            1 => (format!("exp(-{a}*x) - {k}*x"), 0.0_f64, 1.5_f64),
+            _ => (format!("x^3 + {a}*x - {c}"), 0.0_f64, 4.0_f64),
+        };
         let expr = parse_expr(&expr_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
-        let roots = nroots_interval(&arena, expr, x, 0.0, 1.0, 200, &mut budget).ok()?;
+        let f_lo = eval_expr_f64(&arena, expr, &[(x, lo)])?;
+        let f_hi = eval_expr_f64(&arena, expr, &[(x, hi)])?;
+        if f_lo * f_hi >= 0.0 {
+            return None;
+        }
+        let roots = nroots_interval(&arena, expr, x, lo, hi, 240, &mut budget).ok()?;
         let r = *roots.first()?;
         let ans = format!("{r:.6}");
-        let f0 = eval_expr_f64(&arena, expr, &[(x, 0.0)])?;
-        let f1 = eval_expr_f64(&arena, expr, &[(x, 1.0)])?;
         let steps = format!(
-            "Check bracket [0, 1]: f(0) = {f0:.4} > 0, f(1) = {f1:.4} < 0 -> sign change.\n\
+            "Check bracket [{lo:.1}, {hi:.1}]: f({lo:.1}) = {f_lo:.4}, f({hi:.1}) = {f_hi:.4} (opposite signs -> root exists).\n\
              Bisection narrows root to |f(x)| < 1e-12 -> x ≈ {ans}"
         );
         Some(build_sample(
@@ -428,9 +457,9 @@ pub fn gen_numeric_quad_roots(
             "numeric_simpson_roots",
             tier.max(4),
             TraceStyle::DirectCoT,
-            1,
+            (3 + kind) as u16,
             vec![String::from("numeric"), String::from("nroots")],
-            format!("Approximate the real root of {expr_s} = 0 in [0, 1] to 6 decimal places."),
+            format!("Approximate the real root of {expr_s} = 0 in [{lo:.1}, {hi:.1}] to 6 decimal places."),
             steps,
             ans,
             rng,

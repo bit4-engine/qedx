@@ -2,18 +2,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::config::SyntheticSample;
 
-/// Bounded-memory quota & deduplication controller enforcing `(family, difficulty_tier, template_id)` caps.
+/// Bounded-memory 2-generation sliding-window deduplication & `(family, difficulty_tier, template_id)` quota controller.
 #[derive(Debug)]
 pub struct QuotaTracker {
     pub max_per_bucket: u64,
-    pub max_seen_window: usize,
+    pub half_window: usize,
     bucket_counts: HashMap<(&'static str, u8, u16), u64>,
-    seen_hashes: HashSet<u64>,
+    family_caps: HashMap<&'static str, u64>,
+    cur_hashes: HashSet<u64>,
+    prev_hashes: HashSet<u64>,
     pub total_seen: u64,
     pub total_accepted: u64,
     pub total_tokens: u64,
     pub dedup_rejects: u64,
     pub quota_rejects: u64,
+    pub dedup_rejects_by_family: BTreeMap<&'static str, u64>,
     pub by_domain: BTreeMap<&'static str, u64>,
     pub by_family: BTreeMap<&'static str, u64>,
     pub by_tier: BTreeMap<u8, u64>,
@@ -25,14 +28,17 @@ impl QuotaTracker {
     pub fn new(max_per_bucket: u64, max_seen_window: usize) -> Self {
         Self {
             max_per_bucket: max_per_bucket.max(1),
-            max_seen_window: max_seen_window.max(1_024),
+            half_window: (max_seen_window / 2).max(512),
             bucket_counts: HashMap::new(),
-            seen_hashes: HashSet::new(),
+            family_caps: HashMap::new(),
+            cur_hashes: HashSet::new(),
+            prev_hashes: HashSet::new(),
             total_seen: 0,
             total_accepted: 0,
             total_tokens: 0,
             dedup_rejects: 0,
             quota_rejects: 0,
+            dedup_rejects_by_family: BTreeMap::new(),
             by_domain: BTreeMap::new(),
             by_family: BTreeMap::new(),
             by_tier: BTreeMap::new(),
@@ -41,16 +47,32 @@ impl QuotaTracker {
         }
     }
 
-    /// Decide whether `sample` passes verification, exact prompt dedup, and `(family, tier, template)` quota.
+    pub fn set_family_cap(&mut self, family: &'static str, max_count: u64) {
+        self.family_caps.insert(family, max_count);
+    }
+
+    /// Decide whether `sample` passes verification, exact prompt dedup, family cap, and `(family, tier, template)` quota.
     pub fn try_accept(&mut self, sample: &SyntheticSample) -> bool {
         self.total_seen += 1;
         if !sample.verified {
             return false;
         }
 
+        if let Some(&cap) = self.family_caps.get(sample.family) {
+            let fam_cnt = self.by_family.get(sample.family).copied().unwrap_or(0);
+            if fam_cnt >= cap {
+                self.quota_rejects += 1;
+                return false;
+            }
+        }
+
         let fp = prompt_fingerprint(&sample.prompt);
-        if self.seen_hashes.contains(&fp) {
+        if self.cur_hashes.contains(&fp) || self.prev_hashes.contains(&fp) {
             self.dedup_rejects += 1;
+            *self
+                .dedup_rejects_by_family
+                .entry(sample.family)
+                .or_insert(0) += 1;
             return false;
         }
 
@@ -62,10 +84,10 @@ impl QuotaTracker {
         }
         *bucket += 1;
 
-        if self.seen_hashes.len() >= self.max_seen_window {
-            self.seen_hashes.clear();
+        if self.cur_hashes.len() >= self.half_window {
+            self.prev_hashes = std::mem::take(&mut self.cur_hashes);
         }
-        self.seen_hashes.insert(fp);
+        self.cur_hashes.insert(fp);
 
         self.total_accepted += 1;
         self.total_tokens += u64::from(sample.approx_tokens);

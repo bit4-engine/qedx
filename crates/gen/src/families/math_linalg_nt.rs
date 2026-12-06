@@ -498,59 +498,97 @@ pub fn gen_nt_crt_xgcd_dioph(
 
 pub fn gen_combinatorics_prob(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
-    if rng.chance(50) {
-        let n = rng.range_i64(6, 14) as u32;
-        let k = rng.range_i64(2, 5) as u32;
-        let comb = combinations(n, k, &mut budget).ok()?;
-        let perm = permutations(n, k, &mut budget).ok()?;
-        let kfact = permutations(k, k, &mut budget).ok()?;
-        let ans = comb.to_string();
-        let steps = format!(
-            "Ordered selections P({n}, {k}) = {n}!/({}-{})! = {perm}\n\
-             Divide by {k}! = {kfact}: C({n}, {k}) = {perm} / {kfact} = {ans}",
-            n, k
-        );
-        Some(build_sample(
-            id,
-            "math",
-            "combinatorics_prob",
-            tier.min(3),
-            TraceStyle::DirectCoT,
-            0,
-            vec![String::from("combinatorics"), String::from("combinations")],
-            format!("How many distinct {k}-element subsets can be chosen from {n} items?"),
-            steps,
-            ans,
-            rng,
-        ))
-    } else {
-        let n = rng.range_i64(4, 7) as u32;
-        let k = rng.range_i64(1, i64::from(n - 1)) as u32;
-        let p_den = *rng.choose(&[3i64, 4, 5]);
-        let p_num = rng.range_i64(1, p_den - 1);
-        let p = ExactRat::new(ExactInt::from_i64(p_num), ExactInt::from_i64(p_den), &mut budget).ok()?;
-        let prob = qedx_core::binomial_prob(n, k, &p, &mut budget).ok()?;
-        let comb = combinations(n, k, &mut budget).ok()?;
-        let ans = prob.to_string();
-        let steps = format!(
-            "Ways = C({n}, {k}) = {comb}\n\
-             P(X = {k}) = {comb} * ({p_num}/{p_den})^{k} * ({}/{p_den})^{} = {ans}",
-            p_den - p_num,
-            n - k
-        );
-        Some(build_sample(
-            id,
-            "math",
-            "combinatorics_prob",
-            tier.clamp(2, 4),
-            TraceStyle::DirectCoT,
-            1,
-            vec![String::from("probability"), String::from("binomial")],
-            format!("In {n} independent Bernoulli trials with p = {p_num}/{p_den}, find the exact probability of {k} successes."),
-            steps,
-            ans,
-            rng,
-        ))
+    match rng.next_u64() % 3 {
+        0 => {
+            let n = rng.range_i64(6, 40) as u32;
+            let k = rng.range_i64(2, 9) as u32;
+            if k >= n {
+                return None;
+            }
+            let comb = combinations(n, k, &mut budget).ok()?;
+            let perm = permutations(n, k, &mut budget).ok()?;
+            let kfact = permutations(k, k, &mut budget).ok()?;
+            let ans = comb.to_string();
+            let steps = format!(
+                "Ordered selections P({n}, {k}) = {n}!/({}-{})! = {perm}\n\
+                 Divide by {k}! = {kfact}: C({n}, {k}) = {perm} / {kfact} = {ans}",
+                n, k
+            );
+            Some(build_sample(
+                id,
+                "math",
+                "combinatorics_prob",
+                tier.min(3),
+                TraceStyle::DirectCoT,
+                0,
+                vec![String::from("combinatorics"), String::from("combinations")],
+                format!("How many distinct {k}-element subsets can be chosen from {n} items?"),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        1 => {
+            let n = rng.range_i64(6, 25) as u32;
+            let k = rng.range_i64(2, 6) as u32;
+            if k >= n {
+                return None;
+            }
+            let perm = permutations(n, k, &mut budget).ok()?;
+            let ans = perm.to_string();
+            let factors: Vec<String> = ((n - k + 1)..=n).rev().map(|x| x.to_string()).collect();
+            let steps = format!(
+                "Ordered arrangements without repetition: P({n}, {k}) = {n}! / ({n} - {k})!\n\
+                 Multiply {} = {ans}",
+                factors.join(" * ")
+            );
+            Some(build_sample(
+                id,
+                "math",
+                "combinatorics_prob",
+                tier.min(3),
+                TraceStyle::DirectCoT,
+                1,
+                vec![String::from("combinatorics"), String::from("permutations")],
+                format!("How many ordered {k}-tuples of distinct elements can be formed from {n} items?"),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        _ => {
+            let n = rng.range_i64(4, 12) as u32;
+            let k = rng.range_i64(1, i64::from(n - 1)) as u32;
+            let p_den = rng.range_i64(3, 18);
+            let p_num = rng.range_i64(1, p_den - 1);
+            let p = ExactRat::new(ExactInt::from_i64(p_num), ExactInt::from_i64(p_den), &mut budget).ok()?;
+            let p_str = p.to_string();
+            let (pn_s, pd_s) = p_str.split_once('/').unwrap_or((&p_str, "1"));
+            let pn = pn_s.parse::<i64>().ok()?;
+            let pd = pd_s.parse::<i64>().ok()?;
+            let prob = qedx_core::binomial_prob(n, k, &p, &mut budget).ok()?;
+            let comb = combinations(n, k, &mut budget).ok()?;
+            let ans = prob.to_string();
+            let steps = format!(
+                "Ways = C({n}, {k}) = {comb}\n\
+                 P(X = {k}) = {comb} * ({pn}/{pd})^{k} * ({}/{pd})^{} = {ans}",
+                pd - pn,
+                n - k
+            );
+            Some(build_sample(
+                id,
+                "math",
+                "combinatorics_prob",
+                tier.clamp(2, 4),
+                TraceStyle::DirectCoT,
+                2,
+                vec![String::from("probability"), String::from("binomial")],
+                format!("In {n} independent Bernoulli trials with p = {pn}/{pd}, find the exact probability of {k} successes."),
+                steps,
+                ans,
+                rng,
+            ))
+        }
     }
 }
 

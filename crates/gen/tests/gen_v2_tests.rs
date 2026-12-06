@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader};
 
 use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FilterConfig, GenConfig, OutputFormat,
-    StreamGenConfig, TraceMode, filter_dataset, generate_batch_with, generate_stream,
+    ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset, generate_batch_with, generate_stream,
 };
 
 #[test]
@@ -147,6 +147,7 @@ fn layer_b_filter_gates_pass_and_reject_reasons() {
         min_prm: 0.80,
         reject_first_error: true,
         max_records: None,
+        prose_steps_mode: ProseStepsMode::Strict,
     })
     .unwrap();
 
@@ -162,6 +163,43 @@ fn layer_b_filter_gates_pass_and_reject_reasons() {
     let passed_lines: Vec<String> = BufReader::new(dec).lines().map(|l| l.unwrap()).collect();
     assert_eq!(passed_lines.len(), 2);
     assert!(passed_lines[0].contains("qedx_prm_score"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn layer_b_filter_extracts_math_from_prose_steps() {
+    let tmp = std::env::temp_dir().join(format!("qedx_filter_prose_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let in_path = tmp.join("prose_input.jsonl");
+    let pass_path = tmp.join("prose_pass.jsonl");
+    let rej_path = tmp.join("prose_rej.jsonl");
+
+    let input_data = concat!(
+        "{\"prompt\":\"Solve linear\",\"steps\":[\"Start with 2*x + 4 = 10.\",\"Subtract 4 from both sides to get 2*x = 6.\",\"Divide by 2: x = 3.\"],\"final_answer\":\"3\",\"reference\":\"3\"}\n",
+        "{\"prompt\":\"Prose algebra bug\",\"steps\":[\"Start with 2*x + 4 = 10.\",\"Subtract 4 to get 2*x = 14.\"],\"final_answer\":\"7\"}\n",
+        "{\"prompt\":\"Pure prose\",\"steps\":[\"First count the apples carefully.\",\"Then sum both baskets together.\"],\"final_answer\":\"12\",\"reference\":\"12\"}\n"
+    );
+    fs::write(&in_path, input_data).unwrap();
+
+    let rep = filter_dataset(&FilterConfig {
+        input_path: in_path.to_string_lossy().to_string(),
+        out_pass: pass_path.to_string_lossy().to_string(),
+        out_reject: Some(rej_path.to_string_lossy().to_string()),
+        min_prm: 0.70,
+        reject_first_error: true,
+        max_records: None,
+        prose_steps_mode: ProseStepsMode::Extract,
+    })
+    .unwrap();
+
+    assert_eq!(rep.total_records, 3);
+    assert_eq!(rep.passed_records, 2, "reasons: {:?}", rep.reject_reasons);
+    assert_eq!(rep.rejected_records, 1);
+    assert_eq!(rep.prose_steps_skipped, 1);
+    assert_eq!(rep.reject_reasons.get("AlgebraicMismatch").copied(), Some(1));
 
     let _ = fs::remove_dir_all(&tmp);
 }
