@@ -150,17 +150,36 @@ fn format_plain(arena: &ExprArena, id: ExprId) -> String {
             }
             UnaryOp::Abs => format!("abs({})", format_plain(arena, *x)),
             UnaryOp::Sqrt => format!("sqrt({})", format_plain(arena, *x)),
+            UnaryOp::Factorial => match arena.node(*x) {
+                ExprNode::Var(_) | ExprNode::Const(_) => format!("{}!", format_plain(arena, *x)),
+                ExprNode::Rat(r) if r.is_int() && !r.is_neg() => {
+                    format!("{}!", format_plain(arena, *x))
+                }
+                _ => format!("({})!", format_plain(arena, *x)),
+            },
             UnaryOp::Sin => format!("sin({})", format_plain(arena, *x)),
             UnaryOp::Cos => format!("cos({})", format_plain(arena, *x)),
             UnaryOp::Tan => format!("tan({})", format_plain(arena, *x)),
+            UnaryOp::Sec => format!("sec({})", format_plain(arena, *x)),
+            UnaryOp::Csc => format!("csc({})", format_plain(arena, *x)),
+            UnaryOp::Cot => format!("cot({})", format_plain(arena, *x)),
             UnaryOp::Asin => format!("asin({})", format_plain(arena, *x)),
             UnaryOp::Acos => format!("acos({})", format_plain(arena, *x)),
             UnaryOp::Atan => format!("atan({})", format_plain(arena, *x)),
             UnaryOp::Sinh => format!("sinh({})", format_plain(arena, *x)),
             UnaryOp::Cosh => format!("cosh({})", format_plain(arena, *x)),
             UnaryOp::Tanh => format!("tanh({})", format_plain(arena, *x)),
+            UnaryOp::Asinh => format!("asinh({})", format_plain(arena, *x)),
+            UnaryOp::Acosh => format!("acosh({})", format_plain(arena, *x)),
+            UnaryOp::Atanh => format!("atanh({})", format_plain(arena, *x)),
             UnaryOp::Ln => format!("ln({})", format_plain(arena, *x)),
+            UnaryOp::Log10 => format!("log10({})", format_plain(arena, *x)),
+            UnaryOp::Log2 => format!("log2({})", format_plain(arena, *x)),
             UnaryOp::Exp => format!("exp({})", format_plain(arena, *x)),
+            UnaryOp::Floor => format!("floor({})", format_plain(arena, *x)),
+            UnaryOp::Ceil => format!("ceil({})", format_plain(arena, *x)),
+            UnaryOp::Round => format!("round({})", format_plain(arena, *x)),
+            UnaryOp::Sign => format!("sign({})", format_plain(arena, *x)),
         },
         ExprNode::Rel(op, l, r) => {
             format!(
@@ -407,17 +426,46 @@ fn format_latex(arena: &ExprArena, id: ExprId) -> String {
             }
             UnaryOp::Abs => format!("\\left|{}\\right|", format_latex(arena, *x)),
             UnaryOp::Sqrt => format!("\\sqrt{{{}}}", format_latex(arena, *x)),
+            UnaryOp::Factorial => match arena.node(*x) {
+                ExprNode::Var(_) | ExprNode::Const(_) => format!("{}!", format_latex(arena, *x)),
+                ExprNode::Rat(r) if r.is_int() && !r.is_neg() => {
+                    format!("{}!", format_latex(arena, *x))
+                }
+                _ => format!("\\left({}\\right)!", format_latex(arena, *x)),
+            },
             UnaryOp::Sin => format!("\\sin\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Cos => format!("\\cos\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Tan => format!("\\tan\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Sec => format!("\\sec\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Csc => format!("\\csc\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Cot => format!("\\cot\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Asin => format!("\\arcsin\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Acos => format!("\\arccos\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Atan => format!("\\arctan\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Sinh => format!("\\sinh\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Cosh => format!("\\cosh\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Tanh => format!("\\tanh\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Asinh => {
+                format!("\\operatorname{{asinh}}\\left({}\\right)", format_latex(arena, *x))
+            }
+            UnaryOp::Acosh => {
+                format!("\\operatorname{{acosh}}\\left({}\\right)", format_latex(arena, *x))
+            }
+            UnaryOp::Atanh => {
+                format!("\\operatorname{{atanh}}\\left({}\\right)", format_latex(arena, *x))
+            }
             UnaryOp::Ln => format!("\\ln\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Log10 => format!("\\log_{{10}}\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Log2 => format!("\\log_{{2}}\\left({}\\right)", format_latex(arena, *x)),
             UnaryOp::Exp => format!("\\exp\\left({}\\right)", format_latex(arena, *x)),
+            UnaryOp::Floor => format!("\\left\\lfloor {}\\right\\rfloor", format_latex(arena, *x)),
+            UnaryOp::Ceil => format!("\\left\\lceil {}\\right\\rceil", format_latex(arena, *x)),
+            UnaryOp::Round => {
+                format!("\\operatorname{{round}}\\left({}\\right)", format_latex(arena, *x))
+            }
+            UnaryOp::Sign => {
+                format!("\\operatorname{{sgn}}\\left({}\\right)", format_latex(arena, *x))
+            }
         },
         ExprNode::Rel(op, l, r) => {
             let op_s = match op {

@@ -288,7 +288,73 @@ fn diff_raw(
                     arena.div(du, ch2, budget)
                 }
                 UnaryOp::Ln => arena.div(du, u, budget),
+                UnaryOp::Log10 => {
+                    let ten = arena.int(10, budget)?;
+                    let ln10 = arena.unary(UnaryOp::Ln, ten, budget)?;
+                    let den = arena.mul(vec![u, ln10], budget)?;
+                    arena.div(du, den, budget)
+                }
+                UnaryOp::Log2 => {
+                    let two = arena.int(2, budget)?;
+                    let ln2 = arena.unary(UnaryOp::Ln, two, budget)?;
+                    let den = arena.mul(vec![u, ln2], budget)?;
+                    arena.div(du, den, budget)
+                }
                 UnaryOp::Exp => arena.mul(vec![expr, du], budget),
+                UnaryOp::Sec => {
+                    let sec_u = arena.unary(UnaryOp::Sec, u, budget)?;
+                    let tan_u = arena.unary(UnaryOp::Tan, u, budget)?;
+                    arena.mul(vec![sec_u, tan_u, du], budget)
+                }
+                UnaryOp::Csc => {
+                    let csc_u = arena.unary(UnaryOp::Csc, u, budget)?;
+                    let cot_u = arena.unary(UnaryOp::Cot, u, budget)?;
+                    let ncsc = arena.neg(csc_u, budget)?;
+                    arena.mul(vec![ncsc, cot_u, du], budget)
+                }
+                UnaryOp::Cot => {
+                    let csc_u = arena.unary(UnaryOp::Csc, u, budget)?;
+                    let two = arena.int(2, budget)?;
+                    let csc2 = arena.pow(csc_u, two, budget)?;
+                    let ncsc2 = arena.neg(csc2, budget)?;
+                    arena.mul(vec![ncsc2, du], budget)
+                }
+                UnaryOp::Asinh => {
+                    let one = arena.int(1, budget)?;
+                    let two = arena.int(2, budget)?;
+                    let u2 = arena.pow(u, two, budget)?;
+                    let inner = arena.add(vec![u2, one], budget)?;
+                    let sq = arena.unary(UnaryOp::Sqrt, inner, budget)?;
+                    arena.div(du, sq, budget)
+                }
+                UnaryOp::Acosh => {
+                    let one = arena.int(1, budget)?;
+                    let two = arena.int(2, budget)?;
+                    let u2 = arena.pow(u, two, budget)?;
+                    let inner = arena.sub(u2, one, budget)?;
+                    let sq = arena.unary(UnaryOp::Sqrt, inner, budget)?;
+                    arena.div(du, sq, budget)
+                }
+                UnaryOp::Atanh => {
+                    let one = arena.int(1, budget)?;
+                    let two = arena.int(2, budget)?;
+                    let u2 = arena.pow(u, two, budget)?;
+                    let den = arena.sub(one, u2, budget)?;
+                    arena.div(du, den, budget)
+                }
+                UnaryOp::Factorial
+                | UnaryOp::Floor
+                | UnaryOp::Ceil
+                | UnaryOp::Round
+                | UnaryOp::Sign => {
+                    if is_free_of(arena, u, var) {
+                        arena.int(0, budget)
+                    } else {
+                        Err(QedxError::InvalidExpression(
+                            "cannot differentiate discrete function with respect to variable",
+                        ))
+                    }
+                }
                 UnaryOp::Abs => {
                     let prod = arena.mul(vec![u, du], budget)?;
                     arena.div(prod, expr, budget)

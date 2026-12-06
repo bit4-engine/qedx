@@ -85,17 +85,30 @@ pub fn infer_dim(
                 UnaryOp::Sqrt => d
                     .checked_div_scalar(2)
                     .map_err(|_| format!("square root invalid for dimension {d}")),
-                UnaryOp::Sin
+                UnaryOp::Factorial
+                | UnaryOp::Sin
                 | UnaryOp::Cos
                 | UnaryOp::Tan
+                | UnaryOp::Sec
+                | UnaryOp::Csc
+                | UnaryOp::Cot
                 | UnaryOp::Asin
                 | UnaryOp::Acos
                 | UnaryOp::Atan
                 | UnaryOp::Sinh
                 | UnaryOp::Cosh
                 | UnaryOp::Tanh
+                | UnaryOp::Asinh
+                | UnaryOp::Acosh
+                | UnaryOp::Atanh
                 | UnaryOp::Ln
-                | UnaryOp::Exp => {
+                | UnaryOp::Log10
+                | UnaryOp::Log2
+                | UnaryOp::Exp
+                | UnaryOp::Floor
+                | UnaryOp::Ceil
+                | UnaryOp::Round
+                | UnaryOp::Sign => {
                     if !d.is_dimensionless() {
                         return Err(format!(
                             "transcendental function requires dimensionless argument, found {d}"

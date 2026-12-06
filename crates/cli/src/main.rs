@@ -9,11 +9,12 @@ use qedx_chem::{
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprNode, InequalityProof,
     LimitPoint, LimitValue, OdeForcing, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity,
-    diff, expand_expr, extended_gcd, fft_1d, gradient, integrate, is_prime, limit, lu_decompose,
-    nintegrate_simpson, nroots_interval, parse_prop, partial_fractions, prime_factorize,
-    prove_poly_nonneg, prove_prop, prove_sum_induction, qr_decompose, simplify_identities,
-    solve_crt, solve_equation, solve_equation_complex, solve_inequality, solve_ode2_const_coeff,
-    solve_system_2x2, taylor_series, verify_graph,
+    catalan, combinations, diff, expand_expr, extended_gcd, factorial, fft_1d, gradient, integrate,
+    is_prime, limit, lu_decompose, nintegrate_simpson, nroots_interval, parse_prop,
+    partial_fractions, permutations, prime_factorize, prove_poly_nonneg, prove_prop,
+    prove_sum_induction, qr_decompose, simplify, simplify_identities, solve_crt, solve_equation,
+    solve_equation_complex, solve_inequality, solve_ode2_const_coeff, solve_system_2x2, substitute,
+    taylor_series, verify_graph,
 };
 use qedx_core::linalg::{LinearSolution, solve_linear_system};
 use qedx_gen::{
@@ -48,6 +49,8 @@ fn print_usage() {
          \tqedx-cli nintegrate \"<expr>\" [var] <a> <b>\n\
          \tqedx-cli nroots \"<expr>\" [var] <a> <b>\n\
          \tqedx-cli numtheory prime <n> | factor <n> | xgcd <a> <b> | crt \"<a1 mod m1; a2 mod m2>\"\n\
+         \tqedx-cli factorial <n> | comb <n> <k> | perm <n> <k> | catalan <n>\n\
+         \tqedx-cli sum \"<expr>\" <var> <lo> <hi> | prod \"<expr>\" <var> <lo> <hi>\n\
          \tqedx-cli diff \"<expr>\" [var]\n\
          \tqedx-cli grad \"<expr>\" <var1,var2,...>\n\
          \tqedx-cli sys2 \"<eq1>\" \"<eq2>\" [x] [y]\n\
@@ -116,6 +119,12 @@ fn main() {
         "taylor" => run_taylor(&args[2..]),
         "ode" => run_ode(&args[2..]),
         "ode2" => run_ode2(&args[2..]),
+        "factorial" => run_factorial(&args[2..]),
+        "comb" => run_comb(&args[2..]),
+        "perm" => run_perm(&args[2..]),
+        "catalan" => run_catalan(&args[2..]),
+        "sum" => run_sum_prod(&args[2..], false),
+        "prod" => run_sum_prod(&args[2..], true),
         "-h" | "--help" => print_usage(),
         other => {
             eprintln!("Unknown subcommand: {other}");
@@ -1872,4 +1881,108 @@ fn run_fft(args: &[String]) {
             process::exit(1);
         }
     }
+}
+
+fn run_factorial(args: &[String]) {
+    if args.len() != 1 {
+        eprintln!("Usage: qedx-cli factorial <n>");
+        process::exit(2);
+    }
+    let n: u32 = args[0].parse().unwrap_or_else(|_| {
+        eprintln!("factorial requires a non-negative integer");
+        process::exit(2);
+    });
+    let mut budget = Budget::default_native();
+    match factorial(n, &mut budget) {
+        Ok(v) => println!("{v}"),
+        Err(err) => {
+            eprintln!("Factorial error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_comb(args: &[String]) {
+    if args.len() != 2 {
+        eprintln!("Usage: qedx-cli comb <n> <k>");
+        process::exit(2);
+    }
+    let n: u32 = args[0].parse().unwrap_or_else(|_| process::exit(2));
+    let k: u32 = args[1].parse().unwrap_or_else(|_| process::exit(2));
+    let mut budget = Budget::default_native();
+    match combinations(n, k, &mut budget) {
+        Ok(v) => println!("{v}"),
+        Err(err) => {
+            eprintln!("Comb error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_perm(args: &[String]) {
+    if args.len() != 2 {
+        eprintln!("Usage: qedx-cli perm <n> <k>");
+        process::exit(2);
+    }
+    let n: u32 = args[0].parse().unwrap_or_else(|_| process::exit(2));
+    let k: u32 = args[1].parse().unwrap_or_else(|_| process::exit(2));
+    let mut budget = Budget::default_native();
+    match permutations(n, k, &mut budget) {
+        Ok(v) => println!("{v}"),
+        Err(err) => {
+            eprintln!("Perm error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_catalan(args: &[String]) {
+    if args.len() != 1 {
+        eprintln!("Usage: qedx-cli catalan <n>");
+        process::exit(2);
+    }
+    let n: u32 = args[0].parse().unwrap_or_else(|_| process::exit(2));
+    let mut budget = Budget::default_native();
+    match catalan(n, &mut budget) {
+        Ok(v) => println!("{v}"),
+        Err(err) => {
+            eprintln!("Catalan error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_sum_prod(args: &[String], is_prod: bool) {
+    let name = if is_prod { "prod" } else { "sum" };
+    if args.len() != 4 {
+        eprintln!("Usage: qedx-cli {name} \"<expr>\" <var> <lo> <hi>");
+        process::exit(2);
+    }
+    let lo: i64 = args[2].parse().unwrap_or_else(|_| process::exit(2));
+    let hi: i64 = args[3].parse().unwrap_or_else(|_| process::exit(2));
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let body = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget)
+        .unwrap_or_else(|err| {
+            eprintln!("Parse error: {err}");
+            process::exit(1);
+        });
+    let var = arena.intern_sym(&args[1]);
+    let mut acc = arena.int(if is_prod { 1 } else { 0 }, &mut budget).unwrap();
+    if lo <= hi {
+        for k in lo..=hi {
+            let k_val = arena.int(k, &mut budget).unwrap();
+            let inst = substitute(&mut arena, body, var, k_val, &mut budget).unwrap();
+            let inst_s = simplify_identities(&mut arena, inst, &mut budget)
+                .unwrap()
+                .final_expr;
+            let raw = if is_prod {
+                arena.mul(vec![acc, inst_s], &mut budget).unwrap()
+            } else {
+                arena.add(vec![acc, inst_s], &mut budget).unwrap()
+            };
+            acc = simplify(&mut arena, raw, &mut budget).unwrap().final_expr;
+        }
+    }
+    println!("{}", format_expr(&arena, acc, FormatKind::Plain));
 }

@@ -1,8 +1,9 @@
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprId, ExprNode, LimitPoint,
-    LimitValue, OdeForcing, QedxError, QuadMethod, RelOp, UniPoly, diff, expand_expr,
-    extended_gcd, fft_1d, gradient, integrate, is_prime, limit, lu_decompose, nintegrate_simpson,
-    nroots_interval, partial_fractions, prime_factorize, qr_decompose, simplify_identities,
+    LimitValue, OdeForcing, QedxError, QuadMethod, RelOp, UnaryOp, UniPoly, catalan,
+    combinations, diff, expand_expr, extended_gcd, factorial, fft_1d, gradient, integrate,
+    is_prime, limit, lu_decompose, mod_euclid, nintegrate_simpson, nroots_interval,
+    partial_fractions, permutations, prime_factorize, qr_decompose, simplify, simplify_identities,
     solve_crt, solve_equation, solve_equation_complex, solve_inequality, solve_ode2_const_coeff,
     solve_system_2x2, substitute, taylor_series, verify_graph,
 };
@@ -182,6 +183,27 @@ impl TirSession {
         }
         if let Some(inner) = strip_call(trimmed, "crt") {
             return exec_crt(inner, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "factorial") {
+            return exec_factorial(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "comb") {
+            return exec_comb(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "perm") {
+            return exec_perm(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "catalan") {
+            return exec_catalan(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "mod") {
+            return exec_mod(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "sum") {
+            return exec_sum_or_prod(inner, &self.bindings, false, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "prod") {
+            return exec_sum_or_prod(inner, &self.bindings, true, &mut budget);
         }
 
         #[cfg(feature = "chem")]
@@ -1250,6 +1272,13 @@ fn is_reserved_ident(s: &str) -> bool {
             | "is_prime"
             | "gcd"
             | "crt"
+            | "factorial"
+            | "comb"
+            | "perm"
+            | "catalan"
+            | "mod"
+            | "sum"
+            | "prod"
             | "phys"
             | "ode"
             | "cross"
@@ -1505,4 +1534,229 @@ fn exec_bohr(inner: &str) -> String {
         )),
         Err(err) => err_from_phys(&err),
     }
+}
+
+fn eval_bound_i64(
+    s: &str,
+    bindings: &[(String, String)],
+    budget: &mut Budget,
+) -> Result<i64, String> {
+    let mut arena = ExprArena::new();
+    let id = parse_with_bindings(s, bindings, &[], &mut arena, budget)?;
+    let sim = simplify_identities(&mut arena, id, budget).map_err(|e| err_from_qedx(&e))?;
+    match arena.node(sim.final_expr) {
+        ExprNode::Rat(r) if r.is_int() => r
+            .num()
+            .to_i64()
+            .ok_or_else(|| err_tag("InvalidArgs", "integer bound out of i64 range")),
+        _ => Err(err_tag("InvalidArgs", "bound must evaluate to an integer")),
+    }
+}
+
+fn exec_factorial(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 1 {
+        return err_tag("InvalidArgs", "factorial expects factorial(n)");
+    }
+    let mut arena = ExprArena::new();
+    let arg_id = match parse_with_bindings(args[0], bindings, &[], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let arg_s = match simplify_identities(&mut arena, arg_id, budget) {
+        Ok(g) => g.final_expr,
+        Err(err) => return err_from_qedx(&err),
+    };
+    if let ExprNode::Rat(r) = arena.node(arg_s) {
+        if !r.is_int() || r.is_neg() {
+            return err_tag("DomainError", "factorial requires non-negative integer");
+        }
+        let Some(n) = r.num().to_i64().and_then(|v| u32::try_from(v).ok()) else {
+            return err_tag("InvalidArgs", "factorial argument out of u32 range");
+        };
+        if n > 5000 {
+            return err_tag("BudgetExceeded", "factorial(n) limit is n <= 5000 in TIR");
+        }
+        return match factorial(n, budget) {
+            Ok(v) => ok_tag(&format!("{v}")),
+            Err(err) => err_from_qedx(&err),
+        };
+    }
+    match arena.unary(UnaryOp::Factorial, arg_s, budget) {
+        Ok(node) => ok_tag(&format_expr(&arena, node, FormatKind::Plain)),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_comb(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "comb expects comb(n, k)");
+    }
+    let Ok(n) = eval_bound_i64(args[0], bindings, budget) else {
+        let mut arena = ExprArena::new();
+        let src = format!("comb({}, {})", args[0], args[1]);
+        return match parse_with_bindings(&src, bindings, &[], &mut arena, budget) {
+            Ok(id) => match simplify_identities(&mut arena, id, budget) {
+                Ok(g) => ok_tag(&format_expr(&arena, g.final_expr, FormatKind::Plain)),
+                Err(e) => err_from_qedx(&e),
+            },
+            Err(e) => e,
+        };
+    };
+    let Ok(k) = eval_bound_i64(args[1], bindings, budget) else {
+        return err_tag("InvalidArgs", "comb second argument must be an integer");
+    };
+    if n < 0 || k < 0 {
+        return err_tag("DomainError", "comb(n, k) requires non-negative integers");
+    }
+    let (Ok(nu), Ok(ku)) = (u32::try_from(n), u32::try_from(k)) else {
+        return err_tag("InvalidArgs", "comb arguments out of range");
+    };
+    match combinations(nu, ku, budget) {
+        Ok(v) => ok_tag(&format!("{v}")),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_perm(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "perm expects perm(n, k)");
+    }
+    let n = match eval_bound_i64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let k = match eval_bound_i64(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    if n < 0 || k < 0 {
+        return err_tag("DomainError", "perm(n, k) requires non-negative integers");
+    }
+    let (Ok(nu), Ok(ku)) = (u32::try_from(n), u32::try_from(k)) else {
+        return err_tag("InvalidArgs", "perm arguments out of range");
+    };
+    match permutations(nu, ku, budget) {
+        Ok(v) => ok_tag(&format!("{v}")),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_catalan(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 1 {
+        return err_tag("InvalidArgs", "catalan expects catalan(n)");
+    }
+    let n = match eval_bound_i64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    if n < 0 {
+        return err_tag("DomainError", "catalan(n) requires non-negative integer");
+    }
+    let Ok(nu) = u32::try_from(n) else {
+        return err_tag("InvalidArgs", "catalan argument out of range");
+    };
+    match catalan(nu, budget) {
+        Ok(v) => ok_tag(&format!("{v}")),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_mod(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "mod expects mod(a, m)");
+    }
+    let a = match eval_bound_i64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let m = match eval_bound_i64(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let ai = ExactInt::from_i64(a);
+    let mi = ExactInt::from_i64(m);
+    match mod_euclid(&ai, &mi, budget) {
+        Ok(v) => ok_tag(&format!("{v}")),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_sum_or_prod(
+    inner: &str,
+    bindings: &[(String, String)],
+    is_prod: bool,
+    budget: &mut Budget,
+) -> String {
+    let fn_name = if is_prod { "prod" } else { "sum" };
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag(
+            "InvalidArgs",
+            &format!("{fn_name} expects {fn_name}(expr, var, lo, hi)"),
+        );
+    }
+    let var_name = args[1].trim();
+    if var_name.is_empty() {
+        return err_tag("InvalidArgs", "loop variable cannot be empty");
+    }
+    let lo = match eval_bound_i64(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let hi = match eval_bound_i64(args[3], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let count = hi.saturating_sub(lo).saturating_add(1);
+    if count > 10_000 {
+        return err_tag(
+            "BudgetExceeded",
+            &format!("{fn_name} supports at most 10000 iterations"),
+        );
+    }
+    let mut arena = ExprArena::new();
+    let body = match parse_with_bindings(args[0], bindings, &[var_name], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let var_sym = arena.intern_sym(var_name);
+    let mut acc = match arena.int(if is_prod { 1 } else { 0 }, budget) {
+        Ok(id) => id,
+        Err(err) => return err_from_qedx(&err),
+    };
+    if lo <= hi {
+        for k in lo..=hi {
+            let k_val = match arena.int(k, budget) {
+                Ok(id) => id,
+                Err(err) => return err_from_qedx(&err),
+            };
+            let inst = match substitute(&mut arena, body, var_sym, k_val, budget) {
+                Ok(id) => id,
+                Err(err) => return err_from_qedx(&err),
+            };
+            let inst_s = match simplify_identities(&mut arena, inst, budget) {
+                Ok(g) => g.final_expr,
+                Err(err) => return err_from_qedx(&err),
+            };
+            let comb = if is_prod {
+                arena.mul(vec![acc, inst_s], budget)
+            } else {
+                arena.add(vec![acc, inst_s], budget)
+            };
+            let raw = match comb {
+                Ok(id) => id,
+                Err(err) => return err_from_qedx(&err),
+            };
+            acc = match simplify(&mut arena, raw, budget) {
+                Ok(g) => g.final_expr,
+                Err(err) => return err_from_qedx(&err),
+            };
+        }
+    }
+    ok_tag(&format_expr(&arena, acc, FormatKind::Plain))
 }

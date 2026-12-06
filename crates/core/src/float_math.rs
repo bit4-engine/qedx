@@ -21,11 +21,74 @@ pub fn sqrt_f64(x: f64) -> f64 {
 
 #[inline]
 pub fn round_f64(v: f64) -> f64 {
+    if !v.is_finite() {
+        return v;
+    }
+    if v.abs() >= 4_503_599_627_370_496.0 {
+        return v;
+    }
     if v >= 0.0 {
         ((v + 0.5) as i64) as f64
     } else {
         ((v - 0.5) as i64) as f64
     }
+}
+
+#[inline]
+pub fn floor_f64(v: f64) -> f64 {
+    if !v.is_finite() || v.abs() >= 4_503_599_627_370_496.0 {
+        return v;
+    }
+    let t = (v as i64) as f64;
+    if v < t { t - 1.0 } else { t }
+}
+
+#[inline]
+pub fn ceil_f64(v: f64) -> f64 {
+    if !v.is_finite() || v.abs() >= 4_503_599_627_370_496.0 {
+        return v;
+    }
+    let t = (v as i64) as f64;
+    if v > t { t + 1.0 } else { t }
+}
+
+#[inline]
+pub fn sign_f64(v: f64) -> f64 {
+    if !v.is_finite() {
+        f64::NAN
+    } else if v > 0.0 {
+        1.0
+    } else if v < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+pub fn log10_f64(x: f64) -> Option<f64> {
+    let out = ln_f64(x)? / core::f64::consts::LN_10;
+    out.is_finite().then_some(out)
+}
+
+pub fn log2_f64(x: f64) -> Option<f64> {
+    let out = ln_f64(x)? / core::f64::consts::LN_2;
+    out.is_finite().then_some(out)
+}
+
+pub fn factorial_f64(x: f64) -> Option<f64> {
+    if !x.is_finite() || !(0.0..=170.0).contains(&x) {
+        return None;
+    }
+    let r = round_f64(x);
+    if (x - r).abs() > 1e-12 {
+        return None;
+    }
+    let n = r as u32;
+    let mut acc = 1.0_f64;
+    for k in 2..=n {
+        acc *= f64::from(k);
+    }
+    acc.is_finite().then_some(acc)
 }
 
 pub fn exp_f64(x: f64) -> Option<f64> {
@@ -181,6 +244,70 @@ pub fn tanh_f64(x: f64) -> f64 {
     let ep = exp_f64(x).unwrap_or(1.0);
     let em = exp_f64(-x).unwrap_or(0.0);
     (ep - em) / (ep + em)
+}
+
+pub fn sec_f64(x: f64) -> Option<f64> {
+    let c = cos_f64(x);
+    if !c.is_finite() || c.abs() < 1e-12 {
+        return None;
+    }
+    let out = 1.0 / c;
+    out.is_finite().then_some(out)
+}
+
+pub fn csc_f64(x: f64) -> Option<f64> {
+    let s = sin_f64(x);
+    if !s.is_finite() || s.abs() < 1e-12 {
+        return None;
+    }
+    let out = 1.0 / s;
+    out.is_finite().then_some(out)
+}
+
+pub fn cot_f64(x: f64) -> Option<f64> {
+    let s = sin_f64(x);
+    if !s.is_finite() || s.abs() < 1e-12 {
+        return None;
+    }
+    let out = cos_f64(x) / s;
+    out.is_finite().then_some(out)
+}
+
+pub fn asinh_f64(x: f64) -> Option<f64> {
+    if !x.is_finite() {
+        return None;
+    }
+    let ax = x.abs();
+    let mag = if ax > 1e8 {
+        ln_f64(ax)? + core::f64::consts::LN_2
+    } else {
+        ln_f64(ax + sqrt_f64(ax * ax + 1.0))?
+    };
+    let out = if x < 0.0 { -mag } else { mag };
+    out.is_finite().then_some(out)
+}
+
+pub fn acosh_f64(x: f64) -> Option<f64> {
+    if !x.is_finite() || x < 1.0 {
+        return None;
+    }
+    if x == 1.0 {
+        return Some(0.0);
+    }
+    let out = if x > 1e8 {
+        ln_f64(x)? + core::f64::consts::LN_2
+    } else {
+        ln_f64(x + sqrt_f64((x - 1.0) * (x + 1.0)))?
+    };
+    out.is_finite().then_some(out)
+}
+
+pub fn atanh_f64(x: f64) -> Option<f64> {
+    if !x.is_finite() || !(-1.0 < x && x < 1.0) {
+        return None;
+    }
+    let out = 0.5 * ln_f64((1.0 + x) / (1.0 - x))?;
+    out.is_finite().then_some(out)
 }
 
 pub fn pow_f64_strict(base: f64, exp: f64) -> Option<f64> {
@@ -447,6 +574,50 @@ impl Complex64 {
         let one = Self::from_real(1.0);
         let ratio = (one - i * self).checked_div(one + i * self)?;
         let out = Self::new(0.0, 0.5) * ratio.ln()?;
+        out.is_finite().then_some(out)
+    }
+
+    pub fn sec(self) -> Option<Self> {
+        Self::from_real(1.0).checked_div(self.cos()?)
+    }
+
+    pub fn csc(self) -> Option<Self> {
+        Self::from_real(1.0).checked_div(self.sin()?)
+    }
+
+    pub fn cot(self) -> Option<Self> {
+        self.cos()?.checked_div(self.sin()?)
+    }
+
+    pub fn log10(self) -> Option<Self> {
+        let l = self.ln()?;
+        let out = l * Self::from_real(1.0 / core::f64::consts::LN_10);
+        out.is_finite().then_some(out)
+    }
+
+    pub fn log2(self) -> Option<Self> {
+        let l = self.ln()?;
+        let out = l * Self::from_real(1.0 / core::f64::consts::LN_2);
+        out.is_finite().then_some(out)
+    }
+
+    pub fn asinh(self) -> Option<Self> {
+        let one = Self::from_real(1.0);
+        let out = (self + (self * self + one).sqrt()).ln()?;
+        out.is_finite().then_some(out)
+    }
+
+    pub fn acosh(self) -> Option<Self> {
+        let one = Self::from_real(1.0);
+        let sq = (self + one).sqrt() * (self - one).sqrt();
+        let out = (self + sq).ln()?;
+        out.is_finite().then_some(out)
+    }
+
+    pub fn atanh(self) -> Option<Self> {
+        let one = Self::from_real(1.0);
+        let ratio = (one + self).checked_div(one - self)?;
+        let out = Self::from_real(0.5) * ratio.ln()?;
         out.is_finite().then_some(out)
     }
 

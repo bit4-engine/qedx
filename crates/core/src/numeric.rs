@@ -5,8 +5,9 @@ use crate::budget::Budget;
 use crate::calculus::{diff, substitute};
 use crate::error::{QedxError, QedxResult};
 use crate::float_math::{
-    acos_f64, asin_f64, atan_f64, cos_f64, cosh_f64, exp_f64, ln_f64, pow_f64_strict, sin_f64,
-    sinh_f64, sqrt_f64, tan_f64, tanh_f64,
+    acos_f64, acosh_f64, asin_f64, asinh_f64, atan_f64, atanh_f64, ceil_f64, cos_f64, cosh_f64,
+    cot_f64, csc_f64, exp_f64, factorial_f64, floor_f64, ln_f64, log2_f64, log10_f64,
+    pow_f64_strict, round_f64, sec_f64, sign_f64, sin_f64, sinh_f64, sqrt_f64, tan_f64, tanh_f64,
 };
 use crate::poly::UniPoly;
 use crate::simplify::simplify;
@@ -61,14 +62,27 @@ pub fn eval_expr_f64(arena: &ExprArena, id: ExprId, env: &[(SymId, f64)]) -> Opt
                 UnaryOp::Sin => sin_f64(v),
                 UnaryOp::Cos => cos_f64(v),
                 UnaryOp::Tan => tan_f64(v)?,
+                UnaryOp::Sec => sec_f64(v)?,
+                UnaryOp::Csc => csc_f64(v)?,
+                UnaryOp::Cot => cot_f64(v)?,
                 UnaryOp::Asin => asin_f64(v)?,
                 UnaryOp::Acos => acos_f64(v)?,
                 UnaryOp::Atan => atan_f64(v),
                 UnaryOp::Sinh => sinh_f64(v)?,
                 UnaryOp::Cosh => cosh_f64(v)?,
                 UnaryOp::Tanh => tanh_f64(v),
+                UnaryOp::Asinh => asinh_f64(v)?,
+                UnaryOp::Acosh => acosh_f64(v)?,
+                UnaryOp::Atanh => atanh_f64(v)?,
                 UnaryOp::Ln => ln_f64(v)?,
+                UnaryOp::Log10 => log10_f64(v)?,
+                UnaryOp::Log2 => log2_f64(v)?,
                 UnaryOp::Exp => exp_f64(v)?,
+                UnaryOp::Factorial => factorial_f64(v)?,
+                UnaryOp::Floor => floor_f64(v),
+                UnaryOp::Ceil => ceil_f64(v),
+                UnaryOp::Round => round_f64(v),
+                UnaryOp::Sign => sign_f64(v),
             }
         }
         ExprNode::Rel(_, _, _) => return None,

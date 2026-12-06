@@ -264,4 +264,22 @@ fn v05_wasm_tir_and_json_endpoints() {
     let sg_pow = eval_detailed_json("(2*x)^3 / (4*x)", "standard");
     assert!(sg_pow.contains("\"verified\":true") && sg_pow.contains("\"final_plain\":\"2*x^2\""));
     assert!(!sg_pow.contains("*1/(4*x)"), "redundant reciprocal distribute leaked: {sg_pow}");
+
+    // v0.7 Phase 1 TIR endpoints: factorial, comb, perm, catalan, mod, sum, prod & postfix/pipe syntax
+    assert_eq!(sess.exec("<c>factorial(10)</c>"), "<r>3628800</r>");
+    assert_eq!(sess.exec("<c>comb(10, 3)</c>"), "<r>120</r>");
+    assert_eq!(sess.exec("<c>perm(5, 3)</c>"), "<r>60</r>");
+    assert_eq!(sess.exec("<c>catalan(4)</c>"), "<r>14</r>");
+    assert_eq!(sess.exec("<c>mod(-3, 5)</c>"), "<r>2</r>");
+    assert_eq!(sess.exec("<c>sum(k^2, k, 1, 10)</c>"), "<r>385</r>");
+    assert_eq!(sess.exec("<c>prod(k, k, 1, 5)</c>"), "<r>120</r>");
+    assert_eq!(sess.exec("<c>sum(k*x, k, 1, 5)</c>"), "<r>15*x</r>");
+    assert_eq!(sess.exec("<c>n_hi = 5</c>"), "<r>5</r>");
+    assert_eq!(sess.exec("<c>sum(k, k, 1, n_hi)</c>"), "<r>15</r>");
+
+    let ev_p1 = eval_detailed_json("5! + log10(1000) + i^2 + |2 - 5|", "standard");
+    assert!(
+        ev_p1.contains("\"verified\":true") && ev_p1.contains("\"final_plain\":\"125\""),
+        "ev_p1: {ev_p1}"
+    );
 }

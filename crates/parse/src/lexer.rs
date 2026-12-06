@@ -32,6 +32,9 @@ pub enum TokenKind {
     Star,
     Slash,
     Caret,
+    Bang,
+    Pipe,
+    Comma,
     LParen,
     RParen,
     Rel(RelOp),
@@ -71,9 +74,13 @@ fn is_func_name(name: &str) -> bool {
         name,
         "sqrt"
             | "abs"
+            | "factorial"
             | "sin"
             | "cos"
             | "tan"
+            | "sec"
+            | "csc"
+            | "cot"
             | "asin"
             | "acos"
             | "atan"
@@ -83,15 +90,33 @@ fn is_func_name(name: &str) -> bool {
             | "sinh"
             | "cosh"
             | "tanh"
+            | "asinh"
+            | "acosh"
+            | "atanh"
+            | "arcsinh"
+            | "arccosh"
+            | "arctanh"
             | "ln"
+            | "log"
+            | "log10"
+            | "log2"
             | "exp"
+            | "floor"
+            | "ceil"
+            | "round"
+            | "sign"
+            | "sgn"
+            | "comb"
+            | "perm"
+            | "catalan"
+            | "mod"
     )
 }
 
 fn needs_implicit_mul(prev: &TokenKind, next: &TokenKind) -> bool {
     let prev_ends_operand = matches!(
         prev,
-        TokenKind::Number(_) | TokenKind::Ident(_) | TokenKind::RParen
+        TokenKind::Number(_) | TokenKind::Ident(_) | TokenKind::RParen | TokenKind::Bang
     );
     if !prev_ends_operand {
         return false;
@@ -200,6 +225,27 @@ fn tokenize_slice(
                 });
                 i += 2;
             }
+            b'!' => {
+                out.push(Token {
+                    kind: TokenKind::Bang,
+                    pos,
+                });
+                i += 1;
+            }
+            b'|' => {
+                out.push(Token {
+                    kind: TokenKind::Pipe,
+                    pos,
+                });
+                i += 1;
+            }
+            b',' => {
+                out.push(Token {
+                    kind: TokenKind::Comma,
+                    pos,
+                });
+                i += 1;
+            }
             b'<' => {
                 if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
                     out.push(Token {
@@ -265,18 +311,127 @@ fn tokenize_slice(
                         kind: TokenKind::Rel(RelOp::Ge),
                         pos,
                     }),
-                    "boxed" => {
+                    "boxed" | "operatorname" => {
                         let (inner, inner_off, next_i) = read_latex_arg(input, i, base_offset)?;
                         i = next_i;
+                        if cmd == "boxed" {
+                            out.push(Token {
+                                kind: TokenKind::LParen,
+                                pos,
+                            });
+                        }
+                        tokenize_slice(inner, inner_off, mode, out)?;
+                        if cmd == "boxed" {
+                            out.push(Token {
+                                kind: TokenKind::RParen,
+                                pos: base_offset + i,
+                            });
+                        }
+                    }
+                    "lvert" | "rvert" => {
+                        out.push(Token {
+                            kind: TokenKind::Pipe,
+                            pos,
+                        });
+                    }
+                    "lfloor" => {
+                        out.push(Token {
+                            kind: TokenKind::Ident(String::from("floor")),
+                            pos,
+                        });
                         out.push(Token {
                             kind: TokenKind::LParen,
                             pos,
                         });
-                        tokenize_slice(inner, inner_off, mode, out)?;
+                    }
+                    "rfloor" | "rceil" => {
+                        out.push(Token {
+                            kind: TokenKind::RParen,
+                            pos,
+                        });
+                    }
+                    "lceil" => {
+                        out.push(Token {
+                            kind: TokenKind::Ident(String::from("ceil")),
+                            pos,
+                        });
+                        out.push(Token {
+                            kind: TokenKind::LParen,
+                            pos,
+                        });
+                    }
+                    "binom" => {
+                        let (n_str, n_off, i1) = read_latex_arg(input, i, base_offset)?;
+                        let (k_str, k_off, i2) = read_latex_arg(input, i1, base_offset)?;
+                        i = i2;
+                        out.push(Token {
+                            kind: TokenKind::Ident(String::from("comb")),
+                            pos,
+                        });
+                        out.push(Token {
+                            kind: TokenKind::LParen,
+                            pos,
+                        });
+                        tokenize_slice(n_str, n_off, mode, out)?;
+                        out.push(Token {
+                            kind: TokenKind::Comma,
+                            pos: k_off,
+                        });
+                        tokenize_slice(k_str, k_off, mode, out)?;
                         out.push(Token {
                             kind: TokenKind::RParen,
                             pos: base_offset + i,
                         });
+                    }
+                    "log" => {
+                        let mut j = i;
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < bytes.len() && bytes[j] == b'_' {
+                            let (base_str, base_off, i1) =
+                                read_latex_arg(input, j + 1, base_offset)?;
+                            i = i1;
+                            let trimmed = base_str.trim();
+                            if trimmed == "10" {
+                                out.push(Token {
+                                    kind: TokenKind::Ident(String::from("log10")),
+                                    pos,
+                                });
+                            } else if trimmed == "2" {
+                                out.push(Token {
+                                    kind: TokenKind::Ident(String::from("log2")),
+                                    pos,
+                                });
+                            } else {
+                                let (arg_str, arg_off, i2) =
+                                    read_latex_log_arg(input, i, base_offset)?;
+                                i = i2;
+                                out.push(Token {
+                                    kind: TokenKind::Ident(String::from("log")),
+                                    pos,
+                                });
+                                out.push(Token {
+                                    kind: TokenKind::LParen,
+                                    pos: base_off,
+                                });
+                                tokenize_slice(base_str, base_off, mode, out)?;
+                                out.push(Token {
+                                    kind: TokenKind::Comma,
+                                    pos: arg_off,
+                                });
+                                tokenize_slice(arg_str, arg_off, mode, out)?;
+                                out.push(Token {
+                                    kind: TokenKind::RParen,
+                                    pos: base_offset + i,
+                                });
+                            }
+                        } else {
+                            out.push(Token {
+                                kind: TokenKind::Ident(String::from("log")),
+                                pos,
+                            });
+                        }
                     }
                     "frac" | "dfrac" | "tfrac" => {
                         let (num, num_off, i1) = read_latex_arg(input, i, base_offset)?;
@@ -333,6 +488,9 @@ fn tokenize_slice(
                     "sin"
                     | "cos"
                     | "tan"
+                    | "sec"
+                    | "csc"
+                    | "cot"
                     | "asin"
                     | "acos"
                     | "atan"
@@ -342,10 +500,29 @@ fn tokenize_slice(
                     | "sinh"
                     | "cosh"
                     | "tanh"
+                    | "asinh"
+                    | "acosh"
+                    | "atanh"
+                    | "arcsinh"
+                    | "arccosh"
+                    | "arctanh"
                     | "ln"
-                    | "exp" => {
+                    | "log10"
+                    | "log2"
+                    | "exp"
+                    | "floor"
+                    | "ceil"
+                    | "round"
+                    | "sign"
+                    | "factorial" => {
                         out.push(Token {
                             kind: TokenKind::Ident(cmd.to_string()),
+                            pos,
+                        });
+                    }
+                    "sgn" => {
+                        out.push(Token {
+                            kind: TokenKind::Ident(String::from("sign")),
                             pos,
                         });
                     }
@@ -494,4 +671,36 @@ fn read_latex_arg(
         pos: base_offset + i,
         message: String::from("invalid LaTeX argument"),
     })
+}
+
+fn read_latex_log_arg(
+    input: &str,
+    mut i: usize,
+    base_offset: usize,
+) -> Result<(&str, usize, usize), ParseError> {
+    let bytes = input.as_bytes();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'(' {
+        let start = i + 1;
+        let mut depth = 1usize;
+        i += 1;
+        while i < bytes.len() {
+            if bytes[i] == b'(' {
+                depth += 1;
+            } else if bytes[i] == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok((&input[start..i], base_offset + start, i + 1));
+                }
+            }
+            i += 1;
+        }
+        return Err(ParseError {
+            pos: base_offset + start - 1,
+            message: String::from("unclosed '(' after \\log_{...}"),
+        });
+    }
+    read_latex_arg(input, i, base_offset)
 }

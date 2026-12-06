@@ -79,6 +79,41 @@ fn apply_identities_node(
         ExprNode::Pow(b, e) => {
             let sb = apply_identities_node(arena, b, conds, rule_hit, budget)?;
             let se = apply_identities_node(arena, e, conds, rule_hit, budget)?;
+            if matches!(arena.node(sb), ExprNode::Const(ConstKind::E))
+                && let ExprNode::Unary(UnaryOp::Ln, inner) = arena.node(se).clone()
+            {
+                if !is_provably_positive(arena, inner) {
+                    conds.push(Constraint::Positive(inner));
+                }
+                *rule_hit = Some((RuleId::LogExpIdentity, String::from("e^ln(x) = x (x > 0)")));
+                return Ok(inner);
+            }
+            if let ExprNode::Rat(r) = arena.node(sb).clone() {
+                if r == ExactRat::from_i32(10)
+                    && let ExprNode::Unary(UnaryOp::Log10, inner) = arena.node(se).clone()
+                {
+                    if !is_provably_positive(arena, inner) {
+                        conds.push(Constraint::Positive(inner));
+                    }
+                    *rule_hit = Some((
+                        RuleId::LogExpIdentity,
+                        String::from("10^log10(x) = x (x > 0)"),
+                    ));
+                    return Ok(inner);
+                }
+                if r == ExactRat::from_i32(2)
+                    && let ExprNode::Unary(UnaryOp::Log2, inner) = arena.node(se).clone()
+                {
+                    if !is_provably_positive(arena, inner) {
+                        conds.push(Constraint::Positive(inner));
+                    }
+                    *rule_hit = Some((
+                        RuleId::LogExpIdentity,
+                        String::from("2^log2(x) = x (x > 0)"),
+                    ));
+                    return Ok(inner);
+                }
+            }
             arena.pow(sb, se, budget)
         }
         ExprNode::Rel(op, l, r) => {
@@ -144,10 +179,94 @@ fn apply_identities_node(
                     }
                     arena.unary(op, sarg, budget)
                 }
-                UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tan => {
+                UnaryOp::Sin
+                | UnaryOp::Cos
+                | UnaryOp::Tan
+                | UnaryOp::Sec
+                | UnaryOp::Csc
+                | UnaryOp::Cot => {
                     if let Some((val, note)) = eval_special_trig(arena, op, sarg, budget)? {
                         *rule_hit = Some((RuleId::TrigIdentity, note));
                         return Ok(val);
+                    }
+                    arena.unary(op, sarg, budget)
+                }
+                UnaryOp::Asinh | UnaryOp::Acosh | UnaryOp::Atanh => {
+                    if let ExprNode::Rat(r) = arena.node(sarg).clone() {
+                        match op {
+                            UnaryOp::Asinh if r.is_zero() => {
+                                *rule_hit = Some((
+                                    RuleId::TrigIdentity,
+                                    String::from("asinh(0) = 0"),
+                                ));
+                                return arena.int(0, budget);
+                            }
+                            UnaryOp::Acosh => {
+                                if r < ExactRat::one() {
+                                    return Err(QedxError::DomainError(
+                                        "acosh requires argument >= 1",
+                                    ));
+                                }
+                                if r.is_one() {
+                                    *rule_hit = Some((
+                                        RuleId::TrigIdentity,
+                                        String::from("acosh(1) = 0"),
+                                    ));
+                                    return arena.int(0, budget);
+                                }
+                            }
+                            UnaryOp::Atanh => {
+                                if r >= ExactRat::one() || r <= ExactRat::from_i32(-1) {
+                                    return Err(QedxError::DomainError(
+                                        "atanh requires |x| < 1",
+                                    ));
+                                }
+                                if r.is_zero() {
+                                    *rule_hit = Some((
+                                        RuleId::TrigIdentity,
+                                        String::from("atanh(0) = 0"),
+                                    ));
+                                    return arena.int(0, budget);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    arena.unary(op, sarg, budget)
+                }
+                UnaryOp::Log10 | UnaryOp::Log2 => {
+                    let base_i32 = if op == UnaryOp::Log10 { 10 } else { 2 };
+                    let fn_name = if op == UnaryOp::Log10 { "log10" } else { "log2" };
+                    if let ExprNode::Rat(r) = arena.node(sarg).clone() {
+                        if r.is_neg() || r.is_zero() {
+                            return Err(QedxError::DomainError(if op == UnaryOp::Log10 {
+                                "log10 of non-positive rational"
+                            } else {
+                                "log2 of non-positive rational"
+                            }));
+                        }
+                        if r.is_one() {
+                            *rule_hit =
+                                Some((RuleId::LogExpIdentity, alloc::format!("{fn_name}(1) = 0")));
+                            return arena.int(0, budget);
+                        }
+                        if let Some(k) = exact_log_base_int(&r, base_i32, budget)? {
+                            *rule_hit = Some((
+                                RuleId::LogExpIdentity,
+                                alloc::format!("{fn_name}({r}) = {k}"),
+                            ));
+                            return arena.int(i64::from(k), budget);
+                        }
+                    }
+                    if let ExprNode::Pow(b, e) = arena.node(sarg).clone()
+                        && let ExprNode::Rat(br) = arena.node(b).clone()
+                        && br == ExactRat::from_i32(base_i32)
+                    {
+                        *rule_hit = Some((
+                            RuleId::LogExpIdentity,
+                            alloc::format!("{fn_name}({base_i32}^x) = x"),
+                        ));
+                        return Ok(e);
                     }
                     arena.unary(op, sarg, budget)
                 }
@@ -405,6 +524,41 @@ fn eval_special_trig(
                 alloc::format!("tan({ang_s}) = {}", fmt_trig_val_brief(arena, res)),
             )))
         }
+        UnaryOp::Sec => {
+            if matches!(arena.node(cos_e), ExprNode::Rat(r) if r.is_zero()) {
+                return Err(QedxError::DomainError("sec undefined at odd multiples of pi/2"));
+            }
+            let one = arena.int(1, budget)?;
+            let raw = arena.div(one, cos_e, budget)?;
+            let res = simplify(arena, raw, budget)?.final_expr;
+            Ok(Some((
+                res,
+                alloc::format!("sec({ang_s}) = {}", fmt_trig_val_brief(arena, res)),
+            )))
+        }
+        UnaryOp::Csc => {
+            if matches!(arena.node(sin_e), ExprNode::Rat(r) if r.is_zero()) {
+                return Err(QedxError::DomainError("csc undefined at multiples of pi"));
+            }
+            let one = arena.int(1, budget)?;
+            let raw = arena.div(one, sin_e, budget)?;
+            let res = simplify(arena, raw, budget)?.final_expr;
+            Ok(Some((
+                res,
+                alloc::format!("csc({ang_s}) = {}", fmt_trig_val_brief(arena, res)),
+            )))
+        }
+        UnaryOp::Cot => {
+            if matches!(arena.node(sin_e), ExprNode::Rat(r) if r.is_zero()) {
+                return Err(QedxError::DomainError("cot undefined at multiples of pi"));
+            }
+            let raw = arena.div(cos_e, sin_e, budget)?;
+            let res = simplify(arena, raw, budget)?.final_expr;
+            Ok(Some((
+                res,
+                alloc::format!("cot({ang_s}) = {}", fmt_trig_val_brief(arena, res)),
+            )))
+        }
         _ => Ok(None),
     }
 }
@@ -505,6 +659,40 @@ fn floor_rat(r: &ExactRat, budget: &mut Budget) -> QedxResult<ExactInt> {
     } else {
         Ok(q)
     }
+}
+
+fn exact_log_base_int(r: &ExactRat, base: i32, budget: &mut Budget) -> QedxResult<Option<i32>> {
+    if r.is_neg() || r.is_zero() || base <= 1 {
+        return Ok(None);
+    }
+    let b_int = ExactInt::from_i64(i64::from(base));
+    if r.is_int() {
+        let mut cur = r.num();
+        let mut k = 0_i32;
+        while !cur.is_one() {
+            let (q, rem) = cur.div_rem(&b_int, budget)?;
+            if !rem.is_zero() {
+                return Ok(None);
+            }
+            cur = q;
+            k += 1;
+        }
+        return Ok(Some(k));
+    }
+    if r.num().is_one() {
+        let mut cur = r.den();
+        let mut k = 0_i32;
+        while !cur.is_one() {
+            let (q, rem) = cur.div_rem(&b_int, budget)?;
+            if !rem.is_zero() {
+                return Ok(None);
+            }
+            cur = q;
+            k -= 1;
+        }
+        return Ok(Some(k));
+    }
+    Ok(None)
 }
 
 fn is_provably_positive(arena: &ExprArena, id: ExprId) -> bool {

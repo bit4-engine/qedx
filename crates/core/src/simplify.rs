@@ -293,16 +293,159 @@ fn simplify_unary(
             ExprNode::Rat(r) => simplify_sqrt_rat(arena, cur, &r, budget, rec),
             _ => Ok(cur),
         },
+        UnaryOp::Factorial => match arena.node(s_arg).clone() {
+            ExprNode::Rat(r) => {
+                if !r.is_int() || r.is_neg() {
+                    return Err(QedxError::DomainError(
+                        "factorial requires non-negative integer",
+                    ));
+                }
+                if let Some(n_u32) = r.num().to_i64().and_then(|v| u32::try_from(v).ok())
+                    && n_u32 <= 1000
+                {
+                    let val = crate::combinatorics::factorial(n_u32, budget)?;
+                    let res = arena.exact_int(val.clone(), budget)?;
+                    return rec.record(
+                        arena,
+                        cur,
+                        res,
+                        RuleId::ConstantFold,
+                        StepRelation::Equiv,
+                        Vec::new(),
+                        1,
+                        format!("evaluate factorial: {n_u32}! = {val}"),
+                        budget,
+                    );
+                }
+                Ok(cur)
+            }
+            _ => Ok(cur),
+        },
+        UnaryOp::Floor | UnaryOp::Ceil | UnaryOp::Round | UnaryOp::Sign => {
+            match arena.node(s_arg).clone() {
+                ExprNode::Rat(r) => {
+                    let (q, rem) = r.num().div_rem(&r.den(), budget)?;
+                    let den = r.den();
+                    let val = match op {
+                        UnaryOp::Floor => {
+                            if rem.is_neg() {
+                                q.sub(&ExactInt::one(), budget)?
+                            } else {
+                                q
+                            }
+                        }
+                        UnaryOp::Ceil => {
+                            if !rem.is_zero() && !rem.is_neg() {
+                                q.add(&ExactInt::one(), budget)?
+                            } else {
+                                q
+                            }
+                        }
+                        UnaryOp::Round => {
+                            let two = ExactInt::from_i64(2);
+                            let two_abs_rem = rem.abs(budget)?.mul(&two, budget)?;
+                            if two_abs_rem >= den {
+                                if r.is_neg() {
+                                    q.sub(&ExactInt::one(), budget)?
+                                } else {
+                                    q.add(&ExactInt::one(), budget)?
+                                }
+                            } else {
+                                q
+                            }
+                        }
+                        UnaryOp::Sign => {
+                            if r.is_zero() {
+                                ExactInt::zero()
+                            } else if r.is_neg() {
+                                ExactInt::from_i64(-1)
+                            } else {
+                                ExactInt::one()
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    let fn_name = match op {
+                        UnaryOp::Floor => "floor",
+                        UnaryOp::Ceil => "ceil",
+                        UnaryOp::Round => "round",
+                        UnaryOp::Sign => "sign",
+                        _ => unreachable!(),
+                    };
+                    let res = arena.exact_int(val.clone(), budget)?;
+                    rec.record(
+                        arena,
+                        cur,
+                        res,
+                        RuleId::ConstantFold,
+                        StepRelation::Equiv,
+                        Vec::new(),
+                        1,
+                        format!("evaluate {fn_name}({r}) = {val}"),
+                        budget,
+                    )
+                }
+                ExprNode::Const(ConstKind::Pi) => {
+                    let v = match op {
+                        UnaryOp::Floor | UnaryOp::Round => 3,
+                        UnaryOp::Ceil => 4,
+                        UnaryOp::Sign => 1,
+                        _ => unreachable!(),
+                    };
+                    let res = arena.int(v, budget)?;
+                    rec.record(
+                        arena,
+                        cur,
+                        res,
+                        RuleId::ConstantFold,
+                        StepRelation::Equiv,
+                        Vec::new(),
+                        1,
+                        format!("evaluate discrete constant function at pi = {v}"),
+                        budget,
+                    )
+                }
+                ExprNode::Const(ConstKind::E) => {
+                    let v = match op {
+                        UnaryOp::Floor => 2,
+                        UnaryOp::Ceil | UnaryOp::Round => 3,
+                        UnaryOp::Sign => 1,
+                        _ => unreachable!(),
+                    };
+                    let res = arena.int(v, budget)?;
+                    rec.record(
+                        arena,
+                        cur,
+                        res,
+                        RuleId::ConstantFold,
+                        StepRelation::Equiv,
+                        Vec::new(),
+                        1,
+                        format!("evaluate discrete constant function at e = {v}"),
+                        budget,
+                    )
+                }
+                _ => Ok(cur),
+            }
+        }
         UnaryOp::Sin
         | UnaryOp::Cos
         | UnaryOp::Tan
+        | UnaryOp::Sec
+        | UnaryOp::Csc
+        | UnaryOp::Cot
         | UnaryOp::Asin
         | UnaryOp::Acos
         | UnaryOp::Atan
         | UnaryOp::Sinh
         | UnaryOp::Cosh
         | UnaryOp::Tanh
+        | UnaryOp::Asinh
+        | UnaryOp::Acosh
+        | UnaryOp::Atanh
         | UnaryOp::Ln
+        | UnaryOp::Log10
+        | UnaryOp::Log2
         | UnaryOp::Exp => Ok(cur),
     }
 }
@@ -653,6 +796,29 @@ fn simplify_pow(
                 String::from("cancel even integer power against square root"),
                 budget,
             );
+        }
+        // Reduce exact complex rational power (a + b*i)^k for integer k (including i^k and (1+i)^2)
+        if e_rat.is_int()
+            && let Some(e_i32) = e_rat.num().to_i32()
+            && e_i32.abs() <= 64
+            && let Some((re, im)) = extract_complex_rat(arena, s_base, budget)?
+            && !im.is_zero()
+        {
+            let (out_re, out_im) = complex_rat_pow_i32(&re, &im, e_i32, budget)?;
+            let res = build_complex_rat_expr(arena, &out_re, &out_im, budget)?;
+            if res != cur {
+                return rec.record(
+                    arena,
+                    cur,
+                    res,
+                    RuleId::ConstantFold,
+                    StepRelation::Equiv,
+                    Vec::new(),
+                    1,
+                    format!("reduce complex integer power (^ {e_i32})"),
+                    budget,
+                );
+            }
         }
     }
 
@@ -1458,4 +1624,110 @@ fn dist_mul_pair(
         }
     }
     arena.add(prod_terms, budget)
+}
+
+fn extract_complex_rat(
+    arena: &ExprArena,
+    id: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<Option<(ExactRat, ExactRat)>> {
+    budget.consume(1)?;
+    match arena.node(id) {
+        ExprNode::Rat(r) => Ok(Some((r.clone(), ExactRat::zero()))),
+        ExprNode::Const(ConstKind::ImagI) => Ok(Some((ExactRat::zero(), ExactRat::one()))),
+        ExprNode::Unary(UnaryOp::Neg, inner) => {
+            let Some((re, im)) = extract_complex_rat(arena, *inner, budget)? else {
+                return Ok(None);
+            };
+            Ok(Some((re.neg(budget)?, im.neg(budget)?)))
+        }
+        ExprNode::Mul(fs) => {
+            let mut re = ExactRat::one();
+            let mut im = ExactRat::zero();
+            for &f in fs {
+                let Some((fr, fi)) = extract_complex_rat(arena, f, budget)? else {
+                    return Ok(None);
+                };
+                let next_re = re.mul(&fr, budget)?.sub(&im.mul(&fi, budget)?, budget)?;
+                let next_im = re.mul(&fi, budget)?.add(&im.mul(&fr, budget)?, budget)?;
+                re = next_re;
+                im = next_im;
+            }
+            Ok(Some((re, im)))
+        }
+        ExprNode::Add(ts) => {
+            let mut re = ExactRat::zero();
+            let mut im = ExactRat::zero();
+            for &t in ts {
+                let Some((tr, ti)) = extract_complex_rat(arena, t, budget)? else {
+                    return Ok(None);
+                };
+                re = re.add(&tr, budget)?;
+                im = im.add(&ti, budget)?;
+            }
+            Ok(Some((re, im)))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn complex_rat_pow_i32(
+    re: &ExactRat,
+    im: &ExactRat,
+    exp: i32,
+    budget: &mut Budget,
+) -> QedxResult<(ExactRat, ExactRat)> {
+    if re.is_zero() && im.is_zero() && exp <= 0 {
+        return Err(QedxError::DivisionByZero);
+    }
+    let (mut br, mut bi) = if exp < 0 {
+        let norm2 = re.mul(re, budget)?.add(&im.mul(im, budget)?, budget)?;
+        (re.div(&norm2, budget)?, im.neg(budget)?.div(&norm2, budget)?)
+    } else {
+        (re.clone(), im.clone())
+    };
+    let mut acc_r = ExactRat::one();
+    let mut acc_i = ExactRat::zero();
+    let mut e = exp.unsigned_abs();
+    while e > 0 {
+        budget.consume(1)?;
+        if e & 1 == 1 {
+            let nr = acc_r.mul(&br, budget)?.sub(&acc_i.mul(&bi, budget)?, budget)?;
+            let ni = acc_r.mul(&bi, budget)?.add(&acc_i.mul(&br, budget)?, budget)?;
+            acc_r = nr;
+            acc_i = ni;
+        }
+        e >>= 1;
+        if e > 0 {
+            let nr = br.mul(&br, budget)?.sub(&bi.mul(&bi, budget)?, budget)?;
+            let ni = br.mul(&bi, budget)?.add(&bi.mul(&br, budget)?, budget)?;
+            br = nr;
+            bi = ni;
+        }
+    }
+    Ok((acc_r, acc_i))
+}
+
+fn build_complex_rat_expr(
+    arena: &mut ExprArena,
+    re: &ExactRat,
+    im: &ExactRat,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    if im.is_zero() {
+        return arena.rat(re.clone(), budget);
+    }
+    let imag_i = arena.sym_const(ConstKind::ImagI, budget)?;
+    let im_term = if im.is_one() {
+        imag_i
+    } else {
+        let im_rat = arena.rat(im.clone(), budget)?;
+        arena.mul(vec![im_rat, imag_i], budget)?
+    };
+    if re.is_zero() {
+        Ok(im_term)
+    } else {
+        let re_term = arena.rat(re.clone(), budget)?;
+        arena.add(vec![re_term, im_term], budget)
+    }
 }
