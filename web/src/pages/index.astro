@@ -9,6 +9,7 @@ import { ThemeToggle } from '../components/ThemeToggle';
 
 const wasmBytes = readFileSync(resolve(process.cwd(), 'src/wasm/qedx_wasm_bg.wasm'));
 const wasmGzKib = (gzipSync(wasmBytes).length / 1024).toFixed(1);
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 const crates = [
   { name: 'qedx-core', path: 'crates/core', noStd: true, unsafeMode: 'forbid', role: 'SVO BigInt/BigRational, hash-consed arena AST, Fuel budget, StepGraph, ProofKernel, calculus, linalg, formal proofs' },
@@ -48,7 +49,7 @@ const bibtex = `@software{bit4_qedx_2026,
       <nav class="hidden md:flex items-center gap-6 text-sm text-[var(--ink-muted)]">
         <a href="#abstract" class="hover:text-[var(--ink)] transition-colors">Abstract</a>
         <a href="#workbench" class="hover:text-[var(--ink)] transition-colors font-medium text-[var(--cobalt)]">Live Workbench</a>
-        <a href="/studio" class="hover:text-[var(--ink)] transition-colors font-semibold text-[var(--emerald)]">Studio</a>
+        <a href={`${base}/studio`} class="hover:text-[var(--ink)] transition-colors font-semibold text-[var(--emerald)]">Studio</a>
         <a href="#architecture" class="hover:text-[var(--ink)] transition-colors">Architecture</a>
         <a href="#verification" class="hover:text-[var(--ink)] transition-colors">RLVR &amp; PRM</a>
         <a href="#quickstart" class="hover:text-[var(--ink)] transition-colors">Quickstart</a>
@@ -95,7 +96,7 @@ const bibtex = `@software{bit4_qedx_2026,
 
         <div class="flex flex-wrap items-center gap-3 pt-1">
           <a
-            href="/studio"
+            href={`${base}/studio`}
             class="inline-flex items-center gap-2 rounded-lg bg-[var(--cobalt)] px-4 py-2.5 text-sm font-medium text-white shadow-sm hover:opacity-90 transition-opacity"
           >
             Open qedx Studio (Grapher &middot; Notebook &middot; Matrix) &rarr;

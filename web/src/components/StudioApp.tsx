@@ -38,7 +38,7 @@ export const StudioApp: React.FC = () => {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3">
           <div className="flex items-center gap-3">
             <a
-              href="/"
+              href={import.meta.env.BASE_URL}
               className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] hover:border-[var(--ink)] transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />

@@ -19,21 +19,35 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Resolve wasm-bindgen version from Cargo.lock
+        run: |
+          WASM_BINDGEN_VER=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)
+          echo "WASM_BINDGEN_VER=$WASM_BINDGEN_VER" >> "$GITHUB_ENV"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ env.WASM_BINDGEN_VER }}
+
       - name: Run full workspace test suite (including 10k+ fuzz/property tests)
         run: cargo test --workspace
 
       - name: Enforce zero Clippy warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build WASM release binary & enforce < 300 KiB gzipped budget
+      - name: Build & post-process WASM binary & enforce < 300 KiB gzipped budget
         run: |
           cargo build -p qedx-wasm --target wasm32-unknown-unknown --profile wasm-release
-          GZ_BYTES=$(gzip -c target/wasm32-unknown-unknown/wasm-release/qedx_wasm.wasm | wc -c)
+          wasm-bindgen target/wasm32-unknown-unknown/wasm-release/qedx_wasm.wasm \
+            --target web \
+            --out-dir target/wasm-pkg \
+            --remove-name-section \
+            --remove-producers-section
+          GZ_BYTES=$(gzip -c target/wasm-pkg/qedx_wasm_bg.wasm | wc -c)
           echo "Gzipped WASM size: $GZ_BYTES bytes"
           test "$GZ_BYTES" -lt 307200
 
-      - name: Build Python FFI library
-        run: cargo build -p qedx-py --release
+      - name: Build Python FFI library and release CLI
+        run: cargo build -p qedx-py -p qedx-cli --release
 
   web:
     runs-on: ubuntu-latest
@@ -46,8 +60,10 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Install web dependencies & build static Astro site
+      - name: Install web dependencies & build static Astro site (GitHub Pages subpath)
         working-directory: web
+        env:
+          ASTRO_BASE: /qedx
         run: |
           npm ci
           npm run build

@@ -174,14 +174,3 @@ def mine_hard_examples(
         )
     )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
-
-
-def tir_exec(cmd: str) -> str:
-    return _take_c_str(_LIB.qedx_tir_exec(cmd.encode("utf-8")))
-
-
-def diff(expr: str, var: str = "x") -> str:
-    out = _take_c_str(_LIB.qedx_diff(expr.encode("utf-8"), var.encode("utf-8")))
-    if out.startswith("ERR:"):
-        raise ValueError(out[4:])
-    return out
