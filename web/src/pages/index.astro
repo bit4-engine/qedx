@@ -1,7 +1,13 @@
 ---
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import Layout from '../layouts/Layout.astro';
 import { Workbench } from '../components/Workbench';
 import { QuickstartTabs } from '../components/QuickstartTabs';
+
+const wasmBytes = readFileSync(resolve(process.cwd(), 'src/wasm/qedx_wasm_bg.wasm'));
+const wasmGzKib = (gzipSync(wasmBytes).length / 1024).toFixed(1);
 
 const crates = [
   { name: 'qedx-core', path: 'crates/core', noStd: true, unsafeMode: 'forbid', role: 'SVO BigInt/BigRational, hash-consed arena AST, Fuel budget, StepGraph, ProofKernel, calculus, linalg, formal proofs' },
@@ -11,7 +17,7 @@ const crates = [
   { name: 'qedx-parse', path: 'crates/parse', noStd: true, unsafeMode: 'forbid', role: 'Strict & Lenient LaTeX/ASCII parser (\\boxed{}, \\frac, implicit mul) + Plain/LaTeX/JSON/ChatML formatters' },
   { name: 'qedx-verify', path: 'crates/verify', noStd: true, unsafeMode: 'forbid', role: 'Anti-reward-hacking equivalence (is_equiv_str) + 3-axis Process Reward Verifier (PRM)' },
   { name: 'qedx-gen', path: 'crates/gen', noStd: false, unsafeMode: 'forbid', role: 'Rayon parallel backward generator (seed + shard_id) with 0%-poisoned verification gate' },
-  { name: 'qedx-wasm', path: 'crates/wasm', noStd: false, unsafeMode: 'allow (FFI)', role: 'wasm-bindgen stateful <c>...</c> TIR runtime & Workbench JSON API (~141 KiB gzipped)' },
+  { name: 'qedx-wasm', path: 'crates/wasm', noStd: false, unsafeMode: 'allow (FFI)', role: `wasm-bindgen stateful <c>...</c> TIR sandbox + Workbench JSON API (${wasmGzKib} KiB gzipped)` },
   { name: 'qedx-py', path: 'crates/py', noStd: false, unsafeMode: 'allow (FFI)', role: 'C-ABI + Python ctypes wrapper & RLVRCurriculumLoop closed-loop training bridge' },
   { name: 'qedx-cli', path: 'crates/cli', noStd: false, unsafeMode: 'forbid', role: 'Unified developer & batch CLI for evaluation, proof checking, TIR sessions, and dataset export' },
 ];
@@ -81,7 +87,7 @@ const bibtex = `@software{bit4_qedx_2026,
         </h1>
 
         <p class="text-base sm:text-lg leading-relaxed text-[var(--ink-muted)] max-w-3xl">
-          Designed for Bit4 training and live zero-KV browser inference, <code class="font-mono-code text-sm text-[var(--ink)]">qedx</code> replaces brittle floating-point heuristics and slow Python CAS bottlenecks with an exact rational-algebraic engine across <strong class="font-medium text-[var(--ink)]">Mathematics, Physics, and Chemistry</strong>—compiling to a deterministic <strong class="font-medium text-[var(--ink)]">~141 KiB gzipped WebAssembly</strong> sandbox.
+          Designed for Bit4 training and live zero-KV browser inference, <code class="font-mono-code text-sm text-[var(--ink)]">qedx</code> replaces brittle floating-point heuristics and slow Python CAS bottlenecks with an exact rational-algebraic engine across <strong class="font-medium text-[var(--ink)]">Mathematics, Physics, and Chemistry</strong>—compiling to a deterministic <strong class="font-medium text-[var(--ink)]">{wasmGzKib} KiB gzipped WebAssembly</strong> sandbox.
         </p>
       </div>
 
@@ -92,7 +98,7 @@ const bibtex = `@software{bit4_qedx_2026,
             WASM Footprint
           </div>
           <div class="mt-1 font-serif-display text-2xl font-medium text-[var(--ink)]">
-            140.6 KiB <span class="text-sm font-mono-code text-[var(--ink-muted)]">gz</span>
+            {wasmGzKib} KiB <span class="text-sm font-mono-code text-[var(--ink-muted)]">gz</span>
           </div>
           <div class="mt-1 text-xs text-[var(--ink-muted)]">
             Full Math + Units + Phys + Chem TIR
@@ -160,7 +166,7 @@ const bibtex = `@software{bit4_qedx_2026,
         </p>
       </div>
 
-      <Workbench client:load />
+      <Workbench client:load wasmGzKib={wasmGzKib} />
     </section>
 
     <!-- Architecture & Bit4 0-KV Flow -->

@@ -3,12 +3,29 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use qedx_core::{
-    Budget, ExactRat, ExprArena, ExprId, ExprNode, QedxError, SymId, simplify,
+    Budget, ConstKind, ExactRat, ExprArena, ExprId, ExprNode, QedxError, SymId, UniPoly,
+    simplify, simplify_identities,
 };
 use qedx_parse::{ParseMode, parse_expr};
 use qedx_units::{convert_rat, lookup_unit};
 
-use crate::eval::{ExactEvalVal, PROBE_VALUES, eval_exact_rat, eval_f64_strict, expand_bounded};
+use crate::eval::{
+    ExactEvalVal, PROBE_VALUES, eval_complex_strict, eval_exact_rat, eval_f64_strict,
+    expand_bounded, generate_seeded_probes,
+};
+
+/// Domain-checking strictness for equivalence queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EquivMode {
+    /// Rejects expressions that differ on removable singularities / domain holes
+    /// (e.g. `(x^2 - 1)/(x - 1)` vs `x + 1` at `x = 1`, or `sqrt(x^2)` vs `x`).
+    StrictDomain,
+    /// Treats removable rational denominator holes as generically equivalent
+    /// while still catching branch-cut mismatches (`sqrt(x^2)` vs `x`).
+    AlgebraicGeneric,
+}
+
+const PRIME_STRIDES: [usize; 8] = [1, 5, 7, 11, 13, 17, 19, 23];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EquivStatus {
@@ -75,24 +92,46 @@ impl QtyTolerance {
     }
 }
 
-/// Multi-stage equivalence check on parsed AST expressions inside `arena`.
+/// Multi-stage equivalence check on parsed AST expressions inside `arena`
+/// using strict domain semantics (`EquivMode::StrictDomain`).
 pub fn is_equiv_expr(
     arena: &mut ExprArena,
     a: ExprId,
     b: ExprId,
     budget: &mut Budget,
 ) -> EquivResult {
+    is_equiv_expr_with_options(arena, a, b, EquivMode::StrictDomain, 0, budget)
+}
+
+/// Multi-stage equivalence check with configurable domain strictness and seeded probes.
+pub fn is_equiv_expr_with_options(
+    arena: &mut ExprArena,
+    a: ExprId,
+    b: ExprId,
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> EquivResult {
     if a == b {
         return EquivResult::ok("hash_consed_eq");
     }
 
-    // Stage 1: Canonical symbolic simplification + difference zero check
-    if let (Ok(ga), Ok(gb)) = (simplify(arena, a, budget), simplify(arena, b, budget)) {
+    if mode == EquivMode::StrictDomain
+        && let Some(pole_err) = check_denominator_poles(arena, a, b, budget)
+    {
+        return pole_err;
+    }
+
+    // Stage 1: Canonical symbolic + transcendental identity simplification
+    if let (Ok(ga), Ok(gb)) = (
+        simplify_identities(arena, a, budget),
+        simplify_identities(arena, b, budget),
+    ) {
         if ga.final_expr == gb.final_expr {
             return EquivResult::ok("canonical_symbolic");
         }
         if let Ok(diff) = arena.sub(ga.final_expr, gb.final_expr, budget)
-            && let Ok(gd) = simplify(arena, diff, budget)
+            && let Ok(gd) = simplify_identities(arena, diff, budget)
             && matches!(arena.node(gd.final_expr), ExprNode::Rat(r) if r.is_zero())
         {
             return EquivResult::ok("canonical_symbolic");
@@ -105,14 +144,14 @@ pub fn is_equiv_expr(
             return EquivResult::ok("expanded_symbolic");
         }
         if let Ok(diff) = arena.sub(ea, eb, budget)
-            && let Ok(gd) = simplify(arena, diff, budget)
+            && let Ok(gd) = simplify_identities(arena, diff, budget)
             && matches!(arena.node(gd.final_expr), ExprNode::Rat(r) if r.is_zero())
         {
             return EquivResult::ok("expanded_symbolic");
         }
     }
 
-    // Stage 3: Sign-aware multi-point Schwartz-Zippel verification
+    // Stage 3: Sign-aware multi-point Schwartz-Zippel (with complex support)
     let mut vars = arena.free_vars(a);
     for v in arena.free_vars(b) {
         if !vars.contains(&v) {
@@ -120,7 +159,16 @@ pub fn is_equiv_expr(
         }
     }
 
-    let trials = if vars.is_empty() { 1 } else { PROBE_VALUES.len() };
+    let has_complex = contains_imag_i(arena, a) || contains_imag_i(arena, b);
+    let probes: Vec<ExactRat> = if seed == 0 {
+        PROBE_VALUES
+            .iter()
+            .map(|&(n, d)| ExactRat::Small(n, d))
+            .collect()
+    } else {
+        generate_seeded_probes(seed, 12)
+    };
+    let trials = if vars.is_empty() { 1 } else { probes.len() };
     let mut agree_count = 0usize;
 
     for trial in 0..trials {
@@ -128,10 +176,40 @@ pub fn is_equiv_expr(
             .iter()
             .enumerate()
             .map(|(vi, &sym)| {
-                let (n, d) = PROBE_VALUES[(trial + vi) % PROBE_VALUES.len()];
-                (sym, ExactRat::Small(n, d))
+                let stride = PRIME_STRIDES[vi % PRIME_STRIDES.len()];
+                let idx = (trial * stride + vi * 3) % probes.len();
+                (sym, probes[idx].clone())
             })
             .collect();
+
+        if has_complex {
+            match (
+                eval_complex_strict(arena, a, &env),
+                eval_complex_strict(arena, b, &env),
+            ) {
+                (Some(ca), Some(cb)) => {
+                    let scale = ca.abs().max(cb.abs()).max(1.0);
+                    if (ca - cb).abs() > 1e-9 * scale {
+                        return EquivResult::no(
+                            "schwartz_zippel_complex",
+                            format!(
+                                "complex mismatch at test point: ({:.6}+{:.6}i) != ({:.6}+{:.6}i)",
+                                ca.re, ca.im, cb.re, cb.im
+                            ),
+                        );
+                    }
+                    agree_count += 1;
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    return EquivResult::no(
+                        "schwartz_zippel_complex",
+                        String::from("complex domain mismatch at test point"),
+                    );
+                }
+                (None, None) => {}
+            }
+            continue;
+        }
 
         let ra = eval_exact_rat(arena, a, &env, budget);
         let rb = eval_exact_rat(arena, b, &env, budget);
@@ -177,9 +255,13 @@ pub fn is_equiv_expr(
         }
     }
 
-    let needed = if vars.is_empty() { 1 } else { 3 };
+    let needed = if vars.is_empty() { 1 } else { 4 };
     if agree_count >= needed {
-        EquivResult::ok("schwartz_zippel")
+        EquivResult::ok(if has_complex {
+            "schwartz_zippel_complex"
+        } else {
+            "schwartz_zippel"
+        })
     } else {
         EquivResult::indet(
             "schwartz_zippel",
@@ -188,8 +270,20 @@ pub fn is_equiv_expr(
     }
 }
 
-/// String-level equivalence check for RLVR `\boxed{...}` outputs, solution sets, and algebraic expressions.
+/// String-level equivalence check (`EquivMode::StrictDomain`) for RLVR `\boxed{...}` outputs.
 pub fn is_equiv_str(lhs: &str, rhs: &str, budget: &mut Budget) -> EquivResult {
+    is_equiv_str_with_options(lhs, rhs, EquivMode::StrictDomain, 0, budget)
+}
+
+/// Configurable string-level equivalence check supporting `StrictDomain` vs `AlgebraicGeneric`
+/// and seeded Schwartz-Zippel probing.
+pub fn is_equiv_str_with_options(
+    lhs: &str,
+    rhs: &str,
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> EquivResult {
     let a_clean = strip_answer_wrappers(lhs);
     let b_clean = strip_answer_wrappers(rhs);
 
@@ -207,7 +301,123 @@ pub fn is_equiv_str(lhs: &str, rhs: &str, budget: &mut Budget) -> EquivResult {
         Err(err) => return EquivResult::no("parse", format!("RHS parse error: {err}")),
     };
 
-    is_equiv_expr(&mut arena, ea, eb, budget)
+    is_equiv_expr_with_options(&mut arena, ea, eb, mode, seed, budget)
+}
+
+fn contains_imag_i(arena: &ExprArena, id: ExprId) -> bool {
+    match arena.node(id) {
+        ExprNode::Const(ConstKind::ImagI) => true,
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => xs.iter().any(|&x| contains_imag_i(arena, x)),
+        ExprNode::Pow(b, e) | ExprNode::Rel(_, b, e) => {
+            contains_imag_i(arena, *b) || contains_imag_i(arena, *e)
+        }
+        ExprNode::Unary(_, x) => contains_imag_i(arena, *x),
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => false,
+    }
+}
+
+fn check_denominator_poles(
+    arena: &ExprArena,
+    a: ExprId,
+    b: ExprId,
+    budget: &mut Budget,
+) -> Option<EquivResult> {
+    let mut denoms = Vec::new();
+    collect_denominators(arena, a, &mut denoms);
+    collect_denominators(arena, b, &mut denoms);
+    if denoms.is_empty() {
+        return None;
+    }
+
+    let mut all_vars = arena.free_vars(a);
+    for v in arena.free_vars(b) {
+        if !all_vars.contains(&v) {
+            all_vars.push(v);
+        }
+    }
+
+    for denom in denoms {
+        let vars = arena.free_vars(denom);
+        if vars.len() != 1 {
+            continue;
+        }
+        let var = vars[0];
+        let Ok(Some(poly)) = UniPoly::from_expr(arena, denom, var, budget) else {
+            continue;
+        };
+        let Ok(fact) = poly.factor_over_q(budget) else {
+            continue;
+        };
+        for (factor, _) in fact.factors {
+            if factor.degree() == 1 {
+                let c0 = &factor.coeffs[0];
+                let c1 = &factor.coeffs[1];
+                if !c1.is_zero()
+                    && let Ok(neg_c0) = c0.neg(budget)
+                    && let Ok(root) = neg_c0.div(c1, budget)
+                {
+                    let env: Vec<(SymId, ExactRat)> = all_vars
+                        .iter()
+                        .map(|&v| {
+                            if v == var {
+                                (v, root.clone())
+                            } else {
+                                (v, ExactRat::Small(11, 3))
+                            }
+                        })
+                        .collect();
+                    let def_a = is_defined_at(arena, a, &env, budget);
+                    let def_b = is_defined_at(arena, b, &env, budget);
+                    if def_a != def_b {
+                        return Some(EquivResult::no(
+                            "domain_pole",
+                            format!("domain mismatch at pole {} = {}", arena.sym_name(var), root),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_denominators(arena: &ExprArena, id: ExprId, out: &mut Vec<ExprId>) {
+    match arena.node(id) {
+        ExprNode::Pow(base, exp) => {
+            if let ExprNode::Rat(r) = arena.node(*exp)
+                && r.is_neg()
+                && !out.contains(base)
+            {
+                out.push(*base);
+            }
+            collect_denominators(arena, *base, out);
+            collect_denominators(arena, *exp, out);
+        }
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
+            for &x in xs {
+                collect_denominators(arena, x, out);
+            }
+        }
+        ExprNode::Unary(_, x) => collect_denominators(arena, *x, out),
+        ExprNode::Rel(_, l, r) => {
+            collect_denominators(arena, *l, out);
+            collect_denominators(arena, *r, out);
+        }
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => {}
+    }
+}
+
+fn is_defined_at(
+    arena: &ExprArena,
+    id: ExprId,
+    env: &[(SymId, ExactRat)],
+    budget: &mut Budget,
+) -> bool {
+    match eval_exact_rat(arena, id, env, budget) {
+        Ok(ExactEvalVal::Rat(_)) => true,
+        Ok(ExactEvalVal::Irrational) => eval_f64_strict(arena, id, env).is_some(),
+        Err(_) => false,
+    }
 }
 
 /// Unit- and tolerance-aware STEM equivalence check (e.g. `"1000 m"` vs `"1 km"`, `"25 °C"` vs `"298.15 K"`).

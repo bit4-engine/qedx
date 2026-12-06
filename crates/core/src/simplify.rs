@@ -546,6 +546,37 @@ fn simplify_pow(
                 budget,
             );
         }
+        // sqrt(u)^(2*k) -> u^k for positive integer k (requiring NonNegative(u) if symbolic)
+        if e_rat.is_int()
+            && let Some(e_i32) = e_rat.num().to_i32()
+            && e_i32 > 0
+            && e_i32 % 2 == 0
+            && let ExprNode::Unary(UnaryOp::Sqrt, inner) = arena.node(s_base).clone()
+        {
+            let k = e_i32 / 2;
+            let res = if k == 1 {
+                inner
+            } else {
+                let k_exp = arena.int(i64::from(k), budget)?;
+                arena.pow(inner, k_exp, budget)?
+            };
+            let conds = if is_provably_nonneg(arena, inner) {
+                Vec::new()
+            } else {
+                vec![Constraint::NonNegative(inner)]
+            };
+            return rec.record(
+                arena,
+                cur,
+                res,
+                RuleId::SqrtSimplify,
+                StepRelation::Equiv,
+                conds,
+                2,
+                String::from("cancel even integer power against square root"),
+                budget,
+            );
+        }
     }
 
     Ok(cur)
@@ -921,6 +952,15 @@ fn is_provably_nonzero(arena: &ExprArena, id: ExprId) -> bool {
     match arena.node(id) {
         ExprNode::Rat(r) => !r.is_zero(),
         ExprNode::Const(ConstKind::Pi | ConstKind::E | ConstKind::ImagI) => true,
+        _ => false,
+    }
+}
+
+fn is_provably_nonneg(arena: &ExprArena, id: ExprId) -> bool {
+    match arena.node(id) {
+        ExprNode::Rat(r) => !r.is_neg(),
+        ExprNode::Const(ConstKind::Pi | ConstKind::E) => true,
+        ExprNode::Unary(UnaryOp::Exp | UnaryOp::Abs | UnaryOp::Sqrt, _) => true,
         _ => false,
     }
 }

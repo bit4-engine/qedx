@@ -9,6 +9,7 @@ pub mod calculus;
 pub mod combinatorics;
 pub mod constraint;
 pub mod error;
+pub mod float_math;
 pub mod identities;
 pub mod kernel;
 pub mod linalg;

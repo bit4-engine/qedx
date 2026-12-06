@@ -1,11 +1,21 @@
 use qedx_core::{
-    Budget, Constraint, ExprArena, InequalityProof, PropProofResult, UniPoly, Verbosity,
-    parse_prop, prove_poly_nonneg, prove_prop, prove_sum_induction, simplify, verify_graph,
+    Budget, Constraint, ExactRat, ExprArena, InequalityProof, PropProofResult, UniPoly, Verbosity,
+    parse_prop, prove_poly_nonneg, prove_prop, prove_sum_induction, simplify_identities,
+    verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
-use qedx_verify::{EquivStatus, PrmErrorKind, is_equiv_str, score_math_steps};
+use qedx_verify::{
+    EquivMode, EquivStatus, PrmErrorKind, is_equiv_str_with_options, score_math_steps,
+};
 
-use crate::tir::TirSession;
+#[cfg(feature = "chem")]
+use qedx_chem::{AmountInput, balance_reaction, gibbs_free_energy, ph_weak_acid, solve_stoichiometry};
+#[cfg(feature = "phys")]
+use qedx_phys::{
+    PhysVar, classify_rlc, solve_harmonic_oscillator, solve_physics, solve_rc_charging,
+};
+
+use crate::tir::{TirSession, parse_rat_or_decimal};
 
 pub fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -71,7 +81,7 @@ pub fn eval_detailed_json(expr: &str, verbosity_str: &str) -> String {
         }
     };
 
-    let graph = match simplify(&mut arena, root, &mut budget) {
+    let graph = match simplify_identities(&mut arena, root, &mut budget) {
         Ok(g) => g,
         Err(err) => {
             return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string()));
@@ -137,8 +147,17 @@ pub fn eval_detailed_json(expr: &str, verbosity_str: &str) -> String {
 }
 
 pub fn equiv_detailed_json(lhs: &str, rhs: &str) -> String {
+    equiv_detailed_json_mode(lhs, rhs, true)
+}
+
+pub fn equiv_detailed_json_mode(lhs: &str, rhs: &str, strict_domain: bool) -> String {
     let mut budget = Budget::default_wasm();
-    let res = is_equiv_str(lhs, rhs, &mut budget);
+    let mode = if strict_domain {
+        EquivMode::StrictDomain
+    } else {
+        EquivMode::AlgebraicGeneric
+    };
+    let res = is_equiv_str_with_options(lhs, rhs, mode, 0, &mut budget);
     let (status_str, detail) = match &res.status {
         EquivStatus::Equivalent => ("Equivalent", "Expressions are algebraically equivalent"),
         EquivStatus::NotEquivalent(msg) => ("NotEquivalent", msg.as_str()),
@@ -148,8 +167,13 @@ pub fn equiv_detailed_json(lhs: &str, rhs: &str) -> String {
     let rhs_latex = try_latex(rhs).unwrap_or_else(|| rhs.trim().to_string());
 
     format!(
-        "{{\"equivalent\":{},\"method\":{},\"status\":{},\"detail\":{},\"lhs_latex\":{},\"rhs_latex\":{}}}",
+        "{{\"equivalent\":{},\"mode\":{},\"method\":{},\"status\":{},\"detail\":{},\"lhs_latex\":{},\"rhs_latex\":{}}}",
         res.equivalent,
+        json_str(if strict_domain {
+            "StrictDomain"
+        } else {
+            "AlgebraicGeneric"
+        }),
         json_str(res.method),
         json_str(status_str),
         json_str(detail),
@@ -534,4 +558,287 @@ pub fn tir_exec_json(session: &mut TirSession, cmd: &str) -> String {
         json_opt_str(error_code.as_deref()),
         json_opt_str(latex.as_deref()),
     )
+}
+
+#[cfg(feature = "phys")]
+pub fn solve_physics_json(target: &str, givens_str: &str) -> String {
+    let mut budget = Budget::default_wasm();
+    let Some(target_var) = PhysVar::from_symbol(target.trim()) else {
+        return format!(
+            "{{\"ok\":false,\"error\":{}}}",
+            json_str(&format!("unknown physics target variable '{}'", target.trim()))
+        );
+    };
+    let givens = match crate::tir::parse_phys_givens(givens_str, &mut budget) {
+        Ok(g) => g,
+        Err(err_xml) => {
+            return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err_xml));
+        }
+    };
+    let mut arena = ExprArena::new();
+    match solve_physics(&mut arena, &givens, target_var, 4, &mut budget) {
+        Ok(paths) => {
+            let mut paths_json = String::from("[");
+            for (pi, path) in paths.iter().enumerate() {
+                if pi > 0 {
+                    paths_json.push(',');
+                }
+                let val_plain = format_expr(&arena, path.final_expr, FormatKind::Plain);
+                let val_latex = format_expr(&arena, path.final_expr, FormatKind::LaTeX);
+                let mut steps_json = String::from("[");
+                for (si, st) in path.steps.iter().enumerate() {
+                    if si > 0 {
+                        steps_json.push(',');
+                    }
+                    let res_plain = format_expr(&arena, st.value_expr, FormatKind::Plain);
+                    steps_json.push_str(&format!(
+                        "{{\"law\":{},\"solved_var\":{},\"result\":{}}}",
+                        json_str(st.law.formula_str()),
+                        json_str(st.solved_var.symbol()),
+                        json_str(&res_plain),
+                    ));
+                }
+                steps_json.push(']');
+                let laws_json = path
+                    .steps
+                    .iter()
+                    .map(|s| json_str(s.law.formula_str()))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                paths_json.push_str(&format!(
+                    "{{\"laws\":[{laws_json}],\"value_plain\":{},\"value_latex\":{},\"unit\":{},\"steps\":{steps_json}}}",
+                    json_str(&val_plain),
+                    json_str(&val_latex),
+                    json_str(&path.si_unit.symbol),
+                ));
+            }
+            paths_json.push(']');
+            format!(
+                "{{\"ok\":true,\"target\":{},\"paths\":{paths_json}}}",
+                json_str(target_var.symbol())
+            )
+        }
+        Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    }
+}
+
+#[cfg(not(feature = "phys"))]
+pub fn solve_physics_json(_target: &str, _givens_str: &str) -> String {
+    String::from("{\"ok\":false,\"error\":\"phys feature disabled\"}")
+}
+
+#[cfg(feature = "phys")]
+pub fn solve_ode_json(kind: &str, params: &str) -> String {
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+    let t_sym = arena.intern_sym("t");
+    let parts: Vec<&str> = params
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "rlc" if parts.len() == 3 => {
+            let (Ok(r), Ok(l), Ok(c)) = (
+                parse_rat_or_decimal(parts[0], &mut budget),
+                parse_rat_or_decimal(parts[1], &mut budget),
+                parse_rat_or_decimal(parts[2], &mut budget),
+            ) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("expected numeric R, L, C"));
+            };
+            match classify_rlc(&r, &l, &c, &mut budget) {
+                Ok(res) => format!(
+                    "{{\"ok\":true,\"kind\":\"rlc\",\"damping\":{},\"alpha\":{},\"omega0_sq\":{},\"discriminant\":{}}}",
+                    json_str(&format!("{:?}", res.damping)),
+                    json_str(&res.alpha.to_string()),
+                    json_str(&res.omega0_sq.to_string()),
+                    json_str(&res.discriminant.to_string()),
+                ),
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "rc" if parts.len() == 3 => {
+            let (Ok(r), Ok(c), Ok(v0)) = (
+                parse_rat_or_decimal(parts[0], &mut budget),
+                parse_rat_or_decimal(parts[1], &mut budget),
+                parse_rat_or_decimal(parts[2], &mut budget),
+            ) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("expected numeric R, C, V0"));
+            };
+            match solve_rc_charging(&mut arena, &r, &c, &v0, t_sym, &mut budget) {
+                Ok(sol) => format!(
+                    "{{\"ok\":true,\"kind\":\"rc\",\"tau_s\":{},\"voltage_plain\":{},\"voltage_latex\":{},\"current_plain\":{},\"current_latex\":{}}}",
+                    json_str(&sol.tau_s.to_string()),
+                    json_str(&format_expr(&arena, sol.voltage_expr, FormatKind::Plain)),
+                    json_str(&format_expr(&arena, sol.voltage_expr, FormatKind::LaTeX)),
+                    json_str(&format_expr(&arena, sol.current_expr, FormatKind::Plain)),
+                    json_str(&format_expr(&arena, sol.current_expr, FormatKind::LaTeX)),
+                ),
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "sho" if parts.len() == 4 => {
+            let (Ok(m), Ok(k), Ok(x0), Ok(v0)) = (
+                parse_rat_or_decimal(parts[0], &mut budget),
+                parse_rat_or_decimal(parts[1], &mut budget),
+                parse_rat_or_decimal(parts[2], &mut budget),
+                parse_rat_or_decimal(parts[3], &mut budget),
+            ) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("expected numeric m, k, x0, v0"));
+            };
+            match solve_harmonic_oscillator(&mut arena, &m, &k, &x0, &v0, t_sym, &mut budget) {
+                Ok(sol) => format!(
+                    "{{\"ok\":true,\"kind\":\"sho\",\"omega_plain\":{},\"period_plain\":{},\"position_plain\":{},\"position_latex\":{}}}",
+                    json_str(&format_expr(&arena, sol.omega_expr, FormatKind::Plain)),
+                    json_str(&format_expr(&arena, sol.period_expr, FormatKind::Plain)),
+                    json_str(&format_expr(&arena, sol.position_expr, FormatKind::Plain)),
+                    json_str(&format_expr(&arena, sol.position_expr, FormatKind::LaTeX)),
+                ),
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        _ => format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid ODE parameters")),
+    }
+}
+
+#[cfg(not(feature = "phys"))]
+pub fn solve_ode_json(_kind: &str, _params: &str) -> String {
+    String::from("{\"ok\":false,\"error\":\"phys feature disabled\"}")
+}
+
+#[cfg(feature = "chem")]
+pub fn chem_eq_json(kind: &str, params: &str) -> String {
+    let mut budget = Budget::default_wasm();
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "ph-weak" => {
+            let parts: Vec<&str> = params
+                .split([',', ';'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.len() != 2 {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("expected C, Ka"));
+            }
+            let (Ok(c), Ok(ka)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid numeric C or Ka"));
+            };
+            match ph_weak_acid(c, ka) {
+                Ok(res) => format!(
+                    "{{\"ok\":true,\"kind\":\"ph-weak\",\"ph\":{:.4},\"poh\":{:.4},\"h_plus_m\":{}}}",
+                    res.ph,
+                    res.poh,
+                    json_str(&format!("{:.4e} M", res.h_plus_m))
+                ),
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "gibbs" => {
+            let parts: Vec<&str> = params
+                .split([',', ';'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.len() != 3 {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("expected dH_kJ, dS_J_K, T_K"));
+            }
+            let (Ok(dh_kj), Ok(ds_j), Ok(t_k)) = (
+                parse_rat_or_decimal(parts[0], &mut budget),
+                parse_rat_or_decimal(parts[1], &mut budget),
+                parse_rat_or_decimal(parts[2], &mut budget),
+            ) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid Gibbs numeric inputs"));
+            };
+            let Ok(dh_j) = dh_kj.mul(&ExactRat::from_i32(1000), &mut budget) else {
+                return String::from("{\"ok\":false,\"error\":\"budget overflow\"}");
+            };
+            match gibbs_free_energy(&dh_j, &ds_j, &t_k, &mut budget) {
+                Ok(res) => {
+                    let t_star = res
+                        .crossover_temp_k
+                        .as_ref()
+                        .map(|ts| format!("{ts} K (~{:.1} K)", ts.to_f64_approx()));
+                    format!(
+                        "{{\"ok\":true,\"kind\":\"gibbs\",\"delta_g_kj_mol\":{:.3},\"delta_g_exact\":{},\"spontaneity\":{},\"regime\":{},\"crossover_temp_k\":{}}}",
+                        res.delta_g_j_mol.to_f64_approx() / 1000.0,
+                        json_str(&format!("{} J/mol", res.delta_g_j_mol)),
+                        json_str(&format!("{:?}", res.spontaneity)),
+                        json_str(res.spontaneous_regime),
+                        json_opt_str(t_star.as_deref()),
+                    )
+                }
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "stoich" => {
+            let Some((rxn_str, inputs_str)) = params.split_once("||") else {
+                return format!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    json_str("expected '<reaction> || <amt1 unit1>; <amt2 unit2>'")
+                );
+            };
+            let balanced = match balance_reaction(rxn_str.trim(), &mut budget) {
+                Ok(b) => b,
+                Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            };
+            let items: Vec<&str> = inputs_str
+                .split([';', ','])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut amt_inputs = Vec::new();
+            for (idx, item) in items.iter().enumerate() {
+                let rhs = item.split_once('=').map_or(*item, |(_, r)| r.trim());
+                let mut ws = rhs.split_whitespace();
+                let Some(val_s) = ws.next() else {
+                    return format!("{{\"ok\":false,\"error\":{}}}", json_str("missing reactant amount"));
+                };
+                let unit_s = ws.next().unwrap_or("mol");
+                let Ok(amount) = parse_rat_or_decimal(val_s, &mut budget) else {
+                    return format!("{{\"ok\":false,\"error\":{}}}", json_str(&format!("invalid amount '{val_s}'")));
+                };
+                let is_grams = unit_s.eq_ignore_ascii_case("g");
+                amt_inputs.push(AmountInput {
+                    species_index: idx,
+                    amount,
+                    is_grams,
+                });
+            }
+            match solve_stoichiometry(&balanced, &amt_inputs, &mut budget) {
+                Ok(rep) => {
+                    let limiting = rep
+                        .limiting_indices
+                        .iter()
+                        .filter_map(|&i| balanced.reactants.get(i).map(|r| r.1.raw.clone()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let products = rep
+                        .product_grams
+                        .iter()
+                        .zip(rep.product_moles.iter())
+                        .map(|((name, g), (_, m))| {
+                            json_str(&format!("{name}: {m} mol ({g} g)"))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(
+                        "{{\"ok\":true,\"kind\":\"stoich\",\"balanced\":{},\"limiting\":{},\"extent_mol\":{},\"products\":[{products}]}}",
+                        json_str(&balanced.to_string()),
+                        json_str(&limiting),
+                        json_str(&rep.reaction_extent_mol.to_string()),
+                    )
+                }
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        other => format!(
+            "{{\"ok\":false,\"error\":{}}}",
+            json_str(&format!("unknown chem-eq kind '{other}'"))
+        ),
+    }
+}
+
+#[cfg(not(feature = "chem"))]
+pub fn chem_eq_json(_kind: &str, _params: &str) -> String {
+    String::from("{\"ok\":false,\"error\":\"chem feature disabled\"}")
 }

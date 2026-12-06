@@ -7,8 +7,8 @@ use qedx_chem::{balance_reaction, gibbs_free_energy, ph_weak_acid};
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactRat, ExprArena, ExprNode, InequalityProof, LimitPoint,
     LimitValue, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity, diff, integrate, limit,
-    parse_prop, prove_poly_nonneg, prove_prop, prove_sum_induction, simplify, solve_equation,
-    solve_inequality, taylor_series, verify_graph,
+    parse_prop, prove_poly_nonneg, prove_prop, prove_sum_induction, simplify_identities,
+    solve_equation, solve_inequality, taylor_series, verify_graph,
 };
 use qedx_gen::{DifficultyVec, Domain, GenConfig, generate_batch};
 use qedx_parse::{FormatKind, ParseMode, format_expr, format_step_graph, parse_expr};
@@ -160,7 +160,7 @@ fn run_eval(args: &[String]) {
         }
     };
 
-    let graph = match simplify(&mut arena, root, &mut budget) {
+    let graph = match simplify_identities(&mut arena, root, &mut budget) {
         Ok(g) => g,
         Err(err) => {
             eprintln!("Simplification error: {err}");

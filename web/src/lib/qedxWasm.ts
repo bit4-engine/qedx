@@ -28,6 +28,7 @@ export interface EvalDetailedResult {
 
 export interface EquivDetailedResult {
   equivalent: boolean;
+  mode?: 'StrictDomain' | 'AlgebraicGeneric';
   method: string;
   status: 'Equivalent' | 'NotEquivalent' | 'Indeterminate';
   detail: string;
@@ -93,6 +94,88 @@ export interface TirExecResult {
   bindings: [string, string][];
 }
 
+export interface PhysicsStepItem {
+  law: string;
+  solved_var: string;
+  result: string;
+}
+
+export interface PhysicsPathItem {
+  laws: string[];
+  value_plain: string;
+  value_latex: string;
+  unit: string;
+  steps: PhysicsStepItem[];
+}
+
+export interface SolvePhysicsResult {
+  ok: boolean;
+  error?: string;
+  target?: string;
+  paths?: PhysicsPathItem[];
+}
+
+export type SolveOdeResult =
+  | {
+      ok: true;
+      kind: 'rlc';
+      damping: string;
+      alpha: string;
+      omega0_sq: string;
+      discriminant: string;
+    }
+  | {
+      ok: true;
+      kind: 'rc';
+      tau_s: string;
+      voltage_plain: string;
+      voltage_latex: string;
+      current_plain: string;
+      current_latex: string;
+    }
+  | {
+      ok: true;
+      kind: 'sho';
+      omega_plain: string;
+      period_plain: string;
+      position_plain: string;
+      position_latex: string;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export type ChemEqResult =
+  | {
+      ok: true;
+      kind: 'ph-weak';
+      ph: number;
+      poh: number;
+      h_plus_m: string;
+    }
+  | {
+      ok: true;
+      kind: 'gibbs';
+      delta_g_kj_mol: number;
+      delta_g_exact: string;
+      spontaneity: string;
+      regime: string;
+      crossover_temp_k: string | null;
+    }
+  | {
+      ok: true;
+      kind: 'stoich';
+      balanced: string;
+      limiting: string;
+      extent_mol: string;
+      products: string[];
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
 export interface QedxRuntime {
   initMs: number;
   version: number;
@@ -128,7 +211,9 @@ export function evalDetailed(
   expr: string,
   verbosity: 'compact' | 'standard' | 'pedagogic'
 ): { data: EvalDetailedResult; elapsedMs: number } {
-  return timedCall(() => JSON.parse(rt.wasm.wasm_eval_detailed(expr, verbosity)) as EvalDetailedResult);
+  return timedCall(
+    () => JSON.parse(rt.wasm.wasm_eval_detailed(expr, verbosity)) as EvalDetailedResult
+  );
 }
 
 export function equivDetailed(
@@ -136,7 +221,18 @@ export function equivDetailed(
   lhs: string,
   rhs: string
 ): { data: EquivDetailedResult; elapsedMs: number } {
-  return timedCall(() => JSON.parse(rt.wasm.wasm_equiv_detailed(lhs, rhs)) as EquivDetailedResult);
+  return equivDetailedMode(rt, lhs, rhs, true);
+}
+
+export function equivDetailedMode(
+  rt: QedxRuntime,
+  lhs: string,
+  rhs: string,
+  strictDomain: boolean
+): { data: EquivDetailedResult; elapsedMs: number } {
+  return timedCall(
+    () => JSON.parse(rt.wasm.wasm_equiv_detailed_mode(lhs, rhs, strictDomain)) as EquivDetailedResult
+  );
 }
 
 export function scorePrm(
@@ -152,6 +248,32 @@ export function proveStatement(
   input: string
 ): { data: ProveResult; elapsedMs: number } {
   return timedCall(() => JSON.parse(rt.wasm.wasm_prove(kind, input)) as ProveResult);
+}
+
+export function solvePhysics(
+  rt: QedxRuntime,
+  target: string,
+  givens: string
+): { data: SolvePhysicsResult; elapsedMs: number } {
+  return timedCall(
+    () => JSON.parse(rt.wasm.wasm_solve_physics(target, givens)) as SolvePhysicsResult
+  );
+}
+
+export function solveOde(
+  rt: QedxRuntime,
+  kind: 'rlc' | 'rc' | 'sho',
+  params: string
+): { data: SolveOdeResult; elapsedMs: number } {
+  return timedCall(() => JSON.parse(rt.wasm.wasm_solve_ode(kind, params)) as SolveOdeResult);
+}
+
+export function solveChemEq(
+  rt: QedxRuntime,
+  kind: 'ph-weak' | 'gibbs' | 'stoich',
+  params: string
+): { data: ChemEqResult; elapsedMs: number } {
+  return timedCall(() => JSON.parse(rt.wasm.wasm_chem_eq(kind, params)) as ChemEqResult);
 }
 
 export function execTirJson(

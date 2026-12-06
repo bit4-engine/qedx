@@ -4,11 +4,29 @@ use crate::ast::{ConstKind, ExprArena, ExprId, ExprNode, SymId, UnaryOp};
 use crate::budget::Budget;
 use crate::constraint::Constraint;
 use crate::error::{QedxError, QedxResult};
+use crate::float_math::{Complex64, cos_f64, exp_f64, ln_f64, pow_f64_strict, sin_f64, sqrt_f64, tan_f64};
 use crate::num::ExactRat;
 use crate::step::{RuleId, StepGraph, StepRelation};
 
-/// Sign-diverse rational probe values used by the independent ProofKernel.
-const PROBE_VALUES: [(i32, u32); 6] = [(-7, 3), (-2, 1), (-1, 2), (1, 3), (2, 1), (5, 2)];
+/// Twelve sign-diverse rational probe values (spanning negative/positive fractions and integers)
+/// used by the independent ProofKernel.
+const PROBE_VALUES: [(i32, u32); 12] = [
+    (-17, 5),
+    (-13, 5),
+    (-7, 3),
+    (-2, 1),
+    (-3, 4),
+    (-1, 3),
+    (1, 4),
+    (1, 3),
+    (3, 2),
+    (2, 1),
+    (5, 2),
+    (3, 1),
+];
+
+/// Co-prime strides so multi-variable assignments avoid correlated diagonal probe trajectories.
+const PRIME_STRIDES: [usize; 8] = [1, 5, 7, 11, 13, 17, 19, 23];
 
 /// Independent proof-carrying trace verifier.
 ///
@@ -16,9 +34,9 @@ const PROBE_VALUES: [(i32, u32); 6] = [(-7, 3), (-2, 1), (-1, 2), (1, 3), (2, 1)
 /// 1. Step chain continuity (`root -> step[0].before -> ... -> final_expr`).
 /// 2. Acyclic parent references and side-condition consistency with `graph.constraints`.
 /// 3. Required side-condition presence for conditional rules (such as `PowZero`).
-/// 4. Algebraic soundness of every `Equiv` step over deterministic sign-diverse test points
-///    using an independent exact rational evaluator (plus high-precision float verification when
-///    irrational radicals or constants are present).
+/// 4. Structural rule soundness (`verify_rule_structural`) and non-vacuous algebraic soundness
+///    of every `Equiv` step across sign-diverse test points (exact rationals, IEEE-754 real
+///    transcendentals, and `Complex64` when imaginary constants appear).
 pub fn verify_graph(
     arena: &ExprArena,
     graph: &StepGraph,
@@ -76,7 +94,15 @@ pub fn verify_graph(
             check_pow_zero_conditions(arena, step.before, &step.added_conditions, step.id.0)?;
         }
         if step.relation == StepRelation::Equiv {
-            verify_equiv_step(arena, step.id.0, step.before, step.after, &graph.constraints.items, budget)?;
+            verify_equiv_step(
+                arena,
+                step.id.0,
+                step.rule_id,
+                step.before,
+                step.after,
+                &graph.constraints.items,
+                budget,
+            )?;
         }
     }
 
@@ -91,22 +117,196 @@ pub fn verify_graph(
     Ok(())
 }
 
+/// Structural AST invariant verification for closed algebraic rules, recursing cleanly
+/// through identical outer AST context when a rewrite applies to a single subexpression.
+fn verify_rule_structural(
+    arena: &ExprArena,
+    rule_id: RuleId,
+    before: ExprId,
+    after: ExprId,
+) -> bool {
+    if before == after {
+        return true;
+    }
+
+    let direct = match rule_id {
+        RuleId::FlattenAssoc => match (arena.node(before), arena.node(after)) {
+            (ExprNode::Add(a), ExprNode::Add(b)) => {
+                let mut flat = Vec::new();
+                for &x in a {
+                    if let ExprNode::Add(inner) = arena.node(x) {
+                        flat.extend_from_slice(inner);
+                    } else {
+                        flat.push(x);
+                    }
+                }
+                flat == *b
+            }
+            (ExprNode::Mul(a), ExprNode::Mul(b)) => {
+                let mut flat = Vec::new();
+                for &x in a {
+                    if let ExprNode::Mul(inner) = arena.node(x) {
+                        flat.extend_from_slice(inner);
+                    } else {
+                        flat.push(x);
+                    }
+                }
+                flat == *b
+            }
+            _ => false,
+        },
+        RuleId::SortCanonical => match (arena.node(before), arena.node(after)) {
+            (ExprNode::Add(a), ExprNode::Add(b)) | (ExprNode::Mul(a), ExprNode::Mul(b)) => {
+                if a.len() != b.len() {
+                    return false;
+                }
+                let mut sorted_a = a.clone();
+                let mut sorted_b = b.clone();
+                sorted_a.sort_unstable();
+                sorted_b.sort_unstable();
+                sorted_a == sorted_b
+            }
+            _ => false,
+        },
+        RuleId::AddIdentity => {
+            if let ExprNode::Add(xs) = arena.node(before) {
+                let rem: Vec<ExprId> = xs
+                    .iter()
+                    .copied()
+                    .filter(|&x| !matches!(arena.node(x), ExprNode::Rat(r) if r.is_zero()))
+                    .collect();
+                if rem.len() < xs.len() {
+                    return match rem.as_slice() {
+                        [] => matches!(arena.node(after), ExprNode::Rat(r) if r.is_zero()),
+                        [single] => *single == after,
+                        _ => matches!(arena.node(after), ExprNode::Add(b) if *b == rem),
+                    };
+                }
+            }
+            false
+        }
+        RuleId::MulIdentity => {
+            if let ExprNode::Mul(xs) = arena.node(before) {
+                let rem: Vec<ExprId> = xs
+                    .iter()
+                    .copied()
+                    .filter(|&x| !matches!(arena.node(x), ExprNode::Rat(r) if r.is_one()))
+                    .collect();
+                if rem.len() < xs.len() {
+                    return match rem.as_slice() {
+                        [] => matches!(arena.node(after), ExprNode::Rat(r) if r.is_one()),
+                        [single] => *single == after,
+                        _ => matches!(arena.node(after), ExprNode::Mul(b) if *b == rem),
+                    };
+                }
+            }
+            false
+        }
+        RuleId::MulZero => {
+            if let ExprNode::Mul(xs) = arena.node(before) {
+                xs.iter()
+                    .any(|&x| matches!(arena.node(x), ExprNode::Rat(r) if r.is_zero()))
+                    && matches!(arena.node(after), ExprNode::Rat(r) if r.is_zero())
+            } else {
+                false
+            }
+        }
+        RuleId::PowOne => {
+            if let ExprNode::Pow(b, e) = arena.node(before) {
+                (matches!(arena.node(*e), ExprNode::Rat(r) if r.is_one()) && after == *b)
+                    || (matches!(arena.node(*b), ExprNode::Rat(r) if r.is_one())
+                        && matches!(arena.node(after), ExprNode::Rat(r) if r.is_one()))
+            } else {
+                false
+            }
+        }
+        RuleId::NegateSimplify => {
+            if let ExprNode::Unary(UnaryOp::Neg, inner) = arena.node(before) {
+                if let ExprNode::Unary(UnaryOp::Neg, double_inner) = arena.node(*inner) {
+                    return *double_inner == after;
+                }
+                if let (ExprNode::Rat(r), ExprNode::Rat(ar)) = (arena.node(*inner), arena.node(after))
+                {
+                    return r
+                        .neg(&mut Budget::default_native())
+                        .is_ok_and(|nr| nr == *ar);
+                }
+                if let ExprNode::Mul(fs) = arena.node(after)
+                    && fs.len() == 2
+                    && matches!(arena.node(fs[0]), ExprNode::Rat(r) if *r == ExactRat::from_i32(-1))
+                    && fs[1] == *inner
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    };
+
+    if direct {
+        return true;
+    }
+
+    // Recurse when before and after differ at exactly one immediate child position.
+    match (arena.node(before), arena.node(after)) {
+        (ExprNode::Add(a), ExprNode::Add(b)) | (ExprNode::Mul(a), ExprNode::Mul(b))
+            if a.len() == b.len() =>
+        {
+            let mut diff_idx = None;
+            for i in 0..a.len() {
+                if a[i] != b[i] {
+                    if diff_idx.is_some() {
+                        return false;
+                    }
+                    diff_idx = Some(i);
+                }
+            }
+            diff_idx.is_some_and(|i| verify_rule_structural(arena, rule_id, a[i], b[i]))
+        }
+        (ExprNode::Pow(b1, e1), ExprNode::Pow(b2, e2)) => {
+            if e1 == e2 && b1 != b2 {
+                verify_rule_structural(arena, rule_id, *b1, *b2)
+            } else if b1 == b2 && e1 != e2 {
+                verify_rule_structural(arena, rule_id, *e1, *e2)
+            } else {
+                false
+            }
+        }
+        (ExprNode::Unary(op1, x1), ExprNode::Unary(op2, x2)) if op1 == op2 && x1 != x2 => {
+            verify_rule_structural(arena, rule_id, *x1, *x2)
+        }
+        (ExprNode::Rel(op1, l1, r1), ExprNode::Rel(op2, l2, r2)) if op1 == op2 => {
+            if r1 == r2 && l1 != l2 {
+                verify_rule_structural(arena, rule_id, *l1, *l2)
+            } else if l1 == l2 && r1 != r2 {
+                verify_rule_structural(arena, rule_id, *r1, *r2)
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
 fn check_pow_zero_conditions(
     arena: &ExprArena,
     before: ExprId,
     conds: &[Constraint],
     step_id: u32,
 ) -> QedxResult<()> {
-    // Walk `before` looking for `Pow(b, 0)` where `b` is not provably nonzero.
     match arena.node(before) {
         ExprNode::Pow(b, e) => {
             if let ExprNode::Rat(er) = arena.node(*e)
-                && er.is_zero() && !is_const_nonzero(arena, *b) && !conds.contains(&Constraint::NonZero(*b)) {
-                    return Err(QedxError::ProofVerificationFailed {
-                        step_id,
-                        reason: "PowZero on symbolic base requires NonZero constraint",
-                    });
-                }
+                && er.is_zero()
+                && !is_const_nonzero(arena, *b)
+                && !conds.contains(&Constraint::NonZero(*b))
+            {
+                return Err(QedxError::ProofVerificationFailed {
+                    step_id,
+                    reason: "PowZero on symbolic base requires NonZero constraint",
+                });
+            }
             check_pow_zero_conditions(arena, *b, conds, step_id)?;
             check_pow_zero_conditions(arena, *e, conds, step_id)?;
         }
@@ -133,9 +333,22 @@ fn is_const_nonzero(arena: &ExprArena, id: ExprId) -> bool {
     }
 }
 
+fn contains_imag_i(arena: &ExprArena, id: ExprId) -> bool {
+    match arena.node(id) {
+        ExprNode::Const(ConstKind::ImagI) => true,
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => xs.iter().any(|&x| contains_imag_i(arena, x)),
+        ExprNode::Pow(b, e) | ExprNode::Rel(_, b, e) => {
+            contains_imag_i(arena, *b) || contains_imag_i(arena, *e)
+        }
+        ExprNode::Unary(_, x) => contains_imag_i(arena, *x),
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => false,
+    }
+}
+
 fn verify_equiv_step(
     arena: &ExprArena,
     step_id: u32,
+    rule_id: RuleId,
     before: ExprId,
     after: ExprId,
     constraints: &[Constraint],
@@ -148,6 +361,8 @@ fn verify_equiv_step(
         }
     }
 
+    let has_complex = contains_imag_i(arena, before) || contains_imag_i(arena, after);
+    let structural_ok = verify_rule_structural(arena, rule_id, before, after);
     let num_trials = if vars.is_empty() { 1 } else { PROBE_VALUES.len() };
     let mut checked_any = false;
 
@@ -156,12 +371,28 @@ fn verify_equiv_step(
             .iter()
             .enumerate()
             .map(|(vi, &sym)| {
-                let (n, d) = PROBE_VALUES[(trial + vi) % PROBE_VALUES.len()];
+                let stride = PRIME_STRIDES[vi % PRIME_STRIDES.len()];
+                let (n, d) = PROBE_VALUES[(trial * stride + vi * 3) % PROBE_VALUES.len()];
                 (sym, ExactRat::Small(n, d))
             })
             .collect();
 
         if !constraints_hold(arena, constraints, &env, budget)? {
+            continue;
+        }
+
+        if has_complex {
+            if let (Some(ca), Some(cb)) = (eval_complex(arena, before, &env), eval_complex(arena, after, &env)) {
+                checked_any = true;
+                let diff = (ca - cb).abs();
+                let scale = ca.abs().max(cb.abs()).max(1.0);
+                if diff > 1e-9 * scale {
+                    return Err(QedxError::ProofVerificationFailed {
+                        step_id,
+                        reason: "complex numerical verification mismatch",
+                    });
+                }
+            }
             continue;
         }
 
@@ -189,18 +420,32 @@ fn verify_equiv_step(
             (Err(QedxError::DivisionByZero), _) | (_, Err(QedxError::DivisionByZero)) => continue,
             (Err(QedxError::DomainError(_)), _) | (_, Err(QedxError::DomainError(_))) => continue,
             (Ok(EvalVal::Irrational), _) | (_, Ok(EvalVal::Irrational)) => {
-                // Verify irrational radicals/constants numerically using independent f64 evaluation.
                 let fa = eval_f64(arena, before, &env);
                 let fb = eval_f64(arena, after, &env);
                 if let (Some(va), Some(vb)) = (fa, fb) {
                     checked_any = true;
                     let diff = (va - vb).abs();
                     let scale = va.abs().max(vb.abs()).max(1.0);
-                    if diff > 1e-10 * scale {
+                    if diff > 1e-9 * scale {
                         return Err(QedxError::ProofVerificationFailed {
                             step_id,
                             reason: "irrational numerical verification mismatch",
                         });
+                    }
+                } else if let (Some(ca), Some(cb)) =
+                    (eval_complex(arena, before, &env), eval_complex(arena, after, &env))
+                {
+                    // Handles expressions such as `sqrt(x)` on negative probes when verified structurally.
+                    if structural_ok {
+                        checked_any = true;
+                        let diff = (ca - cb).abs();
+                        let scale = ca.abs().max(cb.abs()).max(1.0);
+                        if diff > 1e-9 * scale {
+                            return Err(QedxError::ProofVerificationFailed {
+                                step_id,
+                                reason: "complex extension verification mismatch",
+                            });
+                        }
                     }
                 }
             }
@@ -214,7 +459,12 @@ fn verify_equiv_step(
         }
     }
 
-    let _ = checked_any;
+    if !checked_any && !structural_ok {
+        return Err(QedxError::ProofVerificationFailed {
+            step_id,
+            reason: "no valid domain point verified (vacuous step rejected)",
+        });
+    }
     Ok(())
 }
 
@@ -230,9 +480,10 @@ fn constraints_hold(
                 Ok(EvalVal::Rat(r)) if r.is_zero() => return Ok(false),
                 Ok(EvalVal::Irrational) => {
                     if let Some(v) = eval_f64(arena, e, env)
-                        && v.abs() < 1e-12 {
-                            return Ok(false);
-                        }
+                        && v.abs() < 1e-12
+                    {
+                        return Ok(false);
+                    }
                 }
                 Err(QedxError::DivisionByZero | QedxError::DomainError(_)) => return Ok(false),
                 Err(err) => return Err(err),
@@ -242,9 +493,10 @@ fn constraints_hold(
                 Ok(EvalVal::Rat(r)) if r.is_neg() => return Ok(false),
                 Ok(EvalVal::Irrational) => {
                     if let Some(v) = eval_f64(arena, e, env)
-                        && v < 0.0 {
-                            return Ok(false);
-                        }
+                        && v < 0.0
+                    {
+                        return Ok(false);
+                    }
                 }
                 Err(QedxError::DivisionByZero | QedxError::DomainError(_)) => return Ok(false),
                 Err(err) => return Err(err),
@@ -254,9 +506,10 @@ fn constraints_hold(
                 Ok(EvalVal::Rat(r)) if r.is_neg() || r.is_zero() => return Ok(false),
                 Ok(EvalVal::Irrational) => {
                     if let Some(v) = eval_f64(arena, e, env)
-                        && v <= 0.0 {
-                            return Ok(false);
-                        }
+                        && v <= 0.0
+                    {
+                        return Ok(false);
+                    }
                 }
                 Err(QedxError::DivisionByZero | QedxError::DomainError(_)) => return Ok(false),
                 Err(err) => return Err(err),
@@ -264,9 +517,10 @@ fn constraints_hold(
             },
             Constraint::Integer(sym) => {
                 if let Some((_, val)) = env.iter().find(|(s, _)| *s == sym)
-                    && !val.is_int() {
-                        return Ok(false);
-                    }
+                    && !val.is_int()
+                {
+                    return Ok(false);
+                }
             }
         }
     }
@@ -330,9 +584,13 @@ fn eval_exact(
             match (bv, ev) {
                 (EvalVal::Rat(br), EvalVal::Rat(er)) => {
                     if er.is_int()
-                        && let Some(ei) = er.num().to_i32() {
-                            return Ok(EvalVal::Rat(br.pow_i32(ei, budget)?));
-                        }
+                        && let Some(ei) = er.num().to_i32()
+                    {
+                        return Ok(EvalVal::Rat(br.pow_i32(ei, budget)?));
+                    }
+                    if br.is_neg() && !er.is_int() {
+                        return Err(QedxError::DomainError("fractional power of negative base"));
+                    }
                     Ok(EvalVal::Irrational)
                 }
                 _ => Ok(EvalVal::Irrational),
@@ -356,6 +614,9 @@ fn eval_exact(
                         Ok(EvalVal::Irrational)
                     }
                 }
+                UnaryOp::Ln if r.is_neg() || r.is_zero() => {
+                    Err(QedxError::DomainError("ln of non-positive value"))
+                }
                 _ => Ok(EvalVal::Irrational),
             },
             EvalVal::Irrational => Ok(EvalVal::Irrational),
@@ -375,38 +636,37 @@ fn eval_exact(
 }
 
 fn eval_f64(arena: &ExprArena, id: ExprId, env: &[(SymId, ExactRat)]) -> Option<f64> {
-    match arena.node(id) {
-        ExprNode::Rat(r) => Some(r.to_f64_approx()),
-        ExprNode::Const(ConstKind::Pi) => Some(core::f64::consts::PI),
-        ExprNode::Const(ConstKind::E) => Some(core::f64::consts::E),
-        ExprNode::Const(ConstKind::ImagI) => None,
+    let out = match arena.node(id) {
+        ExprNode::Rat(r) => r.to_f64_approx(),
+        ExprNode::Const(ConstKind::Pi) => core::f64::consts::PI,
+        ExprNode::Const(ConstKind::E) => core::f64::consts::E,
+        ExprNode::Const(ConstKind::ImagI) => return None,
         ExprNode::Var(sym) => env
             .iter()
             .find(|(s, _)| s == sym)
-            .map(|(_, r)| r.to_f64_approx()),
+            .map(|(_, r)| r.to_f64_approx())?,
         ExprNode::Add(xs) => {
             let mut sum = 0.0_f64;
             for &x in xs {
                 sum += eval_f64(arena, x, env)?;
             }
-            Some(sum)
+            sum
         }
         ExprNode::Mul(xs) => {
             let mut prod = 1.0_f64;
             for &x in xs {
                 prod *= eval_f64(arena, x, env)?;
             }
-            Some(prod)
+            prod
         }
         ExprNode::Pow(b, e) => {
             let bv = eval_f64(arena, *b, env)?;
             let ev = eval_f64(arena, *e, env)?;
-            let out = pow_f64(bv, ev)?;
-            out.is_finite().then_some(out)
+            pow_f64_strict(bv, ev)?
         }
         ExprNode::Unary(op, x) => {
             let v = eval_f64(arena, *x, env)?;
-            let out = match op {
+            match op {
                 UnaryOp::Neg => -v,
                 UnaryOp::Abs => v.abs(),
                 UnaryOp::Sqrt => {
@@ -415,60 +675,61 @@ fn eval_f64(arena: &ExprArena, id: ExprId, env: &[(SymId, ExactRat)]) -> Option<
                     }
                     sqrt_f64(v)
                 }
-                // Transcendentals are only checked for exact identity in Phase 0
-                UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tan | UnaryOp::Ln | UnaryOp::Exp => {
-                    return None;
-                }
-            };
-            out.is_finite().then_some(out)
+                UnaryOp::Sin => sin_f64(v),
+                UnaryOp::Cos => cos_f64(v),
+                UnaryOp::Tan => tan_f64(v)?,
+                UnaryOp::Ln => ln_f64(v)?,
+                UnaryOp::Exp => exp_f64(v)?,
+            }
         }
-        ExprNode::Rel(_, _, _) => None,
-    }
+        ExprNode::Rel(_, _, _) => return None,
+    };
+    out.is_finite().then_some(out)
 }
 
-/// `no_std`-compatible IEEE-754 square root using Newton-Raphson refinement.
-fn sqrt_f64(x: f64) -> f64 {
-    if x == 0.0 {
-        return 0.0;
-    }
-    let mut g = if x >= 1.0 { x * 0.5 } else { 1.0 };
-    for _ in 0..64 {
-        let next = 0.5 * (g + x / g);
-        if (next - g).abs() <= 1e-15 * next.abs().max(1.0) {
-            return next;
-        }
-        g = next;
-    }
-    g
-}
-
-/// `no_std`-compatible integer/half-integer power fallback for float check.
-fn pow_f64(base: f64, exp: f64) -> Option<f64> {
-    let rounded = exp as i64;
-    if (exp - (rounded as f64)).abs() < 1e-12 {
-        let mut res = 1.0_f64;
-        let mut b = base;
-        let mut e = rounded.unsigned_abs();
-        while e > 0 {
-            if e & 1 == 1 {
-                res *= b;
+fn eval_complex(arena: &ExprArena, id: ExprId, env: &[(SymId, ExactRat)]) -> Option<Complex64> {
+    let out = match arena.node(id) {
+        ExprNode::Rat(r) => Complex64::from_real(r.to_f64_approx()),
+        ExprNode::Const(ConstKind::Pi) => Complex64::from_real(core::f64::consts::PI),
+        ExprNode::Const(ConstKind::E) => Complex64::from_real(core::f64::consts::E),
+        ExprNode::Const(ConstKind::ImagI) => Complex64::imag_i(),
+        ExprNode::Var(sym) => env
+            .iter()
+            .find(|(s, _)| s == sym)
+            .map(|(_, r)| Complex64::from_real(r.to_f64_approx()))?,
+        ExprNode::Add(xs) => {
+            let mut sum = Complex64::from_real(0.0);
+            for &x in xs {
+                sum = sum + eval_complex(arena, x, env)?;
             }
-            e >>= 1;
-            if e > 0 {
-                b *= b;
+            sum
+        }
+        ExprNode::Mul(xs) => {
+            let mut prod = Complex64::from_real(1.0);
+            for &x in xs {
+                prod = prod * eval_complex(arena, x, env)?;
+            }
+            prod
+        }
+        ExprNode::Pow(b, e) => {
+            let bv = eval_complex(arena, *b, env)?;
+            let ev = eval_complex(arena, *e, env)?;
+            bv.pow(ev)?
+        }
+        ExprNode::Unary(op, x) => {
+            let v = eval_complex(arena, *x, env)?;
+            match op {
+                UnaryOp::Neg => -v,
+                UnaryOp::Abs => Complex64::from_real(v.abs()),
+                UnaryOp::Sqrt => v.sqrt(),
+                UnaryOp::Sin => v.sin()?,
+                UnaryOp::Cos => v.cos()?,
+                UnaryOp::Tan => v.tan()?,
+                UnaryOp::Ln => v.ln()?,
+                UnaryOp::Exp => v.exp()?,
             }
         }
-        if rounded < 0 {
-            if res == 0.0 {
-                return None;
-            }
-            Some(1.0 / res)
-        } else {
-            Some(res)
-        }
-    } else if (exp - 0.5).abs() < 1e-12 && base >= 0.0 {
-        Some(sqrt_f64(base))
-    } else {
-        None
-    }
+        ExprNode::Rel(_, _, _) => return None,
+    };
+    out.is_finite().then_some(out)
 }

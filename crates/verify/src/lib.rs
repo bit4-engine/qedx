@@ -13,7 +13,8 @@ pub mod eval;
 pub mod prm;
 
 pub use equiv::{
-    EquivResult, EquivStatus, QtyTolerance, is_equiv_expr, is_equiv_qty_str, is_equiv_str,
+    EquivMode, EquivResult, EquivStatus, QtyTolerance, is_equiv_expr, is_equiv_expr_with_options,
+    is_equiv_qty_str, is_equiv_str, is_equiv_str_with_options,
 };
 pub use eval::{eval_exact_rat, eval_f64_strict, expand_bounded};
 pub use prm::{PrmErrorKind, PrmReport, StepScore, score_chem_reaction_step, score_math_steps};

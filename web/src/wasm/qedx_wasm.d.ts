@@ -10,7 +10,11 @@ export class WasmTirSession {
     reset(): void;
 }
 
+export function wasm_chem_eq(kind: string, params: string): string;
+
 export function wasm_equiv_detailed(lhs: string, rhs: string): string;
+
+export function wasm_equiv_detailed_mode(lhs: string, rhs: string, strict_domain: boolean): string;
 
 export function wasm_eval(expr: string): string;
 
@@ -24,6 +28,10 @@ export function wasm_prove(kind: string, input: string): string;
 
 export function wasm_score_prm(steps_text: string): string;
 
+export function wasm_solve_ode(kind: string, params: string): string;
+
+export function wasm_solve_physics(target: string, givens: string): string;
+
 export function wasm_version(): number;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -31,23 +39,26 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_wasmtirsession_free: (a: number, b: number) => void;
-    readonly wasm_equiv_detailed: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly wasm_eval: (a: number, b: number, c: number) => void;
-    readonly wasm_eval_detailed: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly wasm_factor: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasm_chem_eq: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasm_equiv_detailed: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasm_equiv_detailed_mode: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly wasm_eval: (a: number, b: number) => [number, number];
+    readonly wasm_eval_detailed: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasm_factor: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_is_equiv: (a: number, b: number, c: number, d: number) => number;
-    readonly wasm_prove: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly wasm_score_prm: (a: number, b: number, c: number) => void;
+    readonly wasm_prove: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasm_score_prm: (a: number, b: number) => [number, number];
+    readonly wasm_solve_ode: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly wasm_solve_physics: (a: number, b: number, c: number, d: number) => [number, number];
     readonly wasm_version: () => number;
-    readonly wasmtirsession_exec: (a: number, b: number, c: number, d: number) => void;
-    readonly wasmtirsession_exec_json: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmtirsession_exec: (a: number, b: number, c: number) => [number, number];
+    readonly wasmtirsession_exec_json: (a: number, b: number, c: number) => [number, number];
     readonly wasmtirsession_new: () => number;
     readonly wasmtirsession_reset: (a: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
-    readonly __wbindgen_export: (a: number, b: number) => number;
-    readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_export3: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

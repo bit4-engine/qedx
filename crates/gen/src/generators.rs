@@ -1,11 +1,16 @@
-use qedx_chem::{AmountInput, balance_reaction, solve_stoichiometry};
+use qedx_chem::{
+    AmountInput, balance_reaction, gibbs_free_energy, ph_weak_acid, solve_stoichiometry,
+};
 use qedx_core::{
-    Budget, EquationSolution, ExactInt, ExactRat, ExprArena, QuadMethod, RelOp, Verbosity, diff,
-    integrate, mod_euclid, solve_crt, solve_equation, solve_inequality, solve_linear_diophantine,
-    taylor_series,
+    Budget, EquationSolution, ExactInt, ExactRat, ExprArena, LimitPoint, LimitValue, QuadMethod,
+    RelOp, Verbosity, diff, integrate, limit, mod_euclid, solve_crt, solve_equation,
+    solve_inequality, solve_linear_diophantine, taylor_series,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
-use qedx_phys::{LawId, PhysVar, parse_dim_name, prove_dimensional_consistency, solve_physics};
+use qedx_phys::{
+    LawId, PhysVar, classify_rlc, parse_dim_name, prove_dimensional_consistency, solve_physics,
+    solve_rc_charging,
+};
 use qedx_units::{convert_rat, lookup_unit};
 use qedx_verify::{is_equiv_expr, is_equiv_qty_str, is_equiv_str, score_chem_reaction_step};
 
@@ -47,12 +52,14 @@ pub fn generate_for_tag(
         "inequality" => gen_math_inequality(id, rng),
         "number_theory" | "crt" | "diophantine" => gen_math_number_theory(id, rng),
         "counterexample" | "unsolvable" => gen_math_counterexample_or_unsolvable(id, rng),
-        "calculus" | "diff" | "integrate" | "taylor" => gen_math_calculus(id, diff, rng),
+        "calculus" | "diff" | "integrate" | "taylor" | "limit" => gen_math_calculus(id, diff, rng),
         "physics" | "kinematics" | "work_energy" => gen_physics_multipath(id, rng),
+        "ode" | "rlc" | "rc" => gen_physics_ode(id, rng),
         "units" | "tir_error_recovery" => gen_physics_unit_recovery(id, rng),
         "dimcheck" => gen_physics_dimcheck(id, rng),
         "redox" | "balance" => gen_chem_balance(id, rng),
         "stoich" => gen_chem_stoich(id, rng),
+        "chem_eq" | "gibbs" | "ph" => gen_chem_thermo_eq(id, rng),
         _ => generate_one(id, Domain::Mixed, diff, rng),
     }
 }
@@ -76,33 +83,59 @@ fn gen_math_calculus(
     let mut arena = ExprArena::new();
     let mut budget = Budget::default_native();
     let x = arena.intern_sym("x");
-    let a = rng.range_i64(2, 5);
+    let a = rng.range_i64(2, 6);
+    let b = rng.range_i64(1, 5);
+    let c = rng.range_i64(1, 4);
     let k = rng.range_i64(1, 3);
 
-    match rng.next_u64() % 3 {
+    match rng.next_u64() % 4 {
         0 => {
-            let expr_s = format!("{a}*x^{k}*sin(x)");
-            let expr = parse_expr(&expr_s, ParseMode::Strict, &mut arena, &mut budget).ok()?;
+            // Depth-bounded compositional differentiation grammar
+            let inner = match rng.next_u64() % 4 {
+                0 => format!("{a}*x + {b}"),
+                1 => format!("{a}*x^2 + {b}*x + {c}"),
+                2 => format!("{a}*x^{k}"),
+                _ => format!("x + {b}"),
+            };
+            let outer = match rng.next_u64() % 5 {
+                0 => format!("({a}*x^{k} + {b}) * sin({c}*x)"),
+                1 => format!("({a}*x + {b}) * exp({c}*x)"),
+                2 => format!("sin({inner}) + {c}*cos({a}*x)"),
+                3 => format!("ln({a}*x^{k} + {b})"),
+                _ => format!("exp({a}*x^2 + {b}*x) * ({c}*x + 1)"),
+            };
+            let expr = parse_expr(&outer, ParseMode::Strict, &mut arena, &mut budget).ok()?;
             let deriv = diff(&mut arena, expr, x, &mut budget).ok()?;
             let ans = format_expr(&arena, deriv, FormatKind::Plain);
             let resp = if diff_cfg.include_tir && rng.chance(50) {
-                format!("<c>diff({expr_s}, x)</c><r>{ans}</r>\n\\boxed{{{ans}}}")
+                format!("<c>diff({outer}, x)</c><r>{ans}</r>\n\\boxed{{{ans}}}")
             } else {
-                format!("Apply product rule on {expr_s}.\n\\boxed{{{ans}}}")
+                format!("Apply chain and product differentiation rules to {outer}.\n\\boxed{{{ans}}}")
             };
             Some(SyntheticSample {
                 id,
                 domain: "math",
-                style: if diff_cfg.include_tir { TraceStyle::Tir.as_str() } else { TraceStyle::DirectCoT.as_str() },
+                style: if diff_cfg.include_tir {
+                    TraceStyle::Tir.as_str()
+                } else {
+                    TraceStyle::DirectCoT.as_str()
+                },
                 rule_tags: vec![String::from("calculus"), String::from("diff")],
-                prompt: format!("Differentiate with respect to x: {expr_s}"),
+                prompt: format!("Differentiate with respect to x: {outer}"),
                 response: resp,
                 final_answer: ans,
                 verified: true,
             })
         }
         1 => {
-            let expr_s = format!("{a}*x*exp(x)");
+            // Varied integrable families: polynomial, linear trig, u-substitution, by-parts
+            let expr_s = match rng.next_u64() % 5 {
+                0 => format!("{a}*x^{} + {b}*x + {c}", k + 1),
+                1 => format!("{a}*cos({b}*x + {c})"),
+                2 => format!("2*{a}*x*exp({a}*x^2 + {b})"),
+                3 => format!("{a}*x*exp({b}*x)"),
+                _ => format!("{a}*x*sin({b}*x)"),
+            };
             let expr = parse_expr(&expr_s, ParseMode::Strict, &mut arena, &mut budget).ok()?;
             let res = integrate(&mut arena, expr, x, &mut budget).ok()?;
             let check = diff(&mut arena, res.antiderivative, x, &mut budget).ok()?;
@@ -110,22 +143,61 @@ fn gen_math_calculus(
                 return None;
             }
             let ans = format_expr(&arena, res.antiderivative, FormatKind::Plain);
+            let resp = if diff_cfg.include_tir && rng.chance(40) {
+                format!("<c>integrate({expr_s}, x)</c><r>{ans}</r>\n\\boxed{{{ans}}}")
+            } else {
+                format!("Method ({}): {}\n\\boxed{{{ans}}}", res.method, res.steps.join("; "))
+            };
+            Some(SyntheticSample {
+                id,
+                domain: "math",
+                style: if diff_cfg.include_tir {
+                    TraceStyle::Tir.as_str()
+                } else {
+                    TraceStyle::DirectCoT.as_str()
+                },
+                rule_tags: vec![String::from("calculus"), String::from("integrate")],
+                prompt: format!("Find an antiderivative of {expr_s} with respect to x."),
+                response: resp,
+                final_answer: ans,
+                verified: true,
+            })
+        }
+        2 => {
+            // Varied symbolic limits (trig/exp L'Hopital + polynomial factor cancellation)
+            let expr_s = match rng.next_u64() % 3 {
+                0 => format!("(1 - cos({a}*x))/x^2"),
+                1 => format!("(exp({a}*x) - 1)/x"),
+                _ => format!("sin({a}*x)/({b}*x)"),
+            };
+            let expr = parse_expr(&expr_s, ParseMode::Strict, &mut arena, &mut budget).ok()?;
+            let LimitValue::Finite(lim_id) =
+                limit(&mut arena, expr, x, LimitPoint::Finite(ExactRat::zero()), &mut budget).ok()?
+            else {
+                return None;
+            };
+            let ans = format_expr(&arena, lim_id, FormatKind::Plain);
             Some(SyntheticSample {
                 id,
                 domain: "math",
                 style: TraceStyle::DirectCoT.as_str(),
-                rule_tags: vec![String::from("calculus"), String::from("integrate")],
-                prompt: format!("Find an antiderivative of {expr_s} with respect to x."),
-                response: format!("Method ({}):\n\\boxed{{{ans}}}", res.method),
+                rule_tags: vec![String::from("calculus"), String::from("limit")],
+                prompt: format!("Evaluate the limit as x -> 0 of {expr_s}."),
+                response: format!("Resolve 0/0 indeterminate form:\n\\boxed{{{ans}}}"),
                 final_answer: ans,
                 verified: true,
             })
         }
         _ => {
-            let order = 3u32;
-            let expr_s = format!("exp({a}*x)");
+            let order = rng.range_i64(2, 4) as u32;
+            let expr_s = match rng.next_u64() % 3 {
+                0 => format!("exp({a}*x)"),
+                1 => format!("sin({a}*x)"),
+                _ => format!("cos({a}*x)"),
+            };
             let expr = parse_expr(&expr_s, ParseMode::Strict, &mut arena, &mut budget).ok()?;
-            let poly = taylor_series(&mut arena, expr, x, &ExactRat::zero(), order, &mut budget).ok()?;
+            let poly =
+                taylor_series(&mut arena, expr, x, &ExactRat::zero(), order, &mut budget).ok()?;
             let ans = format_expr(&arena, poly, FormatKind::Plain);
             Some(SyntheticSample {
                 id,
@@ -476,12 +548,60 @@ fn gen_math_counterexample_or_unsolvable(id: u64, rng: &mut SplitMix64) -> Optio
 }
 
 fn gen_physics(id: u64, diff: &DifficultyVec, rng: &mut SplitMix64) -> Option<SyntheticSample> {
-    if diff.include_tir && rng.chance(35) {
+    if diff.include_tir && rng.chance(30) {
         gen_physics_unit_recovery(id, rng)
-    } else if rng.chance(30) {
+    } else if rng.chance(25) {
         gen_physics_dimcheck(id, rng)
+    } else if rng.chance(35) {
+        gen_physics_ode(id, rng)
     } else {
         gen_physics_multipath(id, rng)
+    }
+}
+
+fn gen_physics_ode(id: u64, rng: &mut SplitMix64) -> Option<SyntheticSample> {
+    let mut budget = Budget::default_native();
+    if rng.chance(50) {
+        let r = ExactRat::from_i64(rng.range_i64(1, 8));
+        let l = ExactRat::from_i64(rng.range_i64(1, 4));
+        let c = ExactRat::from_i64(rng.range_i64(1, 4));
+        let res = classify_rlc(&r, &l, &c, &mut budget).ok()?;
+        let ans = format!("{:?}", res.damping);
+        Some(SyntheticSample {
+            id,
+            domain: "physics",
+            style: TraceStyle::DirectCoT.as_str(),
+            rule_tags: vec![String::from("ode"), String::from("rlc")],
+            prompt: format!(
+                "Classify the damping regime of a series RLC circuit with R = {r} ohm, L = {l} H, C = {c} F."
+            ),
+            response: format!(
+                "alpha = R/(2L) = {}, omega0^2 = 1/(LC) = {}, discriminant = {}.\n\\boxed{{{ans}}}",
+                res.alpha, res.omega0_sq, res.discriminant
+            ),
+            final_answer: ans,
+            verified: true,
+        })
+    } else {
+        let r = ExactRat::from_i64(rng.range_i64(2, 10));
+        let c = ExactRat::from_i64(rng.range_i64(1, 5));
+        let v0 = ExactRat::from_i64(rng.range_i64(5, 24));
+        let mut arena = ExprArena::new();
+        let t_sym = arena.intern_sym("t");
+        let sol = solve_rc_charging(&mut arena, &r, &c, &v0, t_sym, &mut budget).ok()?;
+        let ans = format_expr(&arena, sol.voltage_expr, FormatKind::Plain);
+        Some(SyntheticSample {
+            id,
+            domain: "physics",
+            style: TraceStyle::DirectCoT.as_str(),
+            rule_tags: vec![String::from("ode"), String::from("rc")],
+            prompt: format!(
+                "Find the capacitor charging voltage V(t) for an RC circuit with R = {r} ohm, C = {c} F, and supply V0 = {v0} V (V(0) = 0)."
+            ),
+            response: format!("Time constant tau = R*C = {} s.\n\\boxed{{{ans}}}", sol.tau_s),
+            final_answer: ans,
+            verified: true,
+        })
     }
 }
 
@@ -654,10 +774,61 @@ fn gen_physics_dimcheck(id: u64, rng: &mut SplitMix64) -> Option<SyntheticSample
 }
 
 fn gen_chemistry(id: u64, _diff: &DifficultyVec, rng: &mut SplitMix64) -> Option<SyntheticSample> {
-    if rng.chance(55) {
-        gen_chem_balance(id, rng)
+    match rng.next_u64() % 10 {
+        0..=4 => gen_chem_balance(id, rng),
+        5..=7 => gen_chem_stoich(id, rng),
+        _ => gen_chem_thermo_eq(id, rng),
+    }
+}
+
+fn gen_chem_thermo_eq(id: u64, rng: &mut SplitMix64) -> Option<SyntheticSample> {
+    let mut budget = Budget::default_native();
+    if rng.chance(50) {
+        let dh_kj = rng.range_i64(-150, 120);
+        let ds_j = rng.range_i64(-220, 220);
+        let t_k = rng.range_i64(250, 600);
+        let dh_j = ExactRat::from_i64(dh_kj * 1000);
+        let ds = ExactRat::from_i64(ds_j);
+        let t = ExactRat::from_i64(t_k);
+        let res = gibbs_free_energy(&dh_j, &ds, &t, &mut budget).ok()?;
+        let ans = format!("{} J/mol ({:?})", res.delta_g_j_mol, res.spontaneity);
+        Some(SyntheticSample {
+            id,
+            domain: "chemistry",
+            style: TraceStyle::DirectCoT.as_str(),
+            rule_tags: vec![String::from("chem_eq"), String::from("gibbs")],
+            prompt: format!(
+                "Compute dG in J/mol and determine spontaneity for dH = {dh_kj} kJ/mol and dS = {ds_j} J/(mol*K) at T = {t_k} K."
+            ),
+            response: format!(
+                "dG = dH - T*dS = {} J/mol ({}).\n\\boxed{{{ans}}}",
+                res.delta_g_j_mol, res.spontaneous_regime
+            ),
+            final_answer: ans,
+            verified: true,
+        })
     } else {
-        gen_chem_stoich(id, rng)
+        let conc_centi = rng.range_i64(5, 50); // 0.05..0.50 M
+        let c_val = (conc_centi as f64) / 100.0;
+        let ka_exp = rng.range_i64(3, 6);
+        let ka = 1.8 * 10.0_f64.powi(-(ka_exp as i32));
+        let res = ph_weak_acid(c_val, ka).ok()?;
+        let ans = format!("{:.2}", res.ph);
+        Some(SyntheticSample {
+            id,
+            domain: "chemistry",
+            style: TraceStyle::DirectCoT.as_str(),
+            rule_tags: vec![String::from("chem_eq"), String::from("ph")],
+            prompt: format!(
+                "Find the exact equilibrium pH of a {c_val:.2} M weak monoprotic acid with Ka = {ka:.2e}."
+            ),
+            response: format!(
+                "Solving [H+]^2 + Ka*[H+] - Ka*C = 0 gives [H+] = {:.4e} M, pH = {ans}.\n\\boxed{{{ans}}}",
+                res.h_plus_m
+            ),
+            final_answer: ans,
+            verified: true,
+        })
     }
 }
 

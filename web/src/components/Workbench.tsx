@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Atom,
   CheckCircle2,
   Cpu,
   FlaskConical,
@@ -14,22 +15,32 @@ import {
 } from 'lucide-react';
 import type { WasmTirSession } from '../wasm/qedx_wasm.js';
 import {
-  equivDetailed,
+  equivDetailedMode,
   evalDetailed,
   execTirJson,
   loadQedxWasm,
   proveStatement,
   scorePrm,
+  solveChemEq,
+  solveOde,
+  solvePhysics,
+  type ChemEqResult,
   type EquivDetailedResult,
   type EvalDetailedResult,
   type PrmReportResult,
   type ProveResult,
   type QedxRuntime,
+  type SolveOdeResult,
+  type SolvePhysicsResult,
   type TirExecResult,
 } from '../lib/qedxWasm';
 import { MathTex } from './MathTex';
 
-type WorkbenchTab = 'tir' | 'stepgraph' | 'rlvr' | 'proofs';
+type WorkbenchTab = 'tir' | 'stepgraph' | 'rlvr' | 'proofs' | 'stemlab';
+
+interface WorkbenchProps {
+  wasmGzKib?: string;
+}
 
 interface TirEntry {
   id: number;
@@ -42,6 +53,7 @@ const TIR_PRESETS: { category: string; label: string; cmd: string }[] = [
   { category: 'Algebra', label: 'Bind e1', cmd: 'e1 = 3*x^2 - 7*x + 2' },
   { category: 'Algebra', label: 'Solve e1 = 0', cmd: 'solve(e1 = 0, x)' },
   { category: 'Algebra', label: 'Factor x^4 - 1', cmd: 'factor(x^4 - 1, x)' },
+  { category: 'Identity', label: 'Trig + Ln -> 4', cmd: 'sin(pi/6)^2 + cos(pi/6)^2 + ln(e^3)' },
   { category: 'Calculus', label: 'd/dx (x^3 sin x)', cmd: 'diff(x^3*sin(x), x)' },
   { category: 'Calculus', label: '∫ 2x exp(x²)', cmd: 'integrate(2*x*exp(x^2), x)' },
   { category: 'Calculus', label: 'lim (1-cos x)/x²', cmd: 'limit((1 - cos(x))/x^2, x, 0)' },
@@ -54,8 +66,8 @@ const TIR_PRESETS: { category: string; label: string; cmd: string }[] = [
   { category: 'Physics', label: '72 km/h → m/s', cmd: 'convert(72, km/h, m/s)' },
   {
     category: 'Physics',
-    label: 'Dimcheck F = ma',
-    cmd: 'dimcheck(F = m*a, F=force;m=mass;a=accel)',
+    label: 'Multi-Path v',
+    cmd: 'phys(v, m=2 kg; F=10 N; dx=10 m; v0=0 m/s)',
   },
   {
     category: 'Error Guard',
@@ -77,19 +89,19 @@ const EQUIV_PRESETS = [
     rhs: 'x',
   },
   {
-    label: 'Rational Cancellation',
+    label: 'Pole Check: (x²-1)/(x-1)',
     lhs: '(x^2 - 1)/(x - 1)',
     rhs: 'x + 1',
+  },
+  {
+    label: "Euler's Identity: exp(iπ) = -1",
+    lhs: 'exp(i*pi)',
+    rhs: '-1',
   },
   {
     label: 'Binomial Expansion',
     lhs: '(x + 1)^2',
     rhs: 'x^2 + 2*x + 1',
-  },
-  {
-    label: 'Trig Pythagorean',
-    lhs: 'sin(x)^2 + cos(x)^2',
-    rhs: '1',
   },
 ];
 
@@ -129,13 +141,39 @@ const PROOF_PRESETS: Record<
   ],
 };
 
+const PHYS_PRESETS = [
+  {
+    label: 'Kinematics & Work-Energy (v)',
+    target: 'v',
+    givens: 'm=2 kg; F=10 N; dx=10 m; v0=0 m/s',
+  },
+  {
+    label: "Ohm's Law & Power (P)",
+    target: 'P',
+    givens: 'V=12 V; R=4 ohm',
+  },
+];
+
+const ODE_PRESETS: { label: string; kind: 'rlc' | 'rc' | 'sho'; params: string }[] = [
+  { label: 'RLC Critically Damped', kind: 'rlc', params: '2, 1, 1' },
+  { label: 'RLC Underdamped', kind: 'rlc', params: '1, 1, 1' },
+  { label: 'RC Charging V(t)', kind: 'rc', params: '10, 0.2, 5' },
+  { label: 'Harmonic Oscillator x(t)', kind: 'sho', params: '2, 8, 3, 0' },
+];
+
+const CHEM_LAB_PRESETS: { label: string; kind: 'ph-weak' | 'gibbs' | 'stoich'; params: string }[] = [
+  { label: 'Ammonia Haber Gibbs ΔG', kind: 'gibbs', params: '-92.2, -198.7, 298' },
+  { label: '0.1 M Acetic Acid pH', kind: 'ph-weak', params: '0.1, 1.8e-5' },
+  { label: 'Water Limiting Reagent', kind: 'stoich', params: 'H2 + O2 -> H2O || 5 mol; 2 mol' },
+];
+
 function fmtMs(ms: number | null): string {
   if (ms === null) return '—';
   if (ms < 0.01) return '< 0.01 ms';
   return `${ms.toFixed(2)} ms`;
 }
 
-export const Workbench: React.FC = () => {
+export const Workbench: React.FC<WorkbenchProps> = ({ wasmGzKib = '210.3' }) => {
   const [rt, setRt] = useState<QedxRuntime | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('tir');
@@ -156,6 +194,7 @@ export const Workbench: React.FC = () => {
   // Tab 3: RLVR & PRM
   const [eqLhs, setEqLhs] = useState('sqrt(x^2)');
   const [eqRhs, setEqRhs] = useState('x');
+  const [strictDomain, setStrictDomain] = useState(true);
   const [eqResult, setEqResult] = useState<EquivDetailedResult | null>(null);
   const [prmTrace, setPrmTrace] = useState(PRM_PRESETS[0].trace);
   const [prmResult, setPrmResult] = useState<PrmReportResult | null>(null);
@@ -164,6 +203,19 @@ export const Workbench: React.FC = () => {
   const [proofKind, setProofKind] = useState<'prop' | 'sos' | 'induction'>('sos');
   const [proofInput, setProofInput] = useState(PROOF_PRESETS.sos[0].input);
   const [proofResult, setProofResult] = useState<ProveResult | null>(null);
+
+  // Tab 5: Physics & Chemistry Lab
+  const [physTarget, setPhysTarget] = useState(PHYS_PRESETS[0].target);
+  const [physGivens, setPhysGivens] = useState(PHYS_PRESETS[0].givens);
+  const [physResult, setPhysResult] = useState<SolvePhysicsResult | null>(null);
+
+  const [odeKind, setOdeKind] = useState<'rlc' | 'rc' | 'sho'>('rc');
+  const [odeParams, setOdeParams] = useState('10, 0.2, 5');
+  const [odeResult, setOdeResult] = useState<SolveOdeResult | null>(null);
+
+  const [chemKind, setChemKind] = useState<'ph-weak' | 'gibbs' | 'stoich'>('gibbs');
+  const [chemParams, setChemParams] = useState('-92.2, -198.7, 298');
+  const [chemResult, setChemResult] = useState<ChemEqResult | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -174,7 +226,6 @@ export const Workbench: React.FC = () => {
         const sess = new runtime.wasm.WasmTirSession();
         sessionRef.current = sess;
 
-        // Pre-populate TIR session with representative STEM commands.
         const initialCmds = [
           'e1 = 3*x^2 - 7*x + 2',
           'solve(e1 = 0, x)',
@@ -198,11 +249,13 @@ export const Workbench: React.FC = () => {
         setTirBindings(lastBindings);
         setLastCallMs(latestMs);
 
-        // Pre-populate secondary tabs so switching tabs is instantaneous.
         setSgResult(evalDetailed(runtime, STEPGRAPH_PRESETS[0].expr, 'standard').data);
-        setEqResult(equivDetailed(runtime, 'sqrt(x^2)', 'x').data);
+        setEqResult(equivDetailedMode(runtime, 'sqrt(x^2)', 'x', true).data);
         setPrmResult(scorePrm(runtime, PRM_PRESETS[0].trace).data);
         setProofResult(proveStatement(runtime, 'sos', PROOF_PRESETS.sos[0].input).data);
+        setPhysResult(solvePhysics(runtime, PHYS_PRESETS[0].target, PHYS_PRESETS[0].givens).data);
+        setOdeResult(solveOde(runtime, 'rc', '10, 0.2, 5').data);
+        setChemResult(solveChemEq(runtime, 'gibbs', '-92.2, -198.7, 298').data);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -250,13 +303,15 @@ export const Workbench: React.FC = () => {
     setLastCallMs(elapsedMs);
   };
 
-  const runEquiv = (lhsOverride?: string, rhsOverride?: string) => {
+  const runEquiv = (lhsOverride?: string, rhsOverride?: string, strictOverride?: boolean) => {
     if (!rt) return;
     const l = lhsOverride ?? eqLhs;
     const r = rhsOverride ?? eqRhs;
+    const s = strictOverride ?? strictDomain;
     if (lhsOverride !== undefined) setEqLhs(lhsOverride);
     if (rhsOverride !== undefined) setEqRhs(rhsOverride);
-    const { data, elapsedMs } = equivDetailed(rt, l, r);
+    if (strictOverride !== undefined) setStrictDomain(strictOverride);
+    const { data, elapsedMs } = equivDetailedMode(rt, l, r, s);
     setEqResult(data);
     setLastCallMs(elapsedMs);
   };
@@ -281,6 +336,39 @@ export const Workbench: React.FC = () => {
     setLastCallMs(elapsedMs);
   };
 
+  const runPhys = (targetOverride?: string, givensOverride?: string) => {
+    if (!rt) return;
+    const t = targetOverride ?? physTarget;
+    const g = givensOverride ?? physGivens;
+    if (targetOverride !== undefined) setPhysTarget(t);
+    if (givensOverride !== undefined) setPhysGivens(g);
+    const { data, elapsedMs } = solvePhysics(rt, t, g);
+    setPhysResult(data);
+    setLastCallMs(elapsedMs);
+  };
+
+  const runOde = (kindOverride?: 'rlc' | 'rc' | 'sho', paramsOverride?: string) => {
+    if (!rt) return;
+    const k = kindOverride ?? odeKind;
+    const p = paramsOverride ?? odeParams;
+    if (kindOverride !== undefined) setOdeKind(k);
+    if (paramsOverride !== undefined) setOdeParams(p);
+    const { data, elapsedMs } = solveOde(rt, k, p);
+    setOdeResult(data);
+    setLastCallMs(elapsedMs);
+  };
+
+  const runChem = (kindOverride?: 'ph-weak' | 'gibbs' | 'stoich', paramsOverride?: string) => {
+    if (!rt) return;
+    const k = kindOverride ?? chemKind;
+    const p = paramsOverride ?? chemParams;
+    if (kindOverride !== undefined) setChemKind(k);
+    if (paramsOverride !== undefined) setChemParams(p);
+    const { data, elapsedMs } = solveChemEq(rt, k, p);
+    setChemResult(data);
+    setLastCallMs(elapsedMs);
+  };
+
   return (
     <div className="rounded-xl border border-[var(--border-hair)] bg-[var(--surface)] shadow-sm overflow-hidden">
       {/* Live Runtime Header */}
@@ -300,10 +388,10 @@ export const Workbench: React.FC = () => {
               ? `WASM Load Error: ${loadError}`
               : rt
               ? `WASM Ready · Initialized in ${rt.initMs.toFixed(1)} ms`
-              : 'Loading qedx_wasm_bg.wasm (~141 KiB gzipped)...'}
+              : `Loading qedx_wasm_bg.wasm (${wasmGzKib} KiB gzipped)...`}
           </span>
           <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-mono-code text-[var(--ink-muted)]">
-            <Cpu className="w-3 h-3" /> Client-Side Zero-Backend
+            <Cpu className="w-3 h-3" /> {wasmGzKib} KiB gz · Client-Side Sandbox
           </span>
         </div>
         <div className="flex items-center gap-2 text-xs font-mono-code text-[var(--ink-muted)]">
@@ -328,6 +416,7 @@ export const Workbench: React.FC = () => {
           { id: 'stepgraph' as const, label: 'StepGraph & ProofKernel', icon: GitBranch },
           { id: 'rlvr' as const, label: 'RLVR & 3-Axis PRM', icon: ShieldCheck },
           { id: 'proofs' as const, label: 'Formal Proofs', icon: Sparkles },
+          { id: 'stemlab' as const, label: 'Physics & Chem Lab', icon: Atom },
         ].map(({ id, label, icon: Icon }) => {
           const isActive = activeTab === id;
           return (
@@ -337,7 +426,7 @@ export const Workbench: React.FC = () => {
               aria-selected={isActive}
               type="button"
               onClick={() => setActiveTab(id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors cursor-pointer -mb-px ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors cursor-pointer -mb-px ${
                 isActive
                   ? 'border-[var(--cobalt)] text-[var(--cobalt)] bg-[var(--surface)] rounded-t-md border-t border-x border-t-[var(--border-hair)] border-x-[var(--border-hair)]'
                   : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -396,7 +485,6 @@ export const Workbench: React.FC = () => {
               </div>
             </div>
 
-            {/* Presets */}
             <div className="flex flex-wrap gap-1.5">
               {TIR_PRESETS.map((p) => (
                 <button
@@ -414,11 +502,10 @@ export const Workbench: React.FC = () => {
               ))}
             </div>
 
-            {/* Active Bindings */}
             {tirBindings.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-hair)] bg-[var(--surface-muted)] px-3 py-2 text-xs">
                 <span className="font-semibold text-[var(--ink-muted)] uppercase tracking-wider text-[11px]">
-                  Session Bindings:
+                  AST-Scoped Bindings:
                 </span>
                 {tirBindings.map(([k, v]) => (
                   <span
@@ -431,7 +518,6 @@ export const Workbench: React.FC = () => {
               </div>
             )}
 
-            {/* Execution History */}
             <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
               {tirHistory.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-[var(--border-hair)] p-6 text-center text-sm text-[var(--ink-muted)]">
@@ -646,15 +732,31 @@ export const Workbench: React.FC = () => {
         {/* TAB 3: RLVR & PRM */}
         {activeTab === 'rlvr' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Equivalence Checker */}
             <div className="rounded-lg border border-[var(--border-hair)] bg-[var(--paper)] p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-[var(--ink)]">
-                  RLVR Symbolic &amp; Sign-Aware Equivalence
+                  RLVR Symbolic, Complex &amp; Domain Equivalence
                 </h3>
-                <span className="text-[11px] font-mono-code text-[var(--ink-muted)]">
-                  is_equiv_str()
-                </span>
+                <div className="inline-flex rounded-md border border-[var(--border-hair)] bg-[var(--surface)] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => runEquiv(undefined, undefined, true)}
+                    className={`px-2 py-0.5 rounded font-medium cursor-pointer ${
+                      strictDomain ? 'bg-[var(--cobalt)] text-white' : 'text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    Strict Domain
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => runEquiv(undefined, undefined, false)}
+                    className={`px-2 py-0.5 rounded font-medium cursor-pointer ${
+                      !strictDomain ? 'bg-[var(--cobalt)] text-white' : 'text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    Algebraic Generic
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -711,7 +813,7 @@ export const Workbench: React.FC = () => {
                       : 'border-red-300 bg-red-50/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span
                       className={`inline-flex items-center gap-1.5 text-sm font-semibold ${
                         eqResult.equivalent ? 'text-[var(--emerald)]' : 'text-[var(--crimson)]'
@@ -740,7 +842,6 @@ export const Workbench: React.FC = () => {
               )}
             </div>
 
-            {/* 3-Axis PRM Verifier */}
             <div className="rounded-lg border border-[var(--border-hair)] bg-[var(--paper)] p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-[var(--ink)]">
@@ -978,6 +1079,229 @@ export const Workbench: React.FC = () => {
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {/* TAB 5: PHYSICS & CHEMISTRY LAB */}
+        {activeTab === 'stemlab' && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* Multi-Path Physics */}
+            <div className="rounded-lg border border-[var(--border-hair)] bg-[var(--paper)] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">Multi-Path Physics</h3>
+                <span className="text-[11px] font-mono-code text-[var(--ink-muted)]">FormulaGraph</span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                <input
+                  type="text"
+                  value={physTarget}
+                  onChange={(e) => setPhysTarget(e.target.value)}
+                  aria-label="Physics target variable"
+                  className="col-span-1 rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-2 text-xs font-mono-code"
+                />
+                <input
+                  type="text"
+                  value={physGivens}
+                  onChange={(e) => setPhysGivens(e.target.value)}
+                  aria-label="Physics givens"
+                  className="col-span-3 rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-2 text-xs font-mono-code"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {PHYS_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => runPhys(p.target, p.givens)}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-1 text-[11px] hover:border-[var(--cobalt)] cursor-pointer"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => runPhys()}
+                  className="ml-auto rounded bg-[var(--cobalt)] px-2.5 py-1 text-xs font-medium text-white cursor-pointer"
+                >
+                  Solve
+                </button>
+              </div>
+              {physResult && (
+                <div className="space-y-2 text-xs">
+                  {!physResult.ok ? (
+                    <div className="text-[var(--crimson)]">{physResult.error}</div>
+                  ) : (
+                    physResult.paths?.map((path, idx) => (
+                      <div key={idx} className="rounded border border-[var(--border-hair)] bg-[var(--surface)] p-2.5 space-y-1">
+                        <div className="flex items-center justify-between font-semibold text-[var(--emerald)]">
+                          <span>Path {idx + 1}</span>
+                          <span className="font-mono-code">
+                            {physResult.target} = {path.value_plain} {path.unit}
+                          </span>
+                        </div>
+                        {path.steps.map((st, si) => (
+                          <div key={si} className="font-mono-code text-[11px] text-[var(--ink-muted)]">
+                            {st.law} → {st.solved_var} = {st.result}
+                          </div>
+                        ))}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Symbolic ODEs */}
+            <div className="rounded-lg border border-[var(--border-hair)] bg-[var(--paper)] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">Symbolic Circuit / SHO ODEs</h3>
+                <span className="text-[11px] font-mono-code text-[var(--ink-muted)]">qedx-phys::ode</span>
+              </div>
+              <div className="flex gap-2">
+                <select
+                  value={odeKind}
+                  onChange={(e) => setOdeKind(e.target.value as 'rlc' | 'rc' | 'sho')}
+                  aria-label="ODE model"
+                  className="rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-2 text-xs font-mono-code"
+                >
+                  <option value="rc">RC</option>
+                  <option value="rlc">RLC</option>
+                  <option value="sho">SHO</option>
+                </select>
+                <input
+                  type="text"
+                  value={odeParams}
+                  onChange={(e) => setOdeParams(e.target.value)}
+                  aria-label="ODE parameters"
+                  className="flex-1 rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-2 text-xs font-mono-code"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {ODE_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => runOde(p.kind, p.params)}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-1 text-[11px] hover:border-[var(--cobalt)] cursor-pointer"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => runOde()}
+                  className="ml-auto rounded bg-[var(--cobalt)] px-2.5 py-1 text-xs font-medium text-white cursor-pointer"
+                >
+                  Analyze
+                </button>
+              </div>
+              {odeResult && (
+                <div className="rounded border border-[var(--border-hair)] bg-[var(--surface)] p-3 text-xs space-y-2">
+                  {!odeResult.ok ? (
+                    <div className="text-[var(--crimson)]">{odeResult.error}</div>
+                  ) : odeResult.kind === 'rlc' ? (
+                    <>
+                      <div className="font-semibold text-[var(--cobalt)]">Regime: {odeResult.damping}</div>
+                      <div className="font-mono-code text-[11px] text-[var(--ink-muted)]">
+                        α = {odeResult.alpha}, ω₀² = {odeResult.omega0_sq}, Δ = {odeResult.discriminant}
+                      </div>
+                    </>
+                  ) : odeResult.kind === 'rc' ? (
+                    <>
+                      <div className="font-mono-code text-[11px] text-[var(--ink-muted)]">τ = {odeResult.tau_s} s</div>
+                      <div className="text-[var(--ink)]">
+                        <MathTex tex={`V(t) = ${odeResult.voltage_latex}`} />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="font-mono-code text-[11px] text-[var(--ink-muted)]">
+                        ω = {odeResult.omega_plain}, T = {odeResult.period_plain}
+                      </div>
+                      <div className="text-[var(--ink)]">
+                        <MathTex tex={`x(t) = ${odeResult.position_latex}`} />
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Chemistry Equilibrium & Gibbs */}
+            <div className="rounded-lg border border-[var(--border-hair)] bg-[var(--paper)] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">Equilibrium &amp; Gibbs ΔG</h3>
+                <span className="text-[11px] font-mono-code text-[var(--ink-muted)]">qedx-chem</span>
+              </div>
+              <div className="flex gap-2">
+                <select
+                  value={chemKind}
+                  onChange={(e) => setChemKind(e.target.value as 'ph-weak' | 'gibbs' | 'stoich')}
+                  aria-label="Chemistry mode"
+                  className="rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-2 text-xs font-mono-code"
+                >
+                  <option value="gibbs">Gibbs</option>
+                  <option value="ph-weak">pH</option>
+                  <option value="stoich">Stoich</option>
+                </select>
+                <input
+                  type="text"
+                  value={chemParams}
+                  onChange={(e) => setChemParams(e.target.value)}
+                  aria-label="Chemistry parameters"
+                  className="flex-1 rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-2 text-xs font-mono-code"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CHEM_LAB_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => runChem(p.kind, p.params)}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-1 text-[11px] hover:border-[var(--cobalt)] cursor-pointer"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => runChem()}
+                  className="ml-auto rounded bg-[var(--cobalt)] px-2.5 py-1 text-xs font-medium text-white cursor-pointer"
+                >
+                  Compute
+                </button>
+              </div>
+              {chemResult && (
+                <div className="rounded border border-[var(--border-hair)] bg-[var(--surface)] p-3 text-xs space-y-1.5">
+                  {!chemResult.ok ? (
+                    <div className="text-[var(--crimson)]">{chemResult.error}</div>
+                  ) : chemResult.kind === 'gibbs' ? (
+                    <>
+                      <div className="font-semibold text-[var(--emerald)]">
+                        {chemResult.spontaneity} (ΔG = {chemResult.delta_g_kj_mol.toFixed(2)} kJ/mol)
+                      </div>
+                      <div className="text-[11px] text-[var(--ink-muted)]">{chemResult.regime}</div>
+                      {chemResult.crossover_temp_k && (
+                        <div className="font-mono-code text-[11px]">T* = {chemResult.crossover_temp_k}</div>
+                      )}
+                    </>
+                  ) : chemResult.kind === 'ph-weak' ? (
+                    <div className="font-mono-code space-y-1">
+                      <div className="font-semibold text-[var(--cobalt)]">pH = {chemResult.ph}</div>
+                      <div>pOH = {chemResult.poh} · [H⁺] = {chemResult.h_plus_m}</div>
+                    </div>
+                  ) : (
+                    <div className="font-mono-code space-y-1">
+                      <div className="font-semibold text-[var(--ink)]">{chemResult.balanced}</div>
+                      <div className="text-[var(--emerald)]">Limiting: {chemResult.limiting}</div>
+                      {chemResult.products.map((pr) => (
+                        <div key={pr}>{pr}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

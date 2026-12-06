@@ -1,22 +1,70 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+pub use qedx_core::float_math::sqrt_f64;
+use qedx_core::float_math::{
+    Complex64, cos_f64, exp_f64, ln_f64, pow_f64_strict, round_f64, sin_f64,
+};
 use qedx_core::{
-    Budget, ConstKind, ExactRat, ExprArena, ExprId, ExprNode, QedxError, QedxResult, SymId,
-    UnaryOp, simplify,
+    Budget, ConstKind, ExactInt, ExactRat, ExprArena, ExprId, ExprNode, QedxError, QedxResult,
+    SymId, UnaryOp, simplify,
 };
 
-/// Sign-diverse rational probe points (avoiding 0, 1, -1 degeneracies and spanning negative/fractional/positive values).
-pub const PROBE_VALUES: [(i32, u32); 8] = [
+/// Twelve sign-diverse rational probe points (6 negative, 6 positive; avoiding 0, 1, -1 degeneracies).
+pub const PROBE_VALUES: [(i32, u32); 12] = [
+    (-17, 5),
     (-13, 5),
     (-7, 3),
     (-2, 1),
+    (-3, 4),
     (-1, 3),
     (1, 4),
+    (1, 3),
     (3, 2),
+    (2, 1),
     (5, 2),
     (11, 3),
 ];
+
+/// Generate `count` deterministic, sign-diverse rational probes from `seed` (avoiding 0, 1, -1).
+pub fn generate_seeded_probes(seed: u64, count: usize) -> Vec<ExactRat> {
+    let mut state = if seed == 0 {
+        0x9e37_79b9_7f4a_7c15_u64
+    } else {
+        seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    };
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0usize;
+    while out.len() < count {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+
+        let num_mag = ((z & 0xff) % 29) as i64 + 2; // 2..=30
+        let den = (((z >> 8) & 0xff) % 11) as i64 + 2; // 2..=12
+        let sign = if i.is_multiple_of(2) { -1 } else { 1 };
+        let candidate = ExactRat::new(
+            ExactInt::from_i64(sign * num_mag),
+            ExactInt::from_i64(den),
+            &mut Budget::default_native(),
+        );
+        if let Ok(r) = candidate
+            && !r.is_zero()
+            && r != ExactRat::one()
+            && r != ExactRat::from_i32(-1)
+            && !out.contains(&r)
+        {
+            out.push(r);
+        }
+        i += 1;
+        if i > count * 8 {
+            break;
+        }
+    }
+    out
+}
 
 pub enum ExactEvalVal {
     Rat(ExactRat),
@@ -166,6 +214,59 @@ pub fn eval_f64_strict(arena: &ExprArena, id: ExprId, env: &[(SymId, ExactRat)])
         }
         ExprNode::Rel(_, _, _) => return None,
     };
+    let _ = round_f64(0.0);
+    out.is_finite().then_some(out)
+}
+
+/// Pure `no_std` IEEE-754 complex evaluator supporting `ConstKind::ImagI`.
+pub fn eval_complex_strict(
+    arena: &ExprArena,
+    id: ExprId,
+    env: &[(SymId, ExactRat)],
+) -> Option<Complex64> {
+    let out = match arena.node(id) {
+        ExprNode::Rat(r) => Complex64::from_real(r.to_f64_approx()),
+        ExprNode::Const(ConstKind::Pi) => Complex64::from_real(core::f64::consts::PI),
+        ExprNode::Const(ConstKind::E) => Complex64::from_real(core::f64::consts::E),
+        ExprNode::Const(ConstKind::ImagI) => Complex64::imag_i(),
+        ExprNode::Var(sym) => env
+            .iter()
+            .find(|(s, _)| s == sym)
+            .map(|(_, r)| Complex64::from_real(r.to_f64_approx()))?,
+        ExprNode::Add(xs) => {
+            let mut sum = Complex64::from_real(0.0);
+            for &x in xs {
+                sum = sum + eval_complex_strict(arena, x, env)?;
+            }
+            sum
+        }
+        ExprNode::Mul(xs) => {
+            let mut prod = Complex64::from_real(1.0);
+            for &x in xs {
+                prod = prod * eval_complex_strict(arena, x, env)?;
+            }
+            prod
+        }
+        ExprNode::Pow(b, e) => {
+            let bv = eval_complex_strict(arena, *b, env)?;
+            let ev = eval_complex_strict(arena, *e, env)?;
+            bv.pow(ev)?
+        }
+        ExprNode::Unary(op, x) => {
+            let v = eval_complex_strict(arena, *x, env)?;
+            match op {
+                UnaryOp::Neg => -v,
+                UnaryOp::Abs => Complex64::from_real(v.abs()),
+                UnaryOp::Sqrt => v.sqrt(),
+                UnaryOp::Sin => v.sin()?,
+                UnaryOp::Cos => v.cos()?,
+                UnaryOp::Tan => v.tan()?,
+                UnaryOp::Ln => v.ln()?,
+                UnaryOp::Exp => v.exp()?,
+            }
+        }
+        ExprNode::Rel(_, _, _) => return None,
+    };
     out.is_finite().then_some(out)
 }
 
@@ -262,152 +363,4 @@ fn distribute_mul_pair(
         }
     }
     arena.add(prod_terms, budget)
-}
-
-pub fn sqrt_f64(x: f64) -> f64 {
-    if x == 0.0 {
-        return 0.0;
-    }
-    let mut g = if x >= 1.0 { x * 0.5 } else { 1.0 };
-    for _ in 0..64 {
-        let next = 0.5 * (g + x / g);
-        if (next - g).abs() <= 1e-15 * next.abs().max(1.0) {
-            return next;
-        }
-        g = next;
-    }
-    g
-}
-
-fn exp_f64(x: f64) -> Option<f64> {
-    if !x.is_finite() || x.abs() > 700.0 {
-        return None;
-    }
-    let ln2 = core::f64::consts::LN_2;
-    let k_f = round_f64(x / ln2);
-    let k = k_f as i32;
-    let r = x - k_f * ln2;
-    let mut term = 1.0_f64;
-    let mut sum = 1.0_f64;
-    for n in 1..=20 {
-        term *= r / f64::from(n);
-        sum += term;
-    }
-    let mut scale = 1.0_f64;
-    if k >= 0 {
-        for _ in 0..k {
-            scale *= 2.0;
-        }
-    } else {
-        for _ in 0..(-k) {
-            scale *= 0.5;
-        }
-    }
-    let res = sum * scale;
-    res.is_finite().then_some(res)
-}
-
-fn ln_f64(mut x: f64) -> Option<f64> {
-    if !x.is_finite() || x <= 0.0 {
-        return None;
-    }
-    let mut k = 0_i32;
-    while x > 1.5 {
-        x *= 0.5;
-        k += 1;
-    }
-    while x < 0.5 {
-        x *= 2.0;
-        k -= 1;
-    }
-    let u = (x - 1.0) / (x + 1.0);
-    let u2 = u * u;
-    let mut term = u;
-    let mut sum = u;
-    for n in 1..=18 {
-        term *= u2;
-        sum += term / f64::from(2 * n + 1);
-    }
-    Some(2.0 * sum + f64::from(k) * core::f64::consts::LN_2)
-}
-
-fn sin_f64(mut x: f64) -> f64 {
-    let two_pi = 2.0 * core::f64::consts::PI;
-    x %= two_pi;
-    if x > core::f64::consts::PI {
-        x -= two_pi;
-    } else if x < -core::f64::consts::PI {
-        x += two_pi;
-    }
-    let x2 = x * x;
-    let mut term = x;
-    let mut sum = x;
-    for n in 1..=14 {
-        let denom = f64::from((2 * n) * (2 * n + 1));
-        term *= -x2 / denom;
-        sum += term;
-    }
-    sum
-}
-
-fn cos_f64(mut x: f64) -> f64 {
-    let two_pi = 2.0 * core::f64::consts::PI;
-    x %= two_pi;
-    if x > core::f64::consts::PI {
-        x -= two_pi;
-    } else if x < -core::f64::consts::PI {
-        x += two_pi;
-    }
-    let x2 = x * x;
-    let mut term = 1.0_f64;
-    let mut sum = 1.0_f64;
-    for n in 1..=14 {
-        let denom = f64::from((2 * n - 1) * (2 * n));
-        term *= -x2 / denom;
-        sum += term;
-    }
-    sum
-}
-
-fn pow_f64_strict(base: f64, exp: f64) -> Option<f64> {
-    if !base.is_finite() || !exp.is_finite() {
-        return None;
-    }
-    let rounded = round_f64(exp);
-    if (exp - rounded).abs() < 1e-12 && rounded.abs() <= 1_000_000.0 {
-        let ei = rounded as i64;
-        if base == 0.0 && ei <= 0 {
-            return None;
-        }
-        let mut res = 1.0_f64;
-        let mut b = base;
-        let mut e = ei.unsigned_abs();
-        while e > 0 {
-            if e & 1 == 1 {
-                res *= b;
-            }
-            e >>= 1;
-            if e > 0 {
-                b *= b;
-            }
-        }
-        let out = if ei < 0 { 1.0 / res } else { res };
-        return out.is_finite().then_some(out);
-    }
-    if base < 0.0 {
-        return None;
-    }
-    if base == 0.0 {
-        return (exp > 0.0).then_some(0.0);
-    }
-    exp_f64(exp * ln_f64(base)?)
-}
-
-#[inline]
-fn round_f64(v: f64) -> f64 {
-    if v >= 0.0 {
-        ((v + 0.5) as i64) as f64
-    } else {
-        ((v - 0.5) as i64) as f64
-    }
 }

@@ -1,7 +1,7 @@
 use qedx_core::Budget;
 use qedx_verify::{
-    PrmErrorKind, QtyTolerance, is_equiv_qty_str, is_equiv_str, score_chem_reaction_step,
-    score_math_steps,
+    EquivMode, PrmErrorKind, QtyTolerance, is_equiv_qty_str, is_equiv_str,
+    is_equiv_str_with_options, score_chem_reaction_step, score_math_steps,
 };
 
 #[test]
@@ -21,6 +21,36 @@ fn rlvr_equivalence_and_anti_reward_hacking() {
     assert!(!is_equiv_str("sqrt(x^2)", "x", &mut budget).equivalent);
     assert!(!is_equiv_str("ln(a * b)", "ln(a) + ln(b)", &mut budget).equivalent);
     assert!(!is_equiv_str("x + 1", "x + 2", &mut budget).equivalent);
+
+    // Removable singularity: StrictDomain rejects at x = 1, AlgebraicGeneric accepts!
+    assert!(!is_equiv_str("(x^2 - 1)/(x - 1)", "x + 1", &mut budget).equivalent);
+    assert!(
+        is_equiv_str_with_options(
+            "(x^2 - 1)/(x - 1)",
+            "x + 1",
+            EquivMode::AlgebraicGeneric,
+            0,
+            &mut budget,
+        )
+        .equivalent
+    );
+
+    // Complex numbers and Euler's identity
+    assert!(is_equiv_str("exp(i*pi)", "-1", &mut budget).equivalent);
+    assert!(is_equiv_str("(1 + i)^2", "2*i", &mut budget).equivalent);
+    assert!(!is_equiv_str("(1 + i)^2", "-2*i", &mut budget).equivalent);
+
+    // Seeded multi-variable equivalence
+    assert!(
+        is_equiv_str_with_options(
+            "(x + y)^2",
+            "x^2 + 2*x*y + y^2",
+            EquivMode::StrictDomain,
+            99,
+            &mut budget,
+        )
+        .equivalent
+    );
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use qedx_core::{
-    Budget, Constraint, ExactRat, ExprArena, QedxError, RuleId, UnaryOp, simplify, verify_graph,
+    Budget, ConstKind, Constraint, ExactRat, ExprArena, QedxError, RuleId, Step, StepGraph, StepId,
+    StepRelation, UnaryOp, simplify, simplify_identities, verify_graph,
 };
 
 #[test]
@@ -102,4 +103,80 @@ fn proof_kernel_rejects_tampered_step_and_missing_side_condition() {
     pz_graph.steps[0].added_conditions.clear();
     let pz_err = verify_graph(&arena, &pz_graph, &mut budget).unwrap_err();
     assert!(matches!(pz_err, QedxError::ProofVerificationFailed { .. }));
+}
+
+#[test]
+fn proof_kernel_rejects_vacuous_domain_steps_and_verifies_transcendental_identities() {
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+
+    // Vacuous step: ln(-x^2 - 1) -> 42 has zero valid real probe points; MUST fail ProofKernel.
+    let x = arena.var("x", &mut budget).unwrap();
+    let two = arena.int(2, &mut budget).unwrap();
+    let x2 = arena.pow(x, two, &mut budget).unwrap();
+    let neg_x2 = arena.neg(x2, &mut budget).unwrap();
+    let minus_one = arena.int(-1, &mut budget).unwrap();
+    let neg_arg = arena.add(vec![neg_x2, minus_one], &mut budget).unwrap();
+    let ln_neg = arena.unary(UnaryOp::Ln, neg_arg, &mut budget).unwrap();
+    let bogus = arena.int(42, &mut budget).unwrap();
+
+    let vacuous_graph = StepGraph {
+        root: ln_neg,
+        final_expr: bogus,
+        steps: vec![Step {
+            id: StepId(0),
+            parents: vec![],
+            rule_id: RuleId::LogExpIdentity,
+            relation: StepRelation::Equiv,
+            before: ln_neg,
+            after: bogus,
+            added_conditions: vec![],
+            cost: 1,
+            note: String::from("bogus vacuous rewrite"),
+        }],
+        constraints: qedx_core::ConstraintSet::new(),
+    };
+    let vac_err = verify_graph(&arena, &vacuous_graph, &mut budget).unwrap_err();
+    assert!(matches!(vac_err, QedxError::ProofVerificationFailed { .. }));
+
+    // Tampered trig step: sin(pi/6) -> 1 must be caught by float_math trig evaluation.
+    let pi = arena.sym_const(ConstKind::Pi, &mut budget).unwrap();
+    let six = arena.int(6, &mut budget).unwrap();
+    let pi_6 = arena.div(pi, six, &mut budget).unwrap();
+    let sin_pi_6 = arena.unary(UnaryOp::Sin, pi_6, &mut budget).unwrap();
+    let one = arena.int(1, &mut budget).unwrap();
+    let bogus_trig = StepGraph {
+        root: sin_pi_6,
+        final_expr: one,
+        steps: vec![Step {
+            id: StepId(0),
+            parents: vec![],
+            rule_id: RuleId::TrigIdentity,
+            relation: StepRelation::Equiv,
+            before: sin_pi_6,
+            after: one,
+            added_conditions: vec![],
+            cost: 1,
+            note: String::from("tampered trig"),
+        }],
+        constraints: qedx_core::ConstraintSet::new(),
+    };
+    assert!(matches!(
+        verify_graph(&arena, &bogus_trig, &mut budget).unwrap_err(),
+        QedxError::ProofVerificationFailed { .. }
+    ));
+
+    // Genuine identity: sin(pi/6)^2 + cos(pi/6)^2 + ln(e^3) -> 4 passes verify_graph.
+    let cos_pi_6 = arena.unary(UnaryOp::Cos, pi_6, &mut budget).unwrap();
+    let s2 = arena.pow(sin_pi_6, two, &mut budget).unwrap();
+    let c2 = arena.pow(cos_pi_6, two, &mut budget).unwrap();
+    let e_const = arena.sym_const(ConstKind::E, &mut budget).unwrap();
+    let three = arena.int(3, &mut budget).unwrap();
+    let e3 = arena.pow(e_const, three, &mut budget).unwrap();
+    let ln_e3 = arena.unary(UnaryOp::Ln, e3, &mut budget).unwrap();
+    let sum = arena.add(vec![s2, c2, ln_e3], &mut budget).unwrap();
+
+    let id_graph = simplify_identities(&mut arena, sum, &mut budget).unwrap();
+    verify_graph(&arena, &id_graph, &mut budget).unwrap();
+    assert_eq!(id_graph.final_expr, arena.int(4, &mut budget).unwrap());
 }

@@ -1,0 +1,410 @@
+//! Pure `#![no_std]` IEEE-754 elementary real and complex functions for independent verification.
+
+/// `no_std` IEEE-754 square root using Newton-Raphson refinement.
+pub fn sqrt_f64(x: f64) -> f64 {
+    if x < 0.0 || !x.is_finite() {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return 0.0;
+    }
+    let mut g = if x >= 1.0 { x * 0.5 } else { 1.0 };
+    for _ in 0..64 {
+        let next = 0.5 * (g + x / g);
+        if (next - g).abs() <= 1e-15 * next.abs().max(1.0) {
+            return next;
+        }
+        g = next;
+    }
+    g
+}
+
+#[inline]
+pub fn round_f64(v: f64) -> f64 {
+    if v >= 0.0 {
+        ((v + 0.5) as i64) as f64
+    } else {
+        ((v - 0.5) as i64) as f64
+    }
+}
+
+pub fn exp_f64(x: f64) -> Option<f64> {
+    if !x.is_finite() || x.abs() > 700.0 {
+        return None;
+    }
+    let ln2 = core::f64::consts::LN_2;
+    let k_f = round_f64(x / ln2);
+    let k = k_f as i32;
+    let r = x - k_f * ln2;
+    let mut term = 1.0_f64;
+    let mut sum = 1.0_f64;
+    for n in 1..=20 {
+        term *= r / f64::from(n);
+        sum += term;
+    }
+    let mut scale = 1.0_f64;
+    if k >= 0 {
+        for _ in 0..k {
+            scale *= 2.0;
+        }
+    } else {
+        for _ in 0..(-k) {
+            scale *= 0.5;
+        }
+    }
+    let res = sum * scale;
+    res.is_finite().then_some(res)
+}
+
+pub fn ln_f64(mut x: f64) -> Option<f64> {
+    if !x.is_finite() || x <= 0.0 {
+        return None;
+    }
+    let mut k = 0_i32;
+    while x > 1.5 {
+        x *= 0.5;
+        k += 1;
+    }
+    while x < 0.5 {
+        x *= 2.0;
+        k -= 1;
+    }
+    let u = (x - 1.0) / (x + 1.0);
+    let u2 = u * u;
+    let mut term = u;
+    let mut sum = u;
+    for n in 1..=18 {
+        term *= u2;
+        sum += term / f64::from(2 * n + 1);
+    }
+    Some(2.0 * sum + f64::from(k) * core::f64::consts::LN_2)
+}
+
+pub fn sin_f64(mut x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let two_pi = 2.0 * core::f64::consts::PI;
+    x %= two_pi;
+    if x > core::f64::consts::PI {
+        x -= two_pi;
+    } else if x < -core::f64::consts::PI {
+        x += two_pi;
+    }
+    let x2 = x * x;
+    let mut term = x;
+    let mut sum = x;
+    for n in 1..=14 {
+        let denom = f64::from((2 * n) * (2 * n + 1));
+        term *= -x2 / denom;
+        sum += term;
+    }
+    sum
+}
+
+pub fn cos_f64(mut x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let two_pi = 2.0 * core::f64::consts::PI;
+    x %= two_pi;
+    if x > core::f64::consts::PI {
+        x -= two_pi;
+    } else if x < -core::f64::consts::PI {
+        x += two_pi;
+    }
+    let x2 = x * x;
+    let mut term = 1.0_f64;
+    let mut sum = 1.0_f64;
+    for n in 1..=14 {
+        let denom = f64::from((2 * n - 1) * (2 * n));
+        term *= -x2 / denom;
+        sum += term;
+    }
+    sum
+}
+
+pub fn tan_f64(x: f64) -> Option<f64> {
+    let c = cos_f64(x);
+    if !c.is_finite() || c.abs() < 1e-12 {
+        return None;
+    }
+    let out = sin_f64(x) / c;
+    out.is_finite().then_some(out)
+}
+
+pub fn pow_f64_strict(base: f64, exp: f64) -> Option<f64> {
+    if !base.is_finite() || !exp.is_finite() {
+        return None;
+    }
+    let rounded = round_f64(exp);
+    if (exp - rounded).abs() < 1e-12 && rounded.abs() <= 1_000_000.0 {
+        let ei = rounded as i64;
+        if base == 0.0 && ei <= 0 {
+            return None;
+        }
+        let mut res = 1.0_f64;
+        let mut b = base;
+        let mut e = ei.unsigned_abs();
+        while e > 0 {
+            if e & 1 == 1 {
+                res *= b;
+            }
+            e >>= 1;
+            if e > 0 {
+                b *= b;
+            }
+        }
+        let out = if ei < 0 { 1.0 / res } else { res };
+        return out.is_finite().then_some(out);
+    }
+    if base < 0.0 {
+        return None;
+    }
+    if base == 0.0 {
+        return (exp > 0.0).then_some(0.0);
+    }
+    exp_f64(exp * ln_f64(base)?)
+}
+
+/// Pure `no_std` principal `atan(u)` via argument reduction to `|u| <= tan(pi/12)`.
+pub fn atan_f64(mut x: f64) -> f64 {
+    if !x.is_finite() {
+        return if x.is_sign_positive() {
+            core::f64::consts::FRAC_PI_2
+        } else {
+            -core::f64::consts::FRAC_PI_2
+        };
+    }
+    let sign = if x < 0.0 {
+        x = -x;
+        -1.0
+    } else {
+        1.0
+    };
+    let invert = x > 1.0;
+    if invert {
+        x = 1.0 / x;
+    }
+    // Reduce to |x| <= 2 - sqrt(3) ~ 0.26795 using pi/6 identity
+    let sqrt3 = 1.732_050_807_568_877_2_f64;
+    let thresh = 2.0 - sqrt3;
+    let shifted = x > thresh;
+    if shifted {
+        x = (x * sqrt3 - 1.0) / (sqrt3 + x);
+    }
+    let x2 = x * x;
+    let mut term = x;
+    let mut sum = x;
+    for k in 1..=16 {
+        term *= -x2;
+        sum += term / f64::from(2 * k + 1);
+    }
+    let mut angle = if shifted {
+        core::f64::consts::FRAC_PI_6 + sum
+    } else {
+        sum
+    };
+    if invert {
+        angle = core::f64::consts::FRAC_PI_2 - angle;
+    }
+    sign * angle
+}
+
+pub fn atan2_f64(y: f64, x: f64) -> Option<f64> {
+    if !y.is_finite() || !x.is_finite() {
+        return None;
+    }
+    if x > 0.0 {
+        Some(atan_f64(y / x))
+    } else if x < 0.0 {
+        if y >= 0.0 {
+            Some(atan_f64(y / x) + core::f64::consts::PI)
+        } else {
+            Some(atan_f64(y / x) - core::f64::consts::PI)
+        }
+    } else if y > 0.0 {
+        Some(core::f64::consts::FRAC_PI_2)
+    } else if y < 0.0 {
+        Some(-core::f64::consts::FRAC_PI_2)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Complex64 {
+    pub re: f64,
+    pub im: f64,
+}
+
+impl Complex64 {
+    #[inline]
+    pub const fn new(re: f64, im: f64) -> Self {
+        Self { re, im }
+    }
+
+    #[inline]
+    pub const fn from_real(re: f64) -> Self {
+        Self { re, im: 0.0 }
+    }
+
+    #[inline]
+    pub const fn imag_i() -> Self {
+        Self { re: 0.0, im: 1.0 }
+    }
+
+    #[inline]
+    pub fn is_finite(self) -> bool {
+        self.re.is_finite() && self.im.is_finite()
+    }
+
+    pub fn abs(self) -> f64 {
+        let a = self.re.abs();
+        let b = self.im.abs();
+        let hi = a.max(b);
+        let lo = a.min(b);
+        if hi == 0.0 {
+            0.0
+        } else {
+            let r = lo / hi;
+            hi * sqrt_f64(1.0 + r * r)
+        }
+    }
+
+    pub fn checked_div(self, rhs: Self) -> Option<Self> {
+        let denom = rhs.re * rhs.re + rhs.im * rhs.im;
+        if !denom.is_finite() || denom <= 1e-24 {
+            return None;
+        }
+        let re = (self.re * rhs.re + self.im * rhs.im) / denom;
+        let im = (self.im * rhs.re - self.re * rhs.im) / denom;
+        let out = Self::new(re, im);
+        out.is_finite().then_some(out)
+    }
+
+    pub fn pow_i32(self, exp: i32) -> Option<Self> {
+        if self.re == 0.0 && self.im == 0.0 && exp <= 0 {
+            return None;
+        }
+        let mut res = Self::from_real(1.0);
+        let mut base = self;
+        let mut e = exp.unsigned_abs();
+        while e > 0 {
+            if e & 1 == 1 {
+                res = res * base;
+            }
+            e >>= 1;
+            if e > 0 {
+                base = base * base;
+            }
+        }
+        let out = if exp < 0 {
+            Self::from_real(1.0).checked_div(res)?
+        } else {
+            res
+        };
+        out.is_finite().then_some(out)
+    }
+
+    pub fn sqrt(self) -> Self {
+        let r = self.abs();
+        if r == 0.0 {
+            return Self::from_real(0.0);
+        }
+        if self.im == 0.0 && self.re >= 0.0 {
+            return Self::from_real(sqrt_f64(self.re));
+        }
+        if self.im == 0.0 && self.re < 0.0 {
+            return Self::new(0.0, sqrt_f64(-self.re));
+        }
+        let u = sqrt_f64(0.5 * (r + self.re));
+        let v_mag = sqrt_f64(0.5 * (r - self.re));
+        let v = if self.im >= 0.0 { v_mag } else { -v_mag };
+        Self::new(u, v)
+    }
+
+    pub fn exp(self) -> Option<Self> {
+        let ea = exp_f64(self.re)?;
+        let out = Self::new(ea * cos_f64(self.im), ea * sin_f64(self.im));
+        out.is_finite().then_some(out)
+    }
+
+    pub fn ln(self) -> Option<Self> {
+        let r = self.abs();
+        let ln_r = ln_f64(r)?;
+        let theta = atan2_f64(self.im, self.re)?;
+        let out = Self::new(ln_r, theta);
+        out.is_finite().then_some(out)
+    }
+
+    pub fn sin(self) -> Option<Self> {
+        let e_pos = exp_f64(self.im)?;
+        let e_neg = exp_f64(-self.im)?;
+        let cosh_y = 0.5 * (e_pos + e_neg);
+        let sinh_y = 0.5 * (e_pos - e_neg);
+        let out = Self::new(sin_f64(self.re) * cosh_y, cos_f64(self.re) * sinh_y);
+        out.is_finite().then_some(out)
+    }
+
+    pub fn cos(self) -> Option<Self> {
+        let e_pos = exp_f64(self.im)?;
+        let e_neg = exp_f64(-self.im)?;
+        let cosh_y = 0.5 * (e_pos + e_neg);
+        let sinh_y = 0.5 * (e_pos - e_neg);
+        let out = Self::new(cos_f64(self.re) * cosh_y, -sin_f64(self.re) * sinh_y);
+        out.is_finite().then_some(out)
+    }
+
+    pub fn tan(self) -> Option<Self> {
+        self.sin()?.checked_div(self.cos()?)
+    }
+
+    pub fn pow(self, exp: Self) -> Option<Self> {
+        if exp.im.abs() < 1e-12 {
+            let rounded = round_f64(exp.re);
+            if (exp.re - rounded).abs() < 1e-12 && rounded.abs() <= 1_000_000.0 {
+                return self.pow_i32(rounded as i32);
+            }
+        }
+        if self.re == 0.0 && self.im == 0.0 {
+            return (exp.re > 0.0).then_some(Self::from_real(0.0));
+        }
+        (exp * self.ln()?).exp()
+    }
+}
+
+impl core::ops::Neg for Complex64 {
+    type Output = Self;
+    #[inline]
+    fn neg(self) -> Self {
+        Self::new(-self.re, -self.im)
+    }
+}
+
+impl core::ops::Add for Complex64 {
+    type Output = Self;
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.re + rhs.re, self.im + rhs.im)
+    }
+}
+
+impl core::ops::Sub for Complex64 {
+    type Output = Self;
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.re - rhs.re, self.im - rhs.im)
+    }
+}
+
+impl core::ops::Mul for Complex64 {
+    type Output = Self;
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        Self::new(
+            self.re * rhs.re - self.im * rhs.im,
+            self.re * rhs.im + self.im * rhs.re,
+        )
+    }
+}

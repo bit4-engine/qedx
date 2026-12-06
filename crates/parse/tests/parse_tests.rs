@@ -68,4 +68,11 @@ fn lenient_latex_boxed_shorthand_and_all_formatters() {
     let imp_g = simplify(&mut arena, imp, &mut budget).unwrap();
     verify_graph(&arena, &imp_g, &mut budget).unwrap();
     assert_eq!(format_expr(&arena, imp_g.final_expr, FormatKind::Plain), "5*x");
+
+    // Descending-degree polynomial rendering (does not alter canonical AST)
+    let poly_in = parse_expr("2 + 3*x^2 - 7*x", ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let poly_g = simplify(&mut arena, poly_in, &mut budget).unwrap();
+    verify_graph(&arena, &poly_g, &mut budget).unwrap();
+    assert_eq!(format_expr(&arena, poly_g.final_expr, FormatKind::Plain), "3*x^2 - 7*x + 2");
+    assert_eq!(format_expr(&arena, poly_g.final_expr, FormatKind::LaTeX), "3x^{2} - 7x + 2");
 }

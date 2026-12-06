@@ -73,6 +73,26 @@ pub fn wasm_equiv_detailed(lhs: &str, rhs: &str) -> String {
 }
 
 #[wasm_bindgen]
+pub fn wasm_equiv_detailed_mode(lhs: &str, rhs: &str, strict_domain: bool) -> String {
+    api::equiv_detailed_json_mode(lhs, rhs, strict_domain)
+}
+
+#[wasm_bindgen]
+pub fn wasm_solve_physics(target: &str, givens: &str) -> String {
+    api::solve_physics_json(target, givens)
+}
+
+#[wasm_bindgen]
+pub fn wasm_solve_ode(kind: &str, params: &str) -> String {
+    api::solve_ode_json(kind, params)
+}
+
+#[wasm_bindgen]
+pub fn wasm_chem_eq(kind: &str, params: &str) -> String {
+    api::chem_eq_json(kind, params)
+}
+
+#[wasm_bindgen]
 pub fn wasm_score_prm(steps_text: &str) -> String {
     api::score_prm_json(steps_text)
 }

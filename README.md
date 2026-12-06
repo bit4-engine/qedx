@@ -2,7 +2,7 @@
 
 **Exact STEM Computation, Proof-Carrying StepGraphs, and Microsecond RLVR/PRM Verification.**
 
-Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV browser inference, `qedx` replaces floating-point drift and slow Python CAS bottlenecks with a deterministic, fuel-bounded Rust engine across **Mathematics, Physics, and Chemistry**, compiling down to a **~141 KiB gzipped WebAssembly** sandbox.
+Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV browser inference, `qedx` replaces floating-point drift and slow Python CAS bottlenecks with a deterministic, fuel-bounded Rust engine across **Mathematics, Physics, and Chemistry**, compiling down to a **~210 KiB gzipped WebAssembly** sandbox (`< 300 KiB` budget).
 
 ---
 
@@ -31,7 +31,7 @@ Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV br
 | `qedx-parse` | [`crates/parse`](crates/parse) | yes | `forbid` | Strict & lenient LaTeX/ASCII parser (`\boxed{}`, `\frac`, implicit mul) & renderers |
 | `qedx-verify` | [`crates/verify`](crates/verify) | yes | `forbid` | RLVR equivalence (`is_equiv_str`, `is_equiv_qty_str`) & 3-axis PRM scorer |
 | `qedx-gen` | [`crates/gen`](crates/gen) | std | `forbid` | Deterministic Rayon backward synthetic trace factory + hard-example mining |
-| `qedx-wasm` | [`crates/wasm`](crates/wasm) | std | `allow` (FFI) | Stateful `<c>...</c>` TIR sandbox + JSON/LaTeX workbench API (~141 KiB gzipped) |
+| `qedx-wasm` | [`crates/wasm`](crates/wasm) | std | `allow` (FFI) | Stateful `<c>...</c>` TIR sandbox + Physics/ODE/Chem-Eq Workbench API (~210 KiB gzipped) |
 | `qedx-py` | [`crates/py`](crates/py) | std | `allow` (FFI) | C-ABI + Python `ctypes` bindings & `RLVRCurriculumLoop` |
 | `qedx-cli` | [`crates/cli`](crates/cli) | std | `forbid` | Unified developer & dataset generation CLI |
 
@@ -63,7 +63,7 @@ cargo run -p qedx-cli -- gen --count 1000 --seed 2026 --domain mixed --format ch
 ```
 
 ### 2. Academic Website & Live Browser WASM Workbench (`web/`)
-The [`web/`](web) site packages the live `qedx_wasm` ESM runtime inside an Astro + React + KaTeX academic interface:
+The [`web/`](web) site packages the live `qedx_wasm` ESM runtime inside an Astro + React + KaTeX academic interface across 5 live tabs (**TIR Notebook**, **StepGraph & ProofKernel**, **RLVR & 3-Axis PRM**, **Formal Proofs**, and **Physics & Chem Lab**):
 
 ```bash
 cd web

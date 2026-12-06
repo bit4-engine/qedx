@@ -154,8 +154,9 @@ fn format_plain(arena: &ExprArena, id: ExprId) -> String {
 }
 
 fn format_add_plain(arena: &ExprArena, terms: &[ExprId]) -> String {
+    let ordered = sort_add_terms_for_display(arena, terms);
     let mut out = String::new();
-    for (idx, &t) in terms.iter().enumerate() {
+    for (idx, &t) in ordered.iter().enumerate() {
         let rendered = format_plain(arena, t);
         if idx == 0 {
             out.push_str(&rendered);
@@ -297,8 +298,9 @@ fn format_rat_latex(r: &ExactRat) -> String {
 }
 
 fn format_add_latex(arena: &ExprArena, terms: &[ExprId]) -> String {
+    let ordered = sort_add_terms_for_display(arena, terms);
     let mut out = String::new();
-    for (idx, &t) in terms.iter().enumerate() {
+    for (idx, &t) in ordered.iter().enumerate() {
         let rendered = format_latex(arena, t);
         if idx == 0 {
             out.push_str(&rendered);
@@ -311,6 +313,78 @@ fn format_add_latex(arena: &ExprArena, terms: &[ExprId]) -> String {
         }
     }
     out
+}
+
+fn sort_add_terms_for_display(arena: &ExprArena, terms: &[ExprId]) -> Vec<ExprId> {
+    let mut keyed: Vec<(bool, i64, String, usize, ExprId)> = terms
+        .iter()
+        .enumerate()
+        .map(|(idx, &id)| {
+            let (has_var, deg, primary_sym) = term_display_key(arena, id);
+            (has_var, deg, primary_sym, idx, id)
+        })
+        .collect();
+    keyed.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    keyed.into_iter().map(|(_, _, _, _, id)| id).collect()
+}
+
+fn term_display_key(arena: &ExprArena, id: ExprId) -> (bool, i64, String) {
+    match arena.node(id) {
+        ExprNode::Rat(_) | ExprNode::Const(_) => (false, 0, String::new()),
+        ExprNode::Var(sym) => (true, 1, String::from(arena.sym_name(*sym))),
+        ExprNode::Pow(b, e) => {
+            if let ExprNode::Var(sym) = arena.node(*b) {
+                let deg = match arena.node(*e) {
+                    ExprNode::Rat(r) if r.is_int() => r.num().to_i64().unwrap_or(1),
+                    _ => 1,
+                };
+                return (true, deg, String::from(arena.sym_name(*sym)));
+            }
+            let vars = arena.free_vars(id);
+            if vars.is_empty() {
+                (false, 0, String::new())
+            } else {
+                (true, 1, String::from(arena.sym_name(vars[0])))
+            }
+        }
+        ExprNode::Mul(factors) => {
+            let mut has_var = false;
+            let mut total_deg = 0i64;
+            let mut primary = String::new();
+            for &f in factors {
+                let (fv, fd, fs) = term_display_key(arena, f);
+                if fv {
+                    has_var = true;
+                    total_deg = total_deg.saturating_add(fd);
+                    if primary.is_empty() || (!fs.is_empty() && fs < primary) {
+                        primary = fs;
+                    }
+                }
+            }
+            (has_var, total_deg, primary)
+        }
+        ExprNode::Unary(_, inner) => {
+            let (iv, id_deg, sym) = term_display_key(arena, *inner);
+            if iv {
+                (true, id_deg.max(1), sym)
+            } else {
+                (false, 0, String::new())
+            }
+        }
+        _ => {
+            let vars = arena.free_vars(id);
+            if vars.is_empty() {
+                (false, 0, String::new())
+            } else {
+                (true, 1, String::from(arena.sym_name(vars[0])))
+            }
+        }
+    }
 }
 
 fn format_mul_latex(arena: &ExprArena, factors: &[ExprId]) -> String {

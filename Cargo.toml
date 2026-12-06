@@ -29,4 +29,4 @@ codegen-units = 1
 inherits = "release"
 opt-level = "z"
 panic = "abort"
-strip = true
+strip = false
