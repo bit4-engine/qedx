@@ -294,4 +294,29 @@ fn v05_wasm_tir_and_json_endpoints() {
     assert_eq!(sess.exec("<c>solve(sqrt(x + 3) + sqrt(x) = 3, x)</c>"), "<r>x in {1}</r>");
     let int_r = sess.exec("<c>integrate(atan(x), x)</c>");
     assert!(int_r.starts_with("<r>") && int_r.contains("atan(x)"), "int_r: {int_r}");
+
+    // v0.7 Phase 3 TIR & JSON endpoints: SVD, LSTSQ, stats, linreg, erf/normal_cdf, hessian, critical2d
+    let svd_tir = sess.exec("<c>svd([[3, 0], [0, 4]])</c>");
+    assert!(svd_tir.contains("4.0000") && svd_tir.contains("3.0000"), "svd_tir: {svd_tir}");
+    let ls_tir = sess.exec("<c>lstsq([[1, 1], [1, 2], [1, 3]], [2, 3, 4])</c>");
+    assert!(ls_tir.contains("1.0000") && ls_tir.contains("residual=0.0000"), "ls_tir: {ls_tir}");
+    let stats_tir = sess.exec("<c>stats(2, 4, 4, 4, 5, 5, 7, 9)</c>");
+    assert!(stats_tir.contains("mean=5.0000") && stats_tir.contains("median=4.5000"), "stats_tir: {stats_tir}");
+    let linreg_tir = sess.exec("<c>linreg([1, 2, 3, 4], [3, 5, 7, 9])</c>");
+    assert!(linreg_tir.contains("2.0000*x + 1.0000") && linreg_tir.contains("R^2=1.0000"), "linreg_tir: {linreg_tir}");
+    assert_eq!(sess.exec("<c>erf(0)</c>"), "<r>0.000000</r>");
+    assert_eq!(sess.exec("<c>normal_cdf(0)</c>"), "<r>0.500000</r>");
+    let hess_tir = sess.exec("<c>hessian(x^2 + 3*x*y + y^2, x, y)</c>");
+    assert!(hess_tir.contains("[2, 3]") && hess_tir.contains("[3, 2]"), "hess_tir: {hess_tir}");
+    let crit_tir = sess.exec("<c>critical2d(x^3 - 3*x + y^2, x, y)</c>");
+    assert!(crit_tir.contains("(1, 0): local_min") && crit_tir.contains("(-1, 0): saddle"), "crit_tir: {crit_tir}");
+
+    let svd_j = matrix_op_json("svd", "[[3, 0], [0, 4]]", "");
+    assert!(svd_j.contains("\"op\":\"svd\"") && svd_j.contains("\"u_plain\"") && svd_j.contains("\"vt_plain\""));
+    let lstsq_j = matrix_op_json("lstsq", "[[1, 1], [1, 2], [1, 3]]", "[2, 3, 4]");
+    assert!(lstsq_j.contains("\"op\":\"lstsq\"") && lstsq_j.contains("\"rank\":2"));
+    let stats_j = numeric_json("stats", "2, 4, 4, 4, 5, 5, 7, 9");
+    assert!(stats_j.contains("\"kind\":\"stats\"") && stats_j.contains("\"mean\":5"));
+    let linreg_j = numeric_json("linreg", "1, 2, 3, 4; 3, 5, 7, 9");
+    assert!(linreg_j.contains("\"kind\":\"linreg\"") && linreg_j.contains("\"slope\":2"));
 }

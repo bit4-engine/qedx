@@ -1950,3 +1950,85 @@ pub fn taylor_series(
     let sum = arena.add(terms, budget)?;
     Ok(simplify_identities(arena, sum, budget)?.final_expr)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CriticalPointKind {
+    LocalMin,
+    LocalMax,
+    Saddle,
+    Degenerate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CriticalPoint2D {
+    pub x: ExprId,
+    pub y: ExprId,
+    pub f_val: ExprId,
+    pub hessian_det: ExprId,
+    pub f_xx: ExprId,
+    pub kind: CriticalPointKind,
+}
+
+/// Find and classify real critical points of `f(x, y)` via the 2D gradient and Hessian determinant test.
+pub fn classify_critical_2d(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    x: SymId,
+    y: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Vec<CriticalPoint2D>> {
+    let grad = gradient(arena, expr, &[x, y], budget)?;
+    let hess = hessian(arena, expr, &[x, y], budget)?;
+    let pairs = crate::solve::solve_system_2x2(arena, grad[0], grad[1], x, y, budget)?;
+
+    let mut out = Vec::with_capacity(pairs.len());
+    let two = arena.int(2, budget)?;
+    let fxx_fyy = arena.mul(vec![hess[0][0], hess[1][1]], budget)?;
+    let fxy_sq = arena.pow(hess[0][1], two, budget)?;
+    let det_expr_raw = arena.sub(fxx_fyy, fxy_sq, budget)?;
+
+    for (cx, cy) in pairs {
+        let sub_val = {
+            let s1 = substitute(arena, expr, x, cx, budget)?;
+            let s2 = substitute(arena, s1, y, cy, budget)?;
+            simplify_identities(arena, s2, budget)?.final_expr
+        };
+        let sub_fxx = {
+            let s1 = substitute(arena, hess[0][0], x, cx, budget)?;
+            let s2 = substitute(arena, s1, y, cy, budget)?;
+            simplify_identities(arena, s2, budget)?.final_expr
+        };
+        let sub_det = {
+            let s1 = substitute(arena, det_expr_raw, x, cx, budget)?;
+            let s2 = substitute(arena, s1, y, cy, budget)?;
+            simplify_identities(arena, s2, budget)?.final_expr
+        };
+
+        let det_num = scalar_approx_at(arena, sub_det);
+        let fxx_num = scalar_approx_at(arena, sub_fxx);
+        let kind = match (det_num, fxx_num) {
+            (Some(d), Some(fxx)) if d > 1e-12 && fxx > 1e-12 => CriticalPointKind::LocalMin,
+            (Some(d), Some(fxx)) if d > 1e-12 && fxx < -1e-12 => CriticalPointKind::LocalMax,
+            (Some(d), _) if d < -1e-12 => CriticalPointKind::Saddle,
+            _ => CriticalPointKind::Degenerate,
+        };
+
+        out.push(CriticalPoint2D {
+            x: cx,
+            y: cy,
+            f_val: sub_val,
+            hessian_det: sub_det,
+            f_xx: sub_fxx,
+            kind,
+        });
+    }
+
+    Ok(out)
+}
+
+fn scalar_approx_at(arena: &ExprArena, id: ExprId) -> Option<f64> {
+    match arena.node(id) {
+        ExprNode::Rat(r) => Some(r.to_f64_approx()),
+        _ => crate::numeric::eval_expr_f64(arena, id, &[]),
+    }
+}

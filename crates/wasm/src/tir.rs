@@ -1,17 +1,18 @@
 use qedx_core::{
-    Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprId, ExprNode, LimitPoint,
-    LimitValue, OdeForcing, QedxError, QuadMethod, RelOp, UnaryOp, UniPoly, catalan,
-    combinations, diff, expand_expr, extended_gcd, factorial, fft_1d, gradient, integrate,
-    is_prime, limit, lu_decompose, mod_euclid, nintegrate_simpson, nroots_interval,
+    Bound, Budget, CriticalPointKind, EquationSolution, ExactInt, ExactRat, ExprArena, ExprId,
+    ExprNode, LimitPoint, LimitValue, OdeForcing, QedxError, QuadMethod, RelOp, UnaryOp, UniPoly,
+    catalan, classify_critical_2d, combinations, diff, erf_f64, expand_expr, extended_gcd,
+    factorial, fft_1d, gradient, hessian, integrate, is_prime, least_squares_qr, limit,
+    linear_regression, lu_decompose, mod_euclid, nintegrate_simpson, normal_cdf, nroots_interval,
     partial_fractions, permutations, prime_factorize, qr_decompose, simplify, simplify_identities,
     solve_crt, solve_equation, solve_equation_complex, solve_inequality, solve_ode2_const_coeff,
-    solve_system_2x2, substitute, taylor_series, verify_graph,
+    solve_system_2x2, substitute, summarize, svd_decompose, taylor_series, verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_units::{Unit, UnitError, convert_rat, lookup_unit};
 use qedx_verify::is_equiv_str;
 
-use crate::matrix_api::{format_matrix_plain, parse_exact_matrix};
+use crate::matrix_api::{format_matrix_plain, parse_exact_matrix, parse_rat_vector};
 
 #[cfg(feature = "chem")]
 use qedx_chem::{
@@ -204,6 +205,30 @@ impl TirSession {
         }
         if let Some(inner) = strip_call(trimmed, "prod") {
             return exec_sum_or_prod(inner, &self.bindings, true, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "svd") {
+            return exec_svd(inner, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "lstsq") {
+            return exec_lstsq(inner, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "stats") {
+            return exec_stats(inner);
+        }
+        if let Some(inner) = strip_call(trimmed, "linreg") {
+            return exec_linreg(inner);
+        }
+        if let Some(inner) = strip_call(trimmed, "erf") {
+            return exec_erf(inner);
+        }
+        if let Some(inner) = strip_call(trimmed, "normal_cdf") {
+            return exec_normal_cdf(inner);
+        }
+        if let Some(inner) = strip_call(trimmed, "hessian") {
+            return exec_hessian(inner, &self.bindings, &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "critical2d") {
+            return exec_critical2d(inner, &self.bindings, &mut budget);
         }
 
         #[cfg(feature = "chem")]
@@ -1294,6 +1319,14 @@ fn is_reserved_ident(s: &str) -> bool {
             | "mod"
             | "sum"
             | "prod"
+            | "svd"
+            | "lstsq"
+            | "stats"
+            | "linreg"
+            | "erf"
+            | "normal_cdf"
+            | "hessian"
+            | "critical2d"
             | "phys"
             | "ode"
             | "cross"
@@ -1334,7 +1367,7 @@ fn split_top_args(s: &str) -> Vec<&str> {
     out
 }
 
-pub(crate) fn parse_rat_or_decimal(s: &str, budget: &mut Budget) -> Result<ExactRat, QedxError> {
+pub fn parse_rat_or_decimal(s: &str, budget: &mut Budget) -> Result<ExactRat, QedxError> {
     if let Some((n_str, d_str)) = s.split_once('/') {
         let num = ExactInt::from_str_radix10(n_str.trim(), budget)?;
         let den = ExactInt::from_str_radix10(d_str.trim(), budget)?;
@@ -1774,4 +1807,216 @@ fn exec_sum_or_prod(
         }
     }
     ok_tag(&format_expr(&arena, acc, FormatKind::Plain))
+}
+
+fn parse_f64_vec(s: &str) -> Result<Vec<f64>, String> {
+    let t = s.trim().trim_start_matches('[').trim_end_matches(']');
+    let toks: Vec<&str> = if t.contains(',') || t.contains(';') {
+        t.split([',', ';']).map(str::trim).filter(|x| !x.is_empty()).collect()
+    } else {
+        t.split_whitespace().collect()
+    };
+    if toks.is_empty() {
+        return Err(err_tag("InvalidArgs", "numeric vector cannot be empty"));
+    }
+    let mut out = Vec::with_capacity(toks.len());
+    for tok in toks {
+        let Ok(v) = tok.parse::<f64>() else {
+            return Err(err_tag("InvalidArgs", &format!("invalid float '{tok}'")));
+        };
+        out.push(v);
+    }
+    Ok(out)
+}
+
+fn exec_svd(inner: &str, budget: &mut Budget) -> String {
+    let mat = match parse_exact_matrix(inner, budget) {
+        Ok(m) => m,
+        Err(err) => return err_from_qedx(&err),
+    };
+    let mf: Vec<Vec<f64>> = (0..mat.rows)
+        .map(|r| (0..mat.cols).map(|c| mat.get(r, c).to_f64_approx()).collect())
+        .collect();
+    match svd_decompose(&mf, budget) {
+        Ok(svd) => {
+            let s_str: Vec<String> = svd.s.iter().map(|v| format!("{v:.4}")).collect();
+            ok_tag(&format!(
+                "S=[{}], U={}x{}, Vt={}x{}",
+                s_str.join(", "),
+                svd.u.len(),
+                svd.u.first().map_or(0, Vec::len),
+                svd.vt.len(),
+                svd.vt.first().map_or(0, Vec::len)
+            ))
+        }
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_lstsq(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "lstsq expects lstsq(A, b)");
+    }
+    let a = match parse_exact_matrix(args[0], budget) {
+        Ok(m) => m,
+        Err(err) => return err_from_qedx(&err),
+    };
+    let b_rats = match parse_rat_vector(args[1], budget) {
+        Ok(v) => v,
+        Err(err) => return err_from_qedx(&err),
+    };
+    let af: Vec<Vec<f64>> = (0..a.rows)
+        .map(|r| (0..a.cols).map(|c| a.get(r, c).to_f64_approx()).collect())
+        .collect();
+    let bf: Vec<f64> = b_rats.iter().map(ExactRat::to_f64_approx).collect();
+    match least_squares_qr(&af, &bf, budget) {
+        Ok(ls) => {
+            let xs: Vec<String> = ls.x.iter().map(|v| format!("{v:.4}")).collect();
+            ok_tag(&format!(
+                "x=[{}], residual={:.4}, rank={}",
+                xs.join(", "),
+                ls.residual_norm,
+                ls.rank
+            ))
+        }
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_stats(inner: &str) -> String {
+    let vals = match parse_f64_vec(inner) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    match summarize(&vals) {
+        Ok(s) => ok_tag(&format!(
+            "mean={:.4}, median={:.4}, std={:.4}, var={:.4}, min={:.4}, max={:.4}",
+            s.mean, s.median, s.std_sample, s.variance_sample, s.min, s.max
+        )),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_linreg(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "linreg expects linreg([x1, ...], [y1, ...])");
+    }
+    let xs = match parse_f64_vec(args[0]) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let ys = match parse_f64_vec(args[1]) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    match linear_regression(&xs, &ys) {
+        Ok(lr) => ok_tag(&format!(
+            "y = {:.4}*x + {:.4} (R^2={:.4}, r={:.4})",
+            lr.slope, lr.intercept, lr.r_squared, lr.r
+        )),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_erf(inner: &str) -> String {
+    let Ok(x) = inner.trim().parse::<f64>() else {
+        return err_tag("InvalidArgs", "erf expects a single finite number");
+    };
+    if !x.is_finite() {
+        return err_tag("InvalidArgs", "erf expects a finite number");
+    }
+    ok_tag(&format!("{:.6}", erf_f64(x)))
+}
+
+fn exec_normal_cdf(inner: &str) -> String {
+    let args = split_top_args(inner);
+    let (x, mu, sigma) = match args.as_slice() {
+        [xs] => match xs.parse::<f64>() {
+            Ok(v) => (v, 0.0, 1.0),
+            Err(_) => return err_tag("InvalidArgs", "normal_cdf expects numeric x"),
+        },
+        [xs, mus, sigs] => match (xs.parse::<f64>(), mus.parse::<f64>(), sigs.parse::<f64>()) {
+            (Ok(xv), Ok(mv), Ok(sv)) => (xv, mv, sv),
+            _ => return err_tag("InvalidArgs", "normal_cdf expects numeric (x, mu, sigma)"),
+        },
+        _ => return err_tag("InvalidArgs", "normal_cdf expects normal_cdf(x [, mu, sigma])"),
+    };
+    match normal_cdf(x, mu, sigma) {
+        Ok(v) => ok_tag(&format!("{v:.6}")),
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_hessian(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (expr_s, v1_s, v2_s) = match args.as_slice() {
+        [e] => (*e, "x", "y"),
+        [e, v1, v2] => (*e, v1.trim(), v2.trim()),
+        _ => return err_tag("InvalidArgs", "hessian expects hessian(expr [, var1, var2])"),
+    };
+    let mut arena = ExprArena::new();
+    let expr = match parse_with_bindings(expr_s, bindings, &[v1_s, v2_s], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let syms = [arena.intern_sym(v1_s), arena.intern_sym(v2_s)];
+    match hessian(&mut arena, expr, &syms, budget) {
+        Ok(h) => {
+            let rows: Vec<String> = h
+                .iter()
+                .map(|row| {
+                    let cols: Vec<String> = row
+                        .iter()
+                        .map(|&e| format_expr(&arena, e, FormatKind::Plain))
+                        .collect();
+                    format!("[{}]", cols.join(", "))
+                })
+                .collect();
+            ok_tag(&format!("[{}]", rows.join(", ")))
+        }
+        Err(err) => err_from_qedx(&err),
+    }
+}
+
+fn exec_critical2d(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (expr_s, v1_s, v2_s) = match args.as_slice() {
+        [e] => (*e, "x", "y"),
+        [e, v1, v2] => (*e, v1.trim(), v2.trim()),
+        _ => return err_tag("InvalidArgs", "critical2d expects critical2d(expr [, x, y])"),
+    };
+    let mut arena = ExprArena::new();
+    let expr = match parse_with_bindings(expr_s, bindings, &[v1_s, v2_s], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err_xml) => return err_xml,
+    };
+    let vx = arena.intern_sym(v1_s);
+    let vy = arena.intern_sym(v2_s);
+    match classify_critical_2d(&mut arena, expr, vx, vy, budget) {
+        Ok(pts) => {
+            if pts.is_empty() {
+                return ok_tag("none");
+            }
+            let rendered: Vec<String> = pts
+                .iter()
+                .map(|cp| {
+                    let kind_s = match cp.kind {
+                        CriticalPointKind::LocalMin => "local_min",
+                        CriticalPointKind::LocalMax => "local_max",
+                        CriticalPointKind::Saddle => "saddle",
+                        CriticalPointKind::Degenerate => "degenerate",
+                    };
+                    format!(
+                        "({}, {}): {kind_s}",
+                        format_expr(&arena, cp.x, FormatKind::Plain),
+                        format_expr(&arena, cp.y, FormatKind::Plain)
+                    )
+                })
+                .collect();
+            ok_tag(&rendered.join("; "))
+        }
+        Err(err) => err_from_qedx(&err),
+    }
 }

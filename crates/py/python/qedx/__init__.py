@@ -83,6 +83,24 @@ _LIB.qedx_diff.restype = ctypes.c_void_p
 _LIB.qedx_grad.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
 _LIB.qedx_grad.restype = ctypes.c_void_p
 
+_LIB.qedx_solve.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_solve.restype = ctypes.c_void_p
+
+_LIB.qedx_integrate.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_integrate.restype = ctypes.c_void_p
+
+_LIB.qedx_limit.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_limit.restype = ctypes.c_void_p
+
+_LIB.qedx_stats_json.argtypes = [ctypes.c_char_p]
+_LIB.qedx_stats_json.restype = ctypes.c_void_p
+
+_LIB.qedx_linreg_json.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_linreg_json.restype = ctypes.c_void_p
+
+_LIB.qedx_matrix_op_json.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_matrix_op_json.restype = ctypes.c_void_p
+
 _LIB.qedx_generate_stream_json.argtypes = [
     ctypes.c_char_p,
     ctypes.c_uint64,
@@ -331,4 +349,59 @@ def filter_dataset(
     res = json.loads(raw_json)
     if "error" in res:
         raise RuntimeError(res["error"])
+    return res
+
+
+def solve(eq: str, var: str = "x") -> str:
+    out = _take_c_str(_LIB.qedx_solve(eq.encode("utf-8"), var.encode("utf-8")))
+    if out.startswith("ERR:"):
+        raise ValueError(out[4:])
+    return out
+
+
+def integrate(expr: str, var: str = "x") -> str:
+    out = _take_c_str(_LIB.qedx_integrate(expr.encode("utf-8"), var.encode("utf-8")))
+    if out.startswith("ERR:"):
+        raise ValueError(out[4:])
+    return out
+
+
+def limit(expr: str, var: str = "x", point: str = "0") -> str:
+    out = _take_c_str(
+        _LIB.qedx_limit(expr.encode("utf-8"), var.encode("utf-8"), str(point).encode("utf-8"))
+    )
+    if out.startswith("ERR:"):
+        raise ValueError(out[4:])
+    return out
+
+
+def stats(values: list[float] | str) -> dict[str, Any]:
+    csv = ",".join(str(v) for v in values) if isinstance(values, (list, tuple)) else str(values)
+    res = json.loads(_take_c_str(_LIB.qedx_stats_json(csv.encode("utf-8"))))
+    if "error" in res:
+        raise ValueError(res["error"])
+    return res
+
+
+def linreg(xs: list[float] | str, ys: list[float] | str) -> dict[str, Any]:
+    x_csv = ",".join(str(v) for v in xs) if isinstance(xs, (list, tuple)) else str(xs)
+    y_csv = ",".join(str(v) for v in ys) if isinstance(ys, (list, tuple)) else str(ys)
+    res = json.loads(_take_c_str(_LIB.qedx_linreg_json(x_csv.encode("utf-8"), y_csv.encode("utf-8"))))
+    if "error" in res:
+        raise ValueError(res["error"])
+    return res
+
+
+def matrix_op(op: str, matrix_a: str, extra_b: str = "") -> dict[str, Any]:
+    res = json.loads(
+        _take_c_str(
+            _LIB.qedx_matrix_op_json(
+                op.encode("utf-8"),
+                matrix_a.encode("utf-8"),
+                extra_b.encode("utf-8"),
+            )
+        )
+    )
+    if not res.get("ok", False):
+        raise ValueError(res.get("error", "matrix_op failed"))
     return res

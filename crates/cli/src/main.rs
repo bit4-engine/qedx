@@ -7,14 +7,15 @@ use qedx_chem::{
     balance_reaction, faraday_electrolysis, gibbs_free_energy, parse_smiles_formula, ph_weak_acid,
 };
 use qedx_core::{
-    Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprNode, InequalityProof,
-    LimitPoint, LimitValue, OdeForcing, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity,
-    catalan, combinations, diff, expand_expr, extended_gcd, factorial, fft_1d, gradient, integrate,
-    is_prime, limit, lu_decompose, nintegrate_simpson, nroots_interval, parse_prop,
+    Bound, Budget, CriticalPointKind, EquationSolution, ExactInt, ExactRat, ExprArena, ExprNode,
+    InequalityProof, LimitPoint, LimitValue, OdeForcing, PropProofResult, QuadMethod, RelOp,
+    UniPoly, Verbosity, catalan, classify_critical_2d, combinations, diff, expand_expr,
+    extended_gcd, factorial, fft_1d, gradient, integrate, is_prime, least_squares_qr, limit,
+    linear_regression, lu_decompose, nintegrate_simpson, nroots_interval, parse_prop,
     partial_fractions, permutations, prime_factorize, prove_poly_nonneg, prove_prop,
     prove_sum_induction, qr_decompose, simplify, simplify_identities, solve_crt, solve_equation,
     solve_equation_complex, solve_inequality, solve_ode2_const_coeff, solve_system_2x2, substitute,
-    taylor_series, verify_graph,
+    summarize, svd_decompose, taylor_series, verify_graph,
 };
 use qedx_core::linalg::{LinearSolution, solve_linear_system};
 use qedx_gen::{
@@ -44,8 +45,10 @@ fn print_usage() {
          \tqedx-cli expand \"<expr>\"\n\
          \tqedx-cli factor \"<poly>\" [var]\n\
          \tqedx-cli partial-fractions \"<numer>\" \"<denom>\" [var]\n\
-         \tqedx-cli matrix rref|det|inv|nullspace|transpose|eig|lu|qr \"<A>\" | matmul \"<A>\" \"<B>\" | linsolve \"<A>\" \"<b>\"\n\
+         \tqedx-cli matrix rref|det|inv|nullspace|transpose|eig|lu|qr|svd \"<A>\" | lstsq \"<A>\" \"<b>\" | matmul \"<A>\" \"<B>\" | linsolve \"<A>\" \"<b>\"\n\
          \tqedx-cli lu \"<A>\" | qr \"<A>\" | fft \"<v1,v2,...>\"\n\
+         \tqedx-cli stats \"<v1,v2,...>\" | linreg \"<x1,x2,...>\" \"<y1,y2,...>\"\n\
+         \tqedx-cli critical2d \"<expr>\" [x] [y]\n\
          \tqedx-cli nintegrate \"<expr>\" [var] <a> <b>\n\
          \tqedx-cli nroots \"<expr>\" [var] <a> <b>\n\
          \tqedx-cli numtheory prime <n> | factor <n> | xgcd <a> <b> | crt \"<a1 mod m1; a2 mod m2>\"\n\
@@ -119,6 +122,9 @@ fn main() {
         "taylor" => run_taylor(&args[2..]),
         "ode" => run_ode(&args[2..]),
         "ode2" => run_ode2(&args[2..]),
+        "stats" => run_stats(&args[2..]),
+        "linreg" => run_linreg(&args[2..]),
+        "critical2d" => run_critical2d(&args[2..]),
         "factorial" => run_factorial(&args[2..]),
         "comb" => run_comb(&args[2..]),
         "perm" => run_perm(&args[2..]),
@@ -1548,6 +1554,30 @@ fn run_matrix(args: &[String]) {
                 Err(err) => { eprintln!("QR error: {err}"); process::exit(1); }
             }
         }
+        "svd" => {
+            let mf: Vec<Vec<f64>> = (0..a.rows)
+                .map(|r| (0..a.cols).map(|c| a.get(r, c).to_f64_approx()).collect())
+                .collect();
+            match svd_decompose(&mf, &mut budget) {
+                Ok(svd) => println!("S = {:?}, U = {:?}, Vt = {:?}", svd.s, svd.u, svd.vt),
+                Err(err) => { eprintln!("SVD error: {err}"); process::exit(1); }
+            }
+        }
+        "lstsq" => {
+            let b_raw = args.get(2).unwrap_or_else(|| {
+                eprintln!("matrix lstsq requires <b>");
+                process::exit(2);
+            });
+            let b_rats = parse_rat_vector(b_raw, &mut budget).unwrap();
+            let bf: Vec<f64> = b_rats.iter().map(ExactRat::to_f64_approx).collect();
+            let mf: Vec<Vec<f64>> = (0..a.rows)
+                .map(|r| (0..a.cols).map(|c| a.get(r, c).to_f64_approx()).collect())
+                .collect();
+            match least_squares_qr(&mf, &bf, &mut budget) {
+                Ok(ls) => println!("x = {:?}, residual_norm = {:.6}, rank = {}", ls.x, ls.residual_norm, ls.rank),
+                Err(err) => { eprintln!("LSTSQ error: {err}"); process::exit(1); }
+            }
+        }
         other => {
             eprintln!("Unknown matrix op: {other}");
             process::exit(2);
@@ -1994,4 +2024,95 @@ fn run_sum_prod(args: &[String], is_prod: bool) {
         }
     }
     println!("{}", format_expr(&arena, acc, FormatKind::Plain));
+}
+
+fn parse_cli_floats(raw: &str) -> Vec<f64> {
+    let clean = raw.trim().trim_start_matches('[').trim_end_matches(']');
+    let toks: Vec<&str> = if clean.contains(',') || clean.contains(';') {
+        clean.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()).collect()
+    } else {
+        clean.split_whitespace().collect()
+    };
+    toks.into_iter()
+        .map(|t| {
+            t.parse::<f64>().unwrap_or_else(|_| {
+                eprintln!("Invalid float '{t}'");
+                process::exit(2);
+            })
+        })
+        .collect()
+}
+
+fn run_stats(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli stats \"<v1, v2, ...>\"");
+        process::exit(2);
+    }
+    let vals = parse_cli_floats(&args[0]);
+    match summarize(&vals) {
+        Ok(s) => println!(
+            "count={}, mean={:.6}, median={:.6}, q1={:.6}, q3={:.6}, std_sample={:.6}, var_sample={:.6}, min={:.6}, max={:.6}",
+            s.count, s.mean, s.median, s.q1, s.q3, s.std_sample, s.variance_sample, s.min, s.max
+        ),
+        Err(err) => {
+            eprintln!("Stats error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_linreg(args: &[String]) {
+    if args.len() != 2 {
+        eprintln!("Usage: qedx-cli linreg \"<x1, x2, ...>\" \"<y1, y2, ...>\"");
+        process::exit(2);
+    }
+    let xs = parse_cli_floats(&args[0]);
+    let ys = parse_cli_floats(&args[1]);
+    match linear_regression(&xs, &ys) {
+        Ok(lr) => println!(
+            "slope={:.6}, intercept={:.6}, r={:.6}, R^2={:.6}, rmse={:.6}",
+            lr.slope, lr.intercept, lr.r, lr.r_squared, lr.rmse
+        ),
+        Err(err) => {
+            eprintln!("Linreg error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_critical2d(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli critical2d \"<expr>\" [x] [y]");
+        process::exit(2);
+    }
+    let x_name = args.get(1).map_or("x", String::as_str);
+    let y_name = args.get(2).map_or("y", String::as_str);
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let vx = arena.intern_sym(x_name);
+    let vy = arena.intern_sym(y_name);
+    match classify_critical_2d(&mut arena, expr, vx, vy, &mut budget) {
+        Ok(pts) => {
+            for cp in pts {
+                let kind_s = match cp.kind {
+                    CriticalPointKind::LocalMin => "local_min",
+                    CriticalPointKind::LocalMax => "local_max",
+                    CriticalPointKind::Saddle => "saddle",
+                    CriticalPointKind::Degenerate => "degenerate",
+                };
+                println!(
+                    "({}, {}) -> {kind_s} (f={}, det={})",
+                    format_expr(&arena, cp.x, FormatKind::Plain),
+                    format_expr(&arena, cp.y, FormatKind::Plain),
+                    format_expr(&arena, cp.f_val, FormatKind::Plain),
+                    format_expr(&arena, cp.hessian_det, FormatKind::Plain)
+                );
+            }
+        }
+        Err(err) => {
+            eprintln!("Critical2D error: {err}");
+            process::exit(1);
+        }
+    }
 }

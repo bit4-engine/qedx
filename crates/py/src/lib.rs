@@ -266,6 +266,115 @@ pub unsafe extern "C" fn qedx_filter_dataset_json(
 }
 
 /// # Safety
+/// `eq` and `var` must be valid NUL-terminated UTF-8 C strings (`var` may be NULL, defaulting to `"x"`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_solve(eq: *const c_char, var: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(e) = (unsafe { cstr_to_str(eq) }) else {
+            return into_c_ptr(String::from("ERR:invalid_utf8_or_null"));
+        };
+        let v = unsafe { cstr_to_str(var) }.unwrap_or("x");
+        match api::solve_str(e, v) {
+            Ok(s) => into_c_ptr(s),
+            Err(err) => into_c_ptr(format!("ERR:{err}")),
+        }
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("ERR:panic")))
+}
+
+/// # Safety
+/// `expr` and `var` must be valid NUL-terminated UTF-8 C strings (`var` may be NULL, defaulting to `"x"`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_integrate(expr: *const c_char, var: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(e) = (unsafe { cstr_to_str(expr) }) else {
+            return into_c_ptr(String::from("ERR:invalid_utf8_or_null"));
+        };
+        let v = unsafe { cstr_to_str(var) }.unwrap_or("x");
+        match api::integrate_str(e, v) {
+            Ok(s) => into_c_ptr(s),
+            Err(err) => into_c_ptr(format!("ERR:{err}")),
+        }
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("ERR:panic")))
+}
+
+/// # Safety
+/// `expr`, `var`, and `point` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_limit(
+    expr: *const c_char,
+    var: *const c_char,
+    point: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(e) = (unsafe { cstr_to_str(expr) }) else {
+            return into_c_ptr(String::from("ERR:invalid_utf8_or_null"));
+        };
+        let v = unsafe { cstr_to_str(var) }.unwrap_or("x");
+        let p = unsafe { cstr_to_str(point) }.unwrap_or("0");
+        match api::limit_str(e, v, p) {
+            Ok(s) => into_c_ptr(s),
+            Err(err) => into_c_ptr(format!("ERR:{err}")),
+        }
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("ERR:panic")))
+}
+
+/// # Safety
+/// `values_csv` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_stats_json(values_csv: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(raw) = (unsafe { cstr_to_str(values_csv) }) else {
+            return into_c_ptr(String::from("{\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        into_c_ptr(api::stats_json(raw))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"error\":\"panic\"}")))
+}
+
+/// # Safety
+/// `xs_csv` and `ys_csv` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_linreg_json(
+    xs_csv: *const c_char,
+    ys_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(xs) = (unsafe { cstr_to_str(xs_csv) }) else {
+            return into_c_ptr(String::from("{\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let Some(ys) = (unsafe { cstr_to_str(ys_csv) }) else {
+            return into_c_ptr(String::from("{\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        into_c_ptr(api::linreg_json(xs, ys))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"error\":\"panic\"}")))
+}
+
+/// # Safety
+/// `op`, `matrix_a`, and `extra_b` must be valid NUL-terminated UTF-8 C strings (`extra_b` may be NULL).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_matrix_op_json(
+    op: *const c_char,
+    matrix_a: *const c_char,
+    extra_b: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(op_s) = (unsafe { cstr_to_str(op) }) else {
+            return into_c_ptr(String::from("{\"ok\":false,\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let Some(ma_s) = (unsafe { cstr_to_str(matrix_a) }) else {
+            return into_c_ptr(String::from("{\"ok\":false,\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let eb_s = unsafe { cstr_to_str(extra_b) }.unwrap_or("");
+        into_c_ptr(api::matrix_op_json(op_s, ma_s, eb_s))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"ok\":false,\"error\":\"panic\"}")))
+}
+
+/// # Safety
 /// `ptr` must have been allocated by `qedx_*` and not previously freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_free_str(ptr: *mut c_char) {

@@ -3,7 +3,7 @@ use qedx_core::linalg::{
 };
 use qedx_core::{
     Budget, EquationSolution, ExactRat, ExprArena, QedxError, QedxResult, exact_eigenpairs,
-    lu_decompose, qr_decompose, qr_eigenvalues_real,
+    least_squares_qr, lu_decompose, qr_decompose, qr_eigenvalues_real, svd_decompose,
 };
 use qedx_parse::{FormatKind, format_expr};
 
@@ -487,6 +487,41 @@ pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
             ),
             Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
         },
+        "svd" => match svd_decompose(&exact_matrix_to_f64(&a), &mut budget) {
+            Ok(svd) => {
+                let s_vals: Vec<String> = svd.s.iter().map(ToString::to_string).collect();
+                format!(
+                    "{{\"ok\":true,\"op\":\"svd\",\"s\":[{}],\"u_plain\":{},\"u_latex\":{},\"vt_plain\":{},\"vt_latex\":{}}}",
+                    s_vals.join(","),
+                    json_str(&format_f64_matrix_plain(&svd.u)),
+                    json_str(&format_f64_matrix_latex(&svd.u)),
+                    json_str(&format_f64_matrix_plain(&svd.vt)),
+                    json_str(&format_f64_matrix_latex(&svd.vt))
+                )
+            }
+            Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+        },
+        "lstsq" => {
+            let b_rats = match parse_rat_vector(extra_b, &mut budget) {
+                Ok(v) => v,
+                Err(err) => {
+                    return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string()));
+                }
+            };
+            let b_f64: Vec<f64> = b_rats.iter().map(ExactRat::to_f64_approx).collect();
+            match least_squares_qr(&exact_matrix_to_f64(&a), &b_f64, &mut budget) {
+                Ok(ls) => {
+                    let xs: Vec<String> = ls.x.iter().map(ToString::to_string).collect();
+                    format!(
+                        "{{\"ok\":true,\"op\":\"lstsq\",\"x\":[{}],\"residual_norm\":{},\"rank\":{}}}",
+                        xs.join(","),
+                        ls.residual_norm,
+                        ls.rank
+                    )
+                }
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
         other => format!(
             "{{\"ok\":false,\"error\":{}}}",
             json_str(&format!("unknown matrix op '{other}'"))

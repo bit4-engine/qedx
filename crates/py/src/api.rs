@@ -1,5 +1,8 @@
 use qedx_chem::balance_reaction;
-use qedx_core::{Budget, ExprArena, diff, gradient};
+use qedx_core::{
+    Budget, EquationSolution, ExprArena, ExprNode, LimitPoint, LimitValue, QuadMethod, RelOp,
+    diff, gradient, integrate, limit, linear_regression, solve_equation, summarize,
+};
 use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
     GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
@@ -248,6 +251,131 @@ pub fn filter_dataset_json(
         rep.elapsed_secs,
         reasons.join(","),
     ))
+}
+
+pub fn solve_str(eq_str: &str, var_name: &str) -> Result<String, String> {
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let parsed = parse_expr(eq_str, ParseMode::Lenient, &mut arena, &mut budget)
+        .map_err(|e| e.to_string())?;
+    let var = arena.intern_sym(var_name);
+    let (lhs, rhs) = match arena.node(parsed).clone() {
+        ExprNode::Rel(RelOp::Eq, l, r) => (l, r),
+        _ => (parsed, arena.int(0, &mut budget).map_err(|e| e.to_string())?),
+    };
+    let res = solve_equation(&mut arena, lhs, rhs, var, QuadMethod::QuadraticFormula, &mut budget)
+        .map_err(|e| e.to_string())?;
+    match res.solution {
+        EquationSolution::AllReals => Ok(String::from("AllReals")),
+        EquationSolution::NoRealSolution => Ok(String::from("NoRealSolution")),
+        EquationSolution::Roots(rs) => {
+            let items: Vec<String> = rs
+                .iter()
+                .map(|&r| format_expr(&arena, r, FormatKind::Plain))
+                .collect();
+            Ok(items.join(", "))
+        }
+    }
+}
+
+pub fn integrate_str(expr_str: &str, var_name: &str) -> Result<String, String> {
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(expr_str, ParseMode::Lenient, &mut arena, &mut budget)
+        .map_err(|e| e.to_string())?;
+    let var = arena.intern_sym(var_name);
+    let res = integrate(&mut arena, expr, var, &mut budget).map_err(|e| e.to_string())?;
+    Ok(format_expr(&arena, res.antiderivative, FormatKind::Plain))
+}
+
+pub fn limit_str(expr_str: &str, var_name: &str, pt_str: &str) -> Result<String, String> {
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(expr_str, ParseMode::Lenient, &mut arena, &mut budget)
+        .map_err(|e| e.to_string())?;
+    let var = arena.intern_sym(var_name);
+    let pt_trim = pt_str.trim();
+    let pt = match pt_trim {
+        "inf" | "+inf" | "oo" => LimitPoint::PosInf,
+        "-inf" | "-oo" => LimitPoint::NegInf,
+        s if s.ends_with('+') => {
+            let c = s.strip_suffix('+').unwrap_or(s).trim();
+            let r = qedx_wasm::tir::parse_rat_or_decimal(c, &mut budget).map_err(|e| e.to_string())?;
+            LimitPoint::FromRight(r)
+        }
+        s if s.ends_with('-') => {
+            let c = s.strip_suffix('-').unwrap_or(s).trim();
+            let r = qedx_wasm::tir::parse_rat_or_decimal(c, &mut budget).map_err(|e| e.to_string())?;
+            LimitPoint::FromLeft(r)
+        }
+        s => LimitPoint::Finite(
+            qedx_wasm::tir::parse_rat_or_decimal(s, &mut budget).map_err(|e| e.to_string())?,
+        ),
+    };
+    match limit(&mut arena, expr, var, pt, &mut budget).map_err(|e| e.to_string())? {
+        LimitValue::Finite(id) => Ok(format_expr(&arena, id, FormatKind::Plain)),
+        LimitValue::PosInf => Ok(String::from("+inf")),
+        LimitValue::NegInf => Ok(String::from("-inf")),
+        LimitValue::DoesNotExist => Ok(String::from("DNE")),
+        LimitValue::Indeterminate => Ok(String::from("indeterminate")),
+    }
+}
+
+pub fn stats_json(values_csv: &str) -> String {
+    let toks: Vec<&str> = values_csv
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut vals = Vec::with_capacity(toks.len());
+    for t in toks {
+        let Ok(v) = t.parse::<f64>() else {
+            return format!("{{\"error\":\"invalid float '{t}'\"}}");
+        };
+        vals.push(v);
+    }
+    match summarize(&vals) {
+        Ok(s) => format!(
+            "{{\"count\":{},\"mean\":{},\"median\":{},\"q1\":{},\"q3\":{},\"min\":{},\"max\":{},\"variance_pop\":{},\"variance_sample\":{},\"std_pop\":{},\"std_sample\":{}}}",
+            s.count,
+            s.mean,
+            s.median,
+            s.q1,
+            s.q3,
+            s.min,
+            s.max,
+            s.variance_pop,
+            s.variance_sample,
+            s.std_pop,
+            s.std_sample
+        ),
+        Err(e) => format!("{{\"error\":\"{}\"}}", json_escape(&e.to_string())),
+    }
+}
+
+pub fn linreg_json(xs_csv: &str, ys_csv: &str) -> String {
+    let parse_vec = |csv: &str| -> Result<Vec<f64>, String> {
+        csv.split([',', ';'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| t.parse::<f64>().map_err(|_| format!("invalid float '{t}'")))
+            .collect()
+    };
+    let (xs, ys) = match (parse_vec(xs_csv), parse_vec(ys_csv)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    match linear_regression(&xs, &ys) {
+        Ok(lr) => format!(
+            "{{\"slope\":{},\"intercept\":{},\"r\":{},\"r_squared\":{},\"rmse\":{}}}",
+            lr.slope, lr.intercept, lr.r, lr.r_squared, lr.rmse
+        ),
+        Err(e) => format!("{{\"error\":\"{}\"}}", json_escape(&e.to_string())),
+    }
+}
+
+pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
+    qedx_wasm::matrix_api::matrix_op_json(op, matrix_a, extra_b)
 }
 
 fn parse_domain(s: &str) -> Domain {

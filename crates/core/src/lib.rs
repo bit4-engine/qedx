@@ -23,13 +23,15 @@ pub mod poly;
 pub mod proof;
 pub mod simplify;
 pub mod solve;
+pub mod stats;
 pub mod step;
 
 pub use ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
 pub use budget::Budget;
 pub use calculus::{
-    IntegralResult, LimitPoint, LimitValue, definite_integral, diff, diff_n, divergence, gradient,
-    hessian, integrate, jacobian, limit, substitute, taylor_series,
+    CriticalPoint2D, CriticalPointKind, IntegralResult, LimitPoint, LimitValue,
+    classify_critical_2d, definite_integral, diff, diff_n, divergence, gradient, hessian,
+    integrate, jacobian, limit, substitute, taylor_series,
 };
 pub use combinatorics::{
     binomial_prob, catalan, combinations, factorial, hypergeometric_prob, multinomial, permutations,
@@ -40,8 +42,9 @@ pub use identities::simplify_identities;
 pub use kernel::verify_graph;
 pub use linalg::{ExactMatrix, LinearSolution, RowOp, RrefResult, solve_linear_system};
 pub use linalg_v06::{
-    ExactEigenpair, FftBin, LuResult, NumericEigenResult, QrResult, exact_eigenpairs, fft_1d,
-    ifft_1d, lu_decompose, qr_decompose, qr_eigenvalues_real, symmetric_jacobi_eigen,
+    ExactEigenpair, FftBin, LeastSquaresResult, LuResult, NumericEigenResult, QrResult, SvdResult,
+    exact_eigenpairs, fft_1d, ifft_1d, least_squares_qr, lu_decompose, qr_decompose,
+    qr_eigenvalues_real, svd_decompose, symmetric_jacobi_eigen,
 };
 pub use num::{BigInt, ExactInt, ExactRat};
 pub use num_theory::{
@@ -64,5 +67,9 @@ pub use simplify::{expand_expr, simplify};
 pub use solve::{
     Bound, EquationSolution, Interval, IntervalSet, QuadMethod, SolveResult, SolveStep,
     extract_poly_deg3, solve_equation, solve_equation_complex, solve_inequality, solve_system_2x2,
+};
+pub use stats::{
+    LinRegResult, StatsSummary, correlation, covariance, erf_f64, linear_regression, mean, median,
+    normal_cdf, normal_pdf, quantile, std_dev, summarize, variance,
 };
 pub use step::{RuleId, Step, StepGraph, StepId, StepRelation, Verbosity};

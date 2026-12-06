@@ -43,6 +43,20 @@ pub struct FftBin {
     pub phase_rad: f64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvdResult {
+    pub u: Vec<Vec<f64>>,
+    pub s: Vec<f64>,
+    pub vt: Vec<Vec<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeastSquaresResult {
+    pub x: Vec<f64>,
+    pub residual_norm: f64,
+    pub rank: usize,
+}
+
 /// Exact rational eigenvalues and nullspace eigenbases for `1x1`, `2x2`, or `3x3` matrices.
 pub fn exact_eigenpairs(mat: &ExactMatrix, budget: &mut Budget) -> QedxResult<Vec<ExactEigenpair>> {
     if mat.rows != mat.cols {
@@ -581,4 +595,207 @@ fn radix2_complex_inplace(
         len <<= 1;
     }
     Ok(())
+}
+
+fn transpose_f64(mat: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let m = mat.len();
+    let n = mat.first().map_or(0, Vec::len);
+    let mut out = vec![vec![0.0; m]; n];
+    for (i, row) in mat.iter().enumerate() {
+        for (j, &v) in row.iter().enumerate() {
+            out[j][i] = v;
+        }
+    }
+    out
+}
+
+/// Thin SVD decomposition `A = U * diag(S) * V^T` (`1 <= m, n <= 16`) via Jacobi eigendecomposition of `A^T A`.
+#[allow(clippy::needless_range_loop)]
+pub fn svd_decompose(mat: &[Vec<f64>], budget: &mut Budget) -> QedxResult<SvdResult> {
+    let m = mat.len();
+    if m == 0 || m > 16 {
+        return Err(QedxError::DomainError("svd_decompose supports 1..=16 rows"));
+    }
+    let n = mat[0].len();
+    if n == 0 || n > 16 {
+        return Err(QedxError::DomainError("svd_decompose supports 1..=16 cols"));
+    }
+    for row in mat {
+        if row.len() != n || row.iter().any(|v| !v.is_finite()) {
+            return Err(QedxError::InvalidExpression(
+                "svd_decompose requires rectangular matrix with finite entries",
+            ));
+        }
+    }
+
+    if m < n {
+        let at = transpose_f64(mat);
+        let sub = svd_decompose(&at, budget)?;
+        return Ok(SvdResult {
+            u: transpose_f64(&sub.vt),
+            s: sub.s,
+            vt: transpose_f64(&sub.u),
+        });
+    }
+
+    let at = transpose_f64(mat);
+    let ata = matmul_f64(&at, mat);
+    let eig = symmetric_jacobi_eigen(&ata, budget)?;
+    let s: Vec<f64> = eig
+        .eigenvalues
+        .iter()
+        .map(|&ev| sqrt_f64(ev.max(0.0)))
+        .collect();
+    let vt = eig.eigenvectors;
+
+    let mut u_cols: Vec<Vec<f64>> = Vec::with_capacity(n);
+    for j in 0..n {
+        budget.consume(1)?;
+        let mut col = vec![0.0; m];
+        if s[j] > 1e-11 {
+            let inv_s = 1.0 / s[j];
+            for i in 0..m {
+                let mut dot = 0.0;
+                for c in 0..n {
+                    dot += mat[i][c] * vt[j][c];
+                }
+                col[i] = dot * inv_s;
+            }
+            for prev in &u_cols {
+                let proj: f64 = col.iter().zip(prev.iter()).map(|(a, b)| a * b).sum();
+                for i in 0..m {
+                    col[i] -= proj * prev[i];
+                }
+            }
+            let nrm = sqrt_f64(col.iter().map(|v| v * v).sum());
+            if nrm > 1e-12 {
+                for v in &mut col {
+                    *v /= nrm;
+                }
+                u_cols.push(col);
+                continue;
+            }
+        }
+
+        // Complete orthonormal column in orthogonal complement of existing U columns
+        let mut best_col = vec![0.0; m];
+        let mut best_nrm = -1.0_f64;
+        for basis_idx in 0..m {
+            let mut cand = vec![0.0; m];
+            cand[basis_idx] = 1.0;
+            for prev in &u_cols {
+                let proj: f64 = cand.iter().zip(prev.iter()).map(|(a, b)| a * b).sum();
+                for i in 0..m {
+                    cand[i] -= proj * prev[i];
+                }
+            }
+            let nrm = sqrt_f64(cand.iter().map(|v| v * v).sum());
+            if nrm > best_nrm {
+                best_nrm = nrm;
+                best_col = cand;
+            }
+        }
+        if best_nrm > 1e-12 {
+            for v in &mut best_col {
+                *v /= best_nrm;
+            }
+        }
+        u_cols.push(best_col);
+    }
+
+    let mut u = vec![vec![0.0; n]; m];
+    for col in 0..n {
+        for row in 0..m {
+            u[row][col] = u_cols[col][row];
+        }
+    }
+
+    Ok(SvdResult { u, s, vt })
+}
+
+/// Linear least-squares solver `min ||A*x - b||_2` via Householder QR (with SVD minimum-norm fallback).
+#[allow(clippy::needless_range_loop)]
+pub fn least_squares_qr(
+    a: &[Vec<f64>],
+    b: &[f64],
+    budget: &mut Budget,
+) -> QedxResult<LeastSquaresResult> {
+    let m = a.len();
+    if m == 0 || m > 32 {
+        return Err(QedxError::DomainError(
+            "least_squares_qr supports 1..=32 rows",
+        ));
+    }
+    let n = a[0].len();
+    if n == 0 || n > m {
+        return Err(QedxError::InvalidExpression(
+            "least_squares_qr requires 1 <= cols <= rows",
+        ));
+    }
+    if b.len() != m || b.iter().any(|v| !v.is_finite()) {
+        return Err(QedxError::InvalidExpression(
+            "RHS vector length must match row count and be finite",
+        ));
+    }
+    let qr = qr_decompose(a, budget)?;
+    let mut qt_b = vec![0.0; m];
+    for i in 0..m {
+        let mut dot = 0.0;
+        for r in 0..m {
+            dot += qr.q[r][i] * b[r];
+        }
+        qt_b[i] = dot;
+    }
+
+    let full_rank_count = (0..n).filter(|&i| qr.r[i][i].abs() > 1e-11).count();
+    let (x, rank) = if full_rank_count == n {
+        let mut sol = vec![0.0; n];
+        for i in (0..n).rev() {
+            let mut sum = qt_b[i];
+            for j in (i + 1)..n {
+                sum -= qr.r[i][j] * sol[j];
+            }
+            sol[i] = sum / qr.r[i][i];
+        }
+        (sol, n)
+    } else if m <= 16 && n <= 16 {
+        let svd = svd_decompose(a, budget)?;
+        let k = svd.s.len();
+        let mut sol = vec![0.0; n];
+        let mut rk = 0usize;
+        for j in 0..k {
+            if svd.s[j] > 1e-11 {
+                rk += 1;
+                let mut ut_b = 0.0;
+                for i in 0..m {
+                    ut_b += svd.u[i][j] * b[i];
+                }
+                let scale = ut_b / svd.s[j];
+                for c in 0..n {
+                    sol[c] += scale * svd.vt[j][c];
+                }
+            }
+        }
+        (sol, rk)
+    } else {
+        return Err(QedxError::DomainError(
+            "rank-deficient system exceeds 16x16 SVD fallback limit",
+        ));
+    };
+
+    let mut r_sq = 0.0;
+    for i in 0..m {
+        let mut ax_i = 0.0;
+        for j in 0..n {
+            ax_i += a[i][j] * x[j];
+        }
+        let d = ax_i - b[i];
+        r_sq += d * d;
+    }
+    let residual_norm = sqrt_f64(r_sq);
+    Ok(LeastSquaresResult {
+        x,
+        residual_norm,
+        rank,
+    })
 }

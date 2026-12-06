@@ -1,9 +1,10 @@
 use qedx_core::{
     Budget, Constraint, EquationSolution, ExactRat, ExprArena, InequalityProof, PropProofResult,
-    QuadMethod, UniPoly, Verbosity, expand_expr, fft_1d, nintegrate_simpson, nroots_interval,
-    ode_rk4_1st, ode_rk4_2nd, parse_prop, partial_fractions, prove_poly_nonneg, prove_prop,
-    prove_sum_induction, sample_implicit_2d, sample_plot_2d, sample_surface_3d,
-    simplify_identities, solve_equation_complex, verify_graph,
+    QuadMethod, UniPoly, Verbosity, erf_f64, expand_expr, fft_1d, linear_regression,
+    nintegrate_simpson, normal_cdf, normal_pdf, nroots_interval, ode_rk4_1st, ode_rk4_2nd,
+    parse_prop, partial_fractions, prove_poly_nonneg, prove_prop, prove_sum_induction,
+    sample_implicit_2d, sample_plot_2d, sample_surface_3d, simplify_identities,
+    solve_equation_complex, summarize, verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
@@ -1184,6 +1185,103 @@ pub fn numeric_json(kind: &str, params: &str) -> String {
                     )
                 }
                 Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "stats" => {
+            let trimmed = params.trim().trim_start_matches('[').trim_end_matches(']');
+            let mut vals = Vec::new();
+            let raw_tokens: Vec<&str> = if trimmed.contains(',') || trimmed.contains(';') {
+                trimmed
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            } else {
+                trimmed.split_whitespace().collect()
+            };
+            for tok in raw_tokens {
+                let Ok(v) = tok.parse::<f64>() else {
+                    return format!("{{\"ok\":false,\"error\":{}}}", json_str("stats expects numeric float list"));
+                };
+                vals.push(v);
+            }
+            match summarize(&vals) {
+                Ok(s) => format!(
+                    "{{\"ok\":true,\"kind\":\"stats\",\"count\":{},\"mean\":{},\"median\":{},\"q1\":{},\"q3\":{},\"min\":{},\"max\":{},\"variance_pop\":{},\"variance_sample\":{},\"std_pop\":{},\"std_sample\":{}}}",
+                    s.count,
+                    s.mean,
+                    s.median,
+                    s.q1,
+                    s.q3,
+                    s.min,
+                    s.max,
+                    s.variance_pop,
+                    s.variance_sample,
+                    s.std_pop,
+                    s.std_sample
+                ),
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "linreg" => {
+            let Some((x_part, y_part)) = params.split_once(';') else {
+                return format!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    json_str("linreg expects 'x1, x2, ...; y1, y2, ...'")
+                );
+            };
+            let parse_list = |s: &str| -> Result<Vec<f64>, ()> {
+                let t = s.trim().trim_start_matches('[').trim_end_matches(']');
+                let toks: Vec<&str> = if t.contains(',') {
+                    t.split(',').map(str::trim).filter(|x| !x.is_empty()).collect()
+                } else {
+                    t.split_whitespace().collect()
+                };
+                let mut out = Vec::with_capacity(toks.len());
+                for tok in toks {
+                    out.push(tok.parse::<f64>().map_err(|_| ())?);
+                }
+                Ok(out)
+            };
+            let (Ok(xs), Ok(ys)) = (parse_list(x_part), parse_list(y_part)) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid numeric vectors for linreg"));
+            };
+            match linear_regression(&xs, &ys) {
+                Ok(lr) => format!(
+                    "{{\"ok\":true,\"kind\":\"linreg\",\"slope\":{},\"intercept\":{},\"r\":{},\"r_squared\":{},\"rmse\":{}}}",
+                    lr.slope, lr.intercept, lr.r, lr.r_squared, lr.rmse
+                ),
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
+        "normal_cdf" => {
+            let (Ok(x), mu, sigma) = (match parts.as_slice() {
+                [xs] => (xs.parse::<f64>(), 0.0_f64, 1.0_f64),
+                [xs, mus, sigs] => (
+                    xs.parse::<f64>(),
+                    mus.parse::<f64>().unwrap_or(f64::NAN),
+                    sigs.parse::<f64>().unwrap_or(f64::NAN),
+                ),
+                _ => {
+                    return format!(
+                        "{{\"ok\":false,\"error\":{}}}",
+                        json_str("normal_cdf expects 'x' or 'x; mu; sigma'")
+                    );
+                }
+            }) else {
+                return format!("{{\"ok\":false,\"error\":{}}}", json_str("invalid numeric argument for normal_cdf"));
+            };
+            match (normal_pdf(x, mu, sigma), normal_cdf(x, mu, sigma)) {
+                (Ok(pdf), Ok(cdf)) => {
+                    let erf_val = erf_f64((x - mu) / (sigma * core::f64::consts::SQRT_2));
+                    format!(
+                        "{{\"ok\":true,\"kind\":\"normal_cdf\",\"x\":{},\"mu\":{},\"sigma\":{},\"erf\":{},\"pdf\":{},\"cdf\":{}}}",
+                        x, mu, sigma, erf_val, pdf, cdf
+                    )
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    format!("{{\"ok\":false,\"error\":{}}}", json_str(&e.to_string()))
+                }
             }
         }
         other => format!(
