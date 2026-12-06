@@ -1,8 +1,9 @@
 use qedx_core::{
     Budget, Constraint, EquationSolution, ExactRat, ExprArena, InequalityProof, PropProofResult,
-    QuadMethod, UniPoly, Verbosity, expand_expr, nintegrate_simpson, nroots_interval, ode_rk4_1st,
-    ode_rk4_2nd, parse_prop, partial_fractions, prove_poly_nonneg, prove_prop, prove_sum_induction,
-    sample_plot_2d, simplify_identities, solve_equation_complex, verify_graph,
+    QuadMethod, UniPoly, Verbosity, expand_expr, fft_1d, nintegrate_simpson, nroots_interval,
+    ode_rk4_1st, ode_rk4_2nd, parse_prop, partial_fractions, prove_poly_nonneg, prove_prop,
+    prove_sum_induction, sample_implicit_2d, sample_plot_2d, sample_surface_3d,
+    simplify_identities, solve_equation_complex, verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
@@ -1147,6 +1148,44 @@ pub fn numeric_json(kind: &str, params: &str) -> String {
                 Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
             }
         }
+        "fft" => {
+            let trimmed = params.trim().trim_start_matches('[').trim_end_matches(']');
+            let mut vals = Vec::new();
+            let raw_tokens: Vec<&str> = if trimmed.contains(',') || trimmed.contains(';') {
+                trimmed
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            } else {
+                trimmed.split_whitespace().collect()
+            };
+            for tok in raw_tokens {
+                let Ok(v) = tok.parse::<f64>() else {
+                    return format!("{{\"ok\":false,\"error\":{}}}", json_str("fft expects numeric float list"));
+                };
+                vals.push(v);
+            }
+            match fft_1d(&vals, &mut budget) {
+                Ok(bins) => {
+                    let bins_json: Vec<String> = bins
+                        .iter()
+                        .map(|b| {
+                            format!(
+                                "{{\"k\":{},\"re\":{},\"im\":{},\"mag\":{},\"phase\":{}}}",
+                                b.index, b.re, b.im, b.magnitude, b.phase_rad
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{\"ok\":true,\"kind\":\"fft\",\"n\":{},\"bins\":[{}]}}",
+                        bins.len(),
+                        bins_json.join(",")
+                    )
+                }
+                Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+            }
+        }
         other => format!(
             "{{\"ok\":false,\"error\":{}}}",
             json_str(&format!("unknown numeric op '{other}'"))
@@ -1237,6 +1276,184 @@ pub fn plot_sample_json(
                 extrema.join(","),
                 poles.join(","),
                 holes.join(",")
+            )
+        }
+        Err(err) => format!(
+            "{{\"ok\":false,\"error\":{},\"latex\":{},\"free_params\":[{}]}}",
+            json_str(&err.to_string()),
+            json_str(&latex),
+            free_params.join(",")
+        ),
+    }
+}
+
+fn parse_bound_params(arena: &mut ExprArena, params_str: &str) -> Vec<(qedx_core::SymId, f64)> {
+    let mut bound_params = Vec::new();
+    if !params_str.trim().is_empty() {
+        for item in params_str
+            .split([';', ','])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let Some((k, v)) = item.split_once('=') else {
+                continue;
+            };
+            if let Ok(val) = v.trim().parse::<f64>()
+                && val.is_finite()
+            {
+                let sym = arena.intern_sym(k.trim());
+                bound_params.push((sym, val));
+            }
+        }
+    }
+    bound_params
+}
+
+pub fn plot_implicit_json(
+    expr_str: &str,
+    params_str: &str,
+    xmin: f64,
+    xmax: f64,
+    ymin: f64,
+    ymax: f64,
+    grid_n: usize,
+) -> String {
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+
+    let owned_expr = if let Some((lhs, rhs)) = expr_str.split_once('=') {
+        format!("({}) - ({})", lhs.trim(), rhs.trim())
+    } else {
+        expr_str.trim().to_string()
+    };
+
+    let expr = match parse_expr(&owned_expr, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let x_sym = arena.intern_sym("x");
+    let y_sym = arena.intern_sym("y");
+    let latex = format_expr(&arena, expr, FormatKind::LaTeX);
+
+    let free_syms = arena.free_vars(expr);
+    let mut free_params = Vec::new();
+    for sym in free_syms {
+        if sym != x_sym && sym != y_sym {
+            free_params.push(json_str(arena.sym_name(sym)));
+        }
+    }
+
+    let bound_params = parse_bound_params(&mut arena, params_str);
+    match sample_implicit_2d(
+        &mut arena,
+        expr,
+        x_sym,
+        y_sym,
+        &bound_params,
+        xmin,
+        xmax,
+        ymin,
+        ymax,
+        grid_n,
+        &mut budget,
+    ) {
+        Ok(rep) => {
+            let segs: Vec<String> = rep
+                .segments
+                .iter()
+                .map(|&((x1, y1), (x2, y2))| format!("[{x1},{y1},{x2},{y2}]"))
+                .collect();
+            format!(
+                "{{\"ok\":true,\"latex\":{},\"free_params\":[{}],\"segments\":[{}]}}",
+                json_str(&latex),
+                free_params.join(","),
+                segs.join(",")
+            )
+        }
+        Err(err) => format!(
+            "{{\"ok\":false,\"error\":{},\"latex\":{},\"free_params\":[{}]}}",
+            json_str(&err.to_string()),
+            json_str(&latex),
+            free_params.join(",")
+        ),
+    }
+}
+
+pub fn plot_surface_3d_json(
+    expr_str: &str,
+    params_str: &str,
+    xmin: f64,
+    xmax: f64,
+    ymin: f64,
+    ymax: f64,
+    grid_n: usize,
+) -> String {
+    let mut budget = Budget::default_wasm();
+    let mut arena = ExprArena::new();
+
+    let clean_expr = if let Some((lhs, rhs)) = expr_str.split_once('=') {
+        let l = lhs.trim();
+        if l == "z" || l.starts_with("f(") || l.starts_with("g(") {
+            rhs.trim()
+        } else {
+            expr_str.trim()
+        }
+    } else {
+        expr_str.trim()
+    };
+
+    let expr = match parse_expr(clean_expr, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+    };
+    let x_sym = arena.intern_sym("x");
+    let y_sym = arena.intern_sym("y");
+    let latex = format_expr(&arena, expr, FormatKind::LaTeX);
+
+    let free_syms = arena.free_vars(expr);
+    let mut free_params = Vec::new();
+    for sym in free_syms {
+        if sym != x_sym && sym != y_sym {
+            free_params.push(json_str(arena.sym_name(sym)));
+        }
+    }
+
+    let bound_params = parse_bound_params(&mut arena, params_str);
+    match sample_surface_3d(
+        &mut arena,
+        expr,
+        x_sym,
+        y_sym,
+        &bound_params,
+        xmin,
+        xmax,
+        ymin,
+        ymax,
+        grid_n,
+        &mut budget,
+    ) {
+        Ok(rep) => {
+            let xs_s: Vec<String> = rep.xs.iter().map(|v| format!("{v}")).collect();
+            let ys_s: Vec<String> = rep.ys.iter().map(|v| format!("{v}")).collect();
+            let zs_s: Vec<String> = rep
+                .zs
+                .iter()
+                .map(|z| match z {
+                    Some(v) => format!("{v}"),
+                    None => String::from("null"),
+                })
+                .collect();
+            format!(
+                "{{\"ok\":true,\"latex\":{},\"free_params\":[{}],\"nx\":{},\"ny\":{},\"xs\":[{}],\"ys\":[{}],\"zs\":[{}],\"z_min\":{},\"z_max\":{}}}",
+                json_str(&latex),
+                free_params.join(","),
+                rep.nx,
+                rep.ny,
+                xs_s.join(","),
+                ys_s.join(","),
+                zs_s.join(","),
+                rep.z_min,
+                rep.z_max
             )
         }
         Err(err) => format!(

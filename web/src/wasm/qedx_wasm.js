@@ -365,6 +365,45 @@ export function wasm_partial_fractions(numer, denom, _var) {
  * @param {string} params_str
  * @param {number} xmin
  * @param {number} xmax
+ * @param {number} ymin
+ * @param {number} ymax
+ * @param {number} grid_n
+ * @returns {string}
+ */
+export function wasm_plot_implicit(expr, params_str, xmin, xmax, ymin, ymax, grid_n) {
+    let deferred8_0;
+    let deferred8_1;
+    try {
+        const val3 = +xmin;
+        const val4 = +xmax;
+        const val5 = +ymin;
+        const val6 = +ymax;
+        const val7 = +grid_n;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(expr, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(params_str, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasm_plot_implicit(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7);
+        deferred8_0 = ret[0];
+        deferred8_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
+    }
+}
+
+/**
+ * @param {string} expr
+ * @param {string} params_str
+ * @param {number} xmin
+ * @param {number} xmax
  * @param {number} samples
  * @returns {string}
  */
@@ -392,6 +431,45 @@ export function wasm_plot_sample(expr, params_str, xmin, xmax, samples) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+    }
+}
+
+/**
+ * @param {string} expr
+ * @param {string} params_str
+ * @param {number} xmin
+ * @param {number} xmax
+ * @param {number} ymin
+ * @param {number} ymax
+ * @param {number} grid_n
+ * @returns {string}
+ */
+export function wasm_plot_surface_3d(expr, params_str, xmin, xmax, ymin, ymax, grid_n) {
+    let deferred8_0;
+    let deferred8_1;
+    try {
+        const val3 = +xmin;
+        const val4 = +xmax;
+        const val5 = +ymin;
+        const val6 = +ymax;
+        const val7 = +grid_n;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(expr, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(params_str, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.wasm_plot_surface_3d(ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7);
+        deferred8_0 = ret[0];
+        deferred8_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
     }
 }
 

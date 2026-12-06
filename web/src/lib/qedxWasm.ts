@@ -290,6 +290,8 @@ export type MatrixOpKind =
   | 'transpose'
   | 'nullspace'
   | 'eig'
+  | 'lu'
+  | 'qr'
   | 'matmul'
   | 'linsolve';
 
@@ -352,6 +354,31 @@ export type MatrixOpResult =
       char_poly_latex: string;
       eigenvalues_plain: string[];
       eigenvalues_latex: string[];
+      eigenvectors?: {
+        lambda_plain: string;
+        lambda_latex: string;
+        basis_plain: string[];
+        basis_latex: string[];
+      }[];
+      numeric_eigenvalues?: [number, number][];
+    }
+  | {
+      ok: true;
+      op: 'lu';
+      p: number[];
+      l_plain: string;
+      l_latex: string;
+      u_plain: string;
+      u_latex: string;
+      det_approx: number;
+    }
+  | {
+      ok: true;
+      op: 'qr';
+      q_plain: string;
+      q_latex: string;
+      r_plain: string;
+      r_latex: string;
     }
   | {
       ok: false;
@@ -390,6 +417,12 @@ export type NumericOpResult =
   | { ok: true; kind: 'nroots'; roots: number[] }
   | { ok: true; kind: 'rk4_1'; points: [number, number][] }
   | { ok: true; kind: 'rk4_2'; points: [number, number, number][] }
+  | {
+      ok: true;
+      kind: 'fft';
+      n: number;
+      bins: { k: number; re: number; im: number; mag: number; phase: number }[];
+    }
   | { ok: false; error: string };
 
 export interface PlotSampleResult {
@@ -402,6 +435,28 @@ export interface PlotSampleResult {
   extrema?: [number, number][];
   poles?: number[];
   holes?: [number, number][];
+}
+
+export interface ImplicitPlotResult {
+  ok: boolean;
+  error?: string;
+  latex?: string;
+  free_params?: string[];
+  segments?: [number, number, number, number][];
+}
+
+export interface Surface3DResult {
+  ok: boolean;
+  error?: string;
+  latex?: string;
+  free_params?: string[];
+  nx?: number;
+  ny?: number;
+  xs?: number[];
+  ys?: number[];
+  zs?: (number | null)[];
+  z_min?: number;
+  z_max?: number;
 }
 
 export function matrixOp(
@@ -446,7 +501,7 @@ export function solveComplexWasm(
 
 export function numericOp(
   rt: QedxRuntime,
-  kind: 'nintegrate' | 'nroots' | 'rk4_1' | 'rk4_2',
+  kind: 'nintegrate' | 'nroots' | 'rk4_1' | 'rk4_2' | 'fft',
   params: string
 ): { data: NumericOpResult; elapsedMs: number } {
   return timedCall(() => JSON.parse(rt.wasm.wasm_numeric(kind, params)) as NumericOpResult);
@@ -465,5 +520,41 @@ export function samplePlot2d(
       JSON.parse(
         rt.wasm.wasm_plot_sample(expr, paramsStr, xmin, xmax, samples)
       ) as PlotSampleResult
+  );
+}
+
+export function sampleImplicit2d(
+  rt: QedxRuntime,
+  expr: string,
+  paramsStr: string,
+  xmin: number,
+  xmax: number,
+  ymin: number,
+  ymax: number,
+  gridN = 72
+): { data: ImplicitPlotResult; elapsedMs: number } {
+  return timedCall(
+    () =>
+      JSON.parse(
+        rt.wasm.wasm_plot_implicit(expr, paramsStr, xmin, xmax, ymin, ymax, gridN)
+      ) as ImplicitPlotResult
+  );
+}
+
+export function sampleSurface3d(
+  rt: QedxRuntime,
+  expr: string,
+  paramsStr: string,
+  xmin: number,
+  xmax: number,
+  ymin: number,
+  ymax: number,
+  gridN = 28
+): { data: Surface3DResult; elapsedMs: number } {
+  return timedCall(
+    () =>
+      JSON.parse(
+        rt.wasm.wasm_plot_surface_3d(expr, paramsStr, xmin, xmax, ymin, ymax, gridN)
+      ) as Surface3DResult
   );
 }

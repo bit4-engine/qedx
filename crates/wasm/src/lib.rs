@@ -143,3 +143,29 @@ pub fn wasm_plot_sample(
 ) -> String {
     api::plot_sample_json(expr, params_str, xmin, xmax, samples)
 }
+
+#[wasm_bindgen]
+pub fn wasm_plot_implicit(
+    expr: &str,
+    params_str: &str,
+    xmin: f64,
+    xmax: f64,
+    ymin: f64,
+    ymax: f64,
+    grid_n: usize,
+) -> String {
+    api::plot_implicit_json(expr, params_str, xmin, xmax, ymin, ymax, grid_n)
+}
+
+#[wasm_bindgen]
+pub fn wasm_plot_surface_3d(
+    expr: &str,
+    params_str: &str,
+    xmin: f64,
+    xmax: f64,
+    ymin: f64,
+    ymax: f64,
+    grid_n: usize,
+) -> String {
+    api::plot_surface_3d_json(expr, params_str, xmin, xmax, ymin, ymax, grid_n)
+}

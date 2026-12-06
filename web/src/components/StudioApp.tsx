@@ -1,12 +1,13 @@
 import React from 'react';
-import { Activity, ArrowLeft, BookOpen, Grid3X3, LineChart } from 'lucide-react';
+import { Activity, ArrowLeft, BookOpen, Box, Grid3X3, LineChart } from 'lucide-react';
 import { type QedxRuntime, loadQedxWasm } from '../lib/qedxWasm';
 import { Grapher2D } from './Grapher2D';
 import { MatrixNumericLab } from './MatrixNumericLab';
 import { NotebookLab } from './NotebookLab';
+import { Plot3DImplicitLab } from './Plot3DImplicitLab';
 import { ThemeToggle } from './ThemeToggle';
 
-type StudioTab = 'grapher' | 'notebook' | 'matrix';
+type StudioTab = 'grapher' | 'plot3d' | 'notebook' | 'matrix';
 
 export const StudioApp: React.FC = () => {
   const [rt, setRt] = React.useState<QedxRuntime | null>(null);
@@ -49,7 +50,7 @@ export const StudioApp: React.FC = () => {
                 qedx Studio
               </span>
               <span className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--ink-muted)]">
-                v0.5.0
+                v0.6.0
               </span>
             </div>
           </div>
@@ -66,6 +67,17 @@ export const StudioApp: React.FC = () => {
               }`}
             >
               <LineChart className="w-3.5 h-3.5" /> 2D Grapher
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('plot3d')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                tab === 'plot3d'
+                  ? 'bg-[var(--cobalt)] text-white'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              <Box className="w-3.5 h-3.5" /> Implicit &amp; 3D
             </button>
             <button
               type="button"
@@ -129,6 +141,9 @@ export const StudioApp: React.FC = () => {
           <div className="rounded-xl border border-[var(--border-hair)] bg-[var(--surface)] p-4 sm:p-6 shadow-sm">
             <div className={tab === 'grapher' ? 'block' : 'hidden'}>
               <Grapher2D rt={rt} />
+            </div>
+            <div className={tab === 'plot3d' ? 'block' : 'hidden'}>
+              <Plot3DImplicitLab rt={rt} />
             </div>
             <div className={tab === 'notebook' ? 'block' : 'hidden'}>
               <NotebookLab rt={rt} />

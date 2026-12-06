@@ -237,7 +237,7 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 | `balance_reaction` | `(rxn: str) -> str` | Balances neutral or ionic reactions via exact RREF (`MnO4^- + ...`), raises `ValueError` on unbalanceable input |
 | `diff` | `(expr: str, var: str = "x") -> str` | Exact symbolic derivative (`ParseMode::Lenient`) |
 | `grad` | `(expr: str, vars: str = "x,y") -> str` | Exact multivariate gradient `[df/dx, df/dy, ...]` |
-| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `cross(...)`, `relativity(...)`, `bohr(...)`, `smiles(...)`, `faraday(...)`, `convert(...)`, `balance(...)`, etc.) |
+| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `lu(...)`, `qr(...)`, `fft(...)`, `cross(...)`, `relativity(...)`, `bohr(...)`, `smiles(...)`, `faraday(...)`, `convert(...)`, `balance(...)`, etc.) |
 | `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed") -> list[dict]` | In-memory batch synthesis using `qedx-gen` |
 | `generate_stream` | `(out_dir, target_tokens=10M, shard_tokens=5M, ...) -> dict` | Parallel `O(1)` RAM `.zst` shard streaming directly from Python (returns manifest metrics) |
 | `filter_dataset` | `(input_path, out_pass, out_reject=None, min_prm=0.85, ...) -> dict` | Layer-B `.jsonl[.zst]` verification & PRM filtering directly from Python |

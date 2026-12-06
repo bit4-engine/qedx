@@ -1,10 +1,10 @@
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprId, ExprNode, LimitPoint,
     LimitValue, OdeForcing, QedxError, QuadMethod, RelOp, UniPoly, diff, expand_expr,
-    extended_gcd, gradient, integrate, is_prime, limit, nintegrate_simpson, nroots_interval,
-    partial_fractions, prime_factorize, simplify_identities, solve_crt, solve_equation,
-    solve_equation_complex, solve_inequality, solve_ode2_const_coeff, solve_system_2x2,
-    substitute, taylor_series, verify_graph,
+    extended_gcd, fft_1d, gradient, integrate, is_prime, limit, lu_decompose, nintegrate_simpson,
+    nroots_interval, partial_fractions, prime_factorize, qr_decompose, simplify_identities,
+    solve_crt, solve_equation, solve_equation_complex, solve_inequality, solve_ode2_const_coeff,
+    solve_system_2x2, substitute, taylor_series, verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_units::{Unit, UnitError, convert_rat, lookup_unit};
@@ -161,6 +161,15 @@ impl TirSession {
         }
         if let Some(inner) = strip_call(trimmed, "eig") {
             return exec_matrix_unary(inner, "eig", &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "lu") {
+            return exec_matrix_unary(inner, "lu", &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "qr") {
+            return exec_matrix_unary(inner, "qr", &mut budget);
+        }
+        if let Some(inner) = strip_call(trimmed, "fft") {
+            return exec_fft(inner, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "factor_int") {
             return exec_factor_int(inner, &mut budget);
@@ -1026,7 +1035,52 @@ fn exec_matrix_unary(inner: &str, op: &str, budget: &mut Budget) -> String {
                 Err(err) => err_from_qedx(&err),
             }
         }
+        "lu" => {
+            let mf: Vec<Vec<f64>> = (0..m.rows)
+                .map(|r| (0..m.cols).map(|c| m.get(r, c).to_f64_approx()).collect())
+                .collect();
+            match lu_decompose(&mf, budget) {
+                Ok(lu) => ok_tag(&format!("P={:?}, det={:.4}", lu.p, lu.det_approx)),
+                Err(err) => err_from_qedx(&err),
+            }
+        }
+        "qr" => {
+            let mf: Vec<Vec<f64>> = (0..m.rows)
+                .map(|r| (0..m.cols).map(|c| m.get(r, c).to_f64_approx()).collect())
+                .collect();
+            match qr_decompose(&mf, budget) {
+                Ok(qr) => ok_tag(&format!("Q={}x{}, R={}x{}", qr.q.len(), qr.q[0].len(), qr.r.len(), qr.r[0].len())),
+                Err(err) => err_from_qedx(&err),
+            }
+        }
         _ => err_tag("InvalidArgs", "unknown matrix op"),
+    }
+}
+
+fn exec_fft(inner: &str, budget: &mut Budget) -> String {
+    let trimmed = inner.trim().trim_start_matches('[').trim_end_matches(']');
+    let toks: Vec<&str> = if trimmed.contains(',') || trimmed.contains(';') {
+        trimmed
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        trimmed.split_whitespace().collect()
+    };
+    let mut vals = Vec::with_capacity(toks.len());
+    for t in toks {
+        let Ok(v) = t.parse::<f64>() else {
+            return err_tag("InvalidArgs", "fft expects comma-separated numeric floats");
+        };
+        vals.push(v);
+    }
+    match fft_1d(&vals, budget) {
+        Ok(bins) => {
+            let mags: Vec<String> = bins.iter().map(|b| format!("{:.4}", b.magnitude)).collect();
+            ok_tag(&format!("mags=[{}]", mags.join(", ")))
+        }
+        Err(err) => err_from_qedx(&err),
     }
 }
 
@@ -1189,6 +1243,9 @@ fn is_reserved_ident(s: &str) -> bool {
             | "det"
             | "inv"
             | "eig"
+            | "lu"
+            | "qr"
+            | "fft"
             | "factor_int"
             | "is_prime"
             | "gcd"

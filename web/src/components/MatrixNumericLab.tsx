@@ -36,6 +36,15 @@ const MATRIX_PRESETS: { label: string; rows: string[][]; extraB?: string }[] = [
     extraB: '[1, 0]',
   },
   {
+    label: '3×3 Eigen',
+    rows: [
+      ['1', '1', '0'],
+      ['0', '2', '1'],
+      ['0', '0', '3'],
+    ],
+    extraB: '[1, 2, 3]',
+  },
+  {
     label: '3×3 System',
     rows: [
       ['2', '1', '-1'],
@@ -88,8 +97,9 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
   };
 
   // --- Numeric & RK4 State ---
-  const [numKind, setNumKind] = React.useState<'nintegrate' | 'nroots' | 'rk4_1' | 'rk4_2'>('rk4_2');
+  const [numKind, setNumKind] = React.useState<'nintegrate' | 'nroots' | 'rk4_1' | 'rk4_2' | 'fft'>('rk4_2');
   const [exprStr, setExprStr] = React.useState('sin(x)*exp(-0.2*x)');
+  const [fftStr, setFftStr] = React.useState('1, 0, -1, 0, 1, 0, -1, 0');
   const [boundsA, setBoundsA] = React.useState('0');
   const [boundsB, setBoundsB] = React.useState('3.14159');
   const [rk1Rhs, setRk1Rhs] = React.useState('-y');
@@ -103,12 +113,15 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
     elapsedMs: number;
   } | null>(null);
   const plotCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const fftCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
   const runNumeric = React.useCallback(
     (kind = numKind) => {
       let paramStr = '';
       if (kind === 'nintegrate' || kind === 'nroots') {
         paramStr = `${exprStr}; x; ${boundsA}; ${boundsB}`;
+      } else if (kind === 'fft') {
+        paramStr = fftStr;
       } else if (kind === 'rk4_1') {
         paramStr = `${rk1Rhs}; t; y; ${t0Str}; ${y0Str}; ${t1Str}; 140`;
       } else {
@@ -116,13 +129,68 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
       }
       setNumOut(numericOp(rt, kind, paramStr));
     },
-    [rt, numKind, exprStr, boundsA, boundsB, rk1Rhs, rk2Rhs, t0Str, y0Str, v0Str, t1Str]
+    [rt, numKind, exprStr, fftStr, boundsA, boundsB, rk1Rhs, rk2Rhs, t0Str, y0Str, v0Str, t1Str]
   );
 
   React.useEffect(() => {
     runNumeric('rk4_2');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Draw FFT magnitude spectrum when active
+  React.useEffect(() => {
+    if (subTab !== 'numeric' || !numOut?.data.ok || numOut.data.kind !== 'fft') return;
+    const canvas = fftCanvasRef.current;
+    if (!canvas) return;
+    const w = 640;
+    const h = 210;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const cs = getComputedStyle(document.documentElement);
+    const bg = cs.getPropertyValue('--surface').trim() || '#FFFFFF';
+    const grid = cs.getPropertyValue('--border-hair').trim() || '#E4E2DC';
+    const cobalt = cs.getPropertyValue('--cobalt').trim() || '#1E40AF';
+    const inkMuted = cs.getPropertyValue('--ink-muted').trim() || '#52525B';
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const bins = numOut.data.bins;
+    const maxMag = Math.max(1e-6, ...bins.map((b) => b.mag));
+    const padL = 32;
+    const padB = 24;
+    const plotW = w - padL - 16;
+    const plotH = h - padB - 14;
+    const slotW = plotW / Math.max(1, bins.length);
+    const barW = Math.max(3, slotW * 0.65);
+
+    ctx.strokeStyle = grid;
+    ctx.beginPath();
+    ctx.moveTo(padL, h - padB);
+    ctx.lineTo(w - 16, h - padB);
+    ctx.stroke();
+
+    ctx.fillStyle = cobalt;
+    bins.forEach((b, idx) => {
+      const bh = (b.mag / maxMag) * plotH;
+      const bx = padL + idx * slotW + (slotW - barW) * 0.5;
+      const by = h - padB - bh;
+      ctx.fillRect(bx, by, barW, bh);
+      if (bins.length <= 24) {
+        ctx.fillStyle = inkMuted;
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.fillText(String(b.k), bx, h - 8);
+        ctx.fillStyle = cobalt;
+      }
+    });
+    ctx.restore();
+  }, [subTab, numOut]);
 
   // Draw RK4 trajectory plot when points are available
   React.useEffect(() => {
@@ -359,6 +427,8 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                     ['transpose', 'Aᵀ'],
                     ['nullspace', 'nullspace'],
                     ['eig', 'eig'],
+                    ['lu', 'LU'],
+                    ['qr', 'QR'],
                     ['linsolve', 'Ax = b'],
                     ['matmul', 'A * B'],
                   ] as [MatrixOpKind, string][]
@@ -469,11 +539,11 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                       </div>
                       <MathTex tex={`p(\\lambda) = ${matOutput.data.char_poly_latex}`} displayMode />
                       <div className="text-xs font-mono-code text-[var(--ink-muted)]">
-                        Eigenvalues:
+                        Exact Eigenvalues:
                       </div>
                       {matOutput.data.eigenvalues_latex.length === 0 ? (
                         <p className="font-mono-code text-xs text-[var(--amber)]">
-                          No real eigenvalues ({matOutput.data.status})
+                          No real rational eigenvalues ({matOutput.data.status})
                         </p>
                       ) : (
                         <MathTex
@@ -481,6 +551,57 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                           displayMode
                         />
                       )}
+                      {matOutput.data.eigenvectors && matOutput.data.eigenvectors.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          <div className="text-xs font-mono-code text-[var(--ink-muted)]">
+                            Exact Eigenvector Bases:
+                          </div>
+                          <div className="flex flex-wrap gap-3">
+                            {matOutput.data.eigenvectors.map((ep, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded border border-[var(--border-hair)] bg-[var(--surface-muted)]/50 px-3 py-2"
+                              >
+                                <MathTex
+                                  tex={`\\lambda=${ep.lambda_latex}:\\; ${ep.basis_latex.join(',\\; ')}`}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {matOutput.data.numeric_eigenvalues &&
+                        matOutput.data.numeric_eigenvalues.length > 0 && (
+                          <div className="font-mono-code text-xs text-[var(--ink-muted)] pt-1">
+                            QR Schur spectrum:{' '}
+                            {matOutput.data.numeric_eigenvalues
+                              .map(([re, im]) =>
+                                Math.abs(im) < 1e-6
+                                  ? re.toFixed(4)
+                                  : `${re.toFixed(4)} ${im >= 0 ? '+' : '-'} ${Math.abs(im).toFixed(4)}i`
+                              )
+                              .join(', ')}
+                          </div>
+                        )}
+                    </div>
+                  )}
+
+                  {matOutput.data.op === 'lu' && (
+                    <div className="space-y-3">
+                      <div className="text-xs font-mono-code text-[var(--ink-muted)]">
+                        Permutation P = [{matOutput.data.p.join(', ')}] · det ≈ {matOutput.data.det_approx.toPrecision(8)}
+                      </div>
+                      <div className="flex flex-wrap gap-6">
+                        <MathTex tex={`L = ${matOutput.data.l_latex}`} displayMode />
+                        <MathTex tex={`U = ${matOutput.data.u_latex}`} displayMode />
+                      </div>
+                    </div>
+                  )}
+
+                  {matOutput.data.op === 'qr' && (
+                    <div className="flex flex-wrap gap-6">
+                      <MathTex tex={`Q = ${matOutput.data.q_latex}`} displayMode />
+                      <MathTex tex={`R = ${matOutput.data.r_latex}`} displayMode />
                     </div>
                   )}
                 </div>
@@ -498,6 +619,7 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                   ['rk4_1', '1st-Order RK4'],
                   ['nintegrate', 'Simpson Integral'],
                   ['nroots', 'Root Finder'],
+                  ['fft', '1D FFT'],
                 ] as const
               ).map(([k, lbl]) => (
                 <button
@@ -518,7 +640,37 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
               ))}
             </div>
 
-            {numKind === 'nintegrate' || numKind === 'nroots' ? (
+            {numKind === 'fft' ? (
+              <div className="space-y-2 text-xs font-mono-code">
+                <div>
+                  <label className="block text-[var(--ink-muted)] mb-1">
+                    Signal samples (comma-separated floats)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={fftStr}
+                    onChange={(e) => setFftStr(e.target.value)}
+                    className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-1.5 text-[var(--ink)]"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFftStr('1, 0, -1, 0, 1, 0, -1, 0')}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 text-[11px] cursor-pointer"
+                  >
+                    cos(πn/2)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFftStr('1, 0.7071, 0, -0.7071, -1, -0.7071, 0, 0.7071')}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 text-[11px] cursor-pointer"
+                  >
+                    8-pt Cosine
+                  </button>
+                </div>
+              </div>
+            ) : numKind === 'nintegrate' || numKind === 'nroots' ? (
               <div className="space-y-2 text-xs font-mono-code">
                 <div>
                   <label className="block text-[var(--ink-muted)] mb-1">f(x)</label>
@@ -670,6 +822,28 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                       Final v(t1) = {numOut.data.points[numOut.data.points.length - 1][2].toPrecision(8)}
                     </span>
                   )}
+                </div>
+              </div>
+            )}
+
+            {numOut?.data.ok && numOut.data.kind === 'fft' && (
+              <div className="space-y-3">
+                <canvas
+                  ref={fftCanvasRef}
+                  className="w-full h-[210px] rounded border border-[var(--border-hair)]"
+                />
+                <div className="text-xs font-mono-code text-[var(--ink-muted)]">
+                  Spectrum bins (N = {numOut.data.n}):
+                </div>
+                <div className="flex flex-wrap gap-1.5 font-mono-code text-[11px]">
+                  {numOut.data.bins.slice(0, 16).map((b) => (
+                    <span
+                      key={b.k}
+                      className="rounded border border-[var(--border-hair)] bg-[var(--surface-muted)] px-2 py-0.5 text-[var(--ink)]"
+                    >
+                      k={b.k}: |X|={b.mag.toFixed(2)}
+                    </span>
+                  ))}
                 </div>
               </div>
             )}

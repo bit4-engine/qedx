@@ -1,9 +1,9 @@
 use qedx_core::linalg::{ExactMatrix, LinearSolution, RowOp, solve_linear_system};
 use qedx_core::{
     Budget, EquationSolution, ExactInt, ExactRat, ExprArena, InequalityProof, PropProofResult,
-    UniPoly, combinations, extended_gcd, mod_euclid, parse_prop, permutations, prime_factorize,
-    prove_poly_nonneg, prove_prop, prove_sum_induction, solve_crt, solve_linear_congruence,
-    solve_linear_diophantine,
+    UniPoly, combinations, exact_eigenpairs, extended_gcd, mod_euclid, parse_prop, permutations,
+    prime_factorize, prove_poly_nonneg, prove_prop, prove_sum_induction, solve_crt,
+    solve_linear_congruence, solve_linear_diophantine,
 };
 use qedx_parse::{FormatKind, format_expr};
 
@@ -270,7 +270,67 @@ pub fn gen_matrix_det_inv(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Syn
 
 pub fn gen_matrix_eig_matmul(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
-    if rng.chance(55) {
+    let pick = rng.next_u64() % 100;
+    if pick < 30 {
+        // 3x3 upper-triangular integer matrix with distinct eigenvalues for exact eigenpair trace
+        let l1 = rng.range_i64(-6, 6);
+        let mut l2 = rng.range_i64(-6, 6);
+        if l2 == l1 {
+            l2 += 1;
+        }
+        let mut l3 = rng.range_i64(-6, 6);
+        while l3 == l1 || l3 == l2 {
+            l3 += 1;
+        }
+        let u12 = rng.range_i64(-5, 5);
+        let u13 = rng.range_i64(-5, 5);
+        let u23 = rng.range_i64(-5, 5);
+        let mut mat = ExactMatrix::zeros(3, 3);
+        mat.set(0, 0, ExactRat::from_i64(l1));
+        mat.set(0, 1, ExactRat::from_i64(u12));
+        mat.set(0, 2, ExactRat::from_i64(u13));
+        mat.set(1, 1, ExactRat::from_i64(l2));
+        mat.set(1, 2, ExactRat::from_i64(u23));
+        mat.set(2, 2, ExactRat::from_i64(l3));
+
+        let pairs = exact_eigenpairs(&mat, &mut budget).ok()?;
+        if pairs.len() != 3 {
+            return None;
+        }
+        let mut lines = Vec::new();
+        lines.push(format!("Upper triangular 3x3 matrix has characteristic polynomial (lambda - ({l1}))(lambda - ({l2}))(lambda - ({l3})) = 0"));
+        let mut ans_parts = Vec::new();
+        for p in &pairs {
+            let v = p.basis.first()?;
+            // Independent check: A * v == lambda * v
+            for (r, vr) in v.iter().enumerate() {
+                let mut av = ExactRat::zero();
+                for (c, vc) in v.iter().enumerate() {
+                    av = av.add(&mat.get(r, c).mul(vc, &mut budget).ok()?, &mut budget).ok()?;
+                }
+                if av != p.eigenvalue.mul(vr, &mut budget).ok()? {
+                    return None;
+                }
+            }
+            let v_str = format!("[{}, {}, {}]", v[0], v[1], v[2]);
+            lines.push(format!("For lambda = {}: solve (A - lambda*I)v = 0 -> v = {v_str}", p.eigenvalue));
+            ans_parts.push(format!("lambda={}: v={v_str}", p.eigenvalue));
+        }
+        let ans = ans_parts.join("; ");
+        Some(build_sample(
+            id,
+            "math",
+            "matrix_eig_matmul",
+            tier.max(4),
+            TraceStyle::DirectCoT,
+            2,
+            vec![String::from("linalg"), String::from("eigenvalues"), String::from("eigenvectors")],
+            format!("Find all exact eigenvalues and eigenvectors of the 3x3 matrix A = {}.", fmt_matrix(&mat)),
+            lines.join("\n"),
+            ans,
+            rng,
+        ))
+    } else if pick < 65 {
         let a11 = rng.range_i64(-10, 10);
         let a12 = rng.range_i64(-10, 10);
         let a21 = rng.range_i64(-10, 10);

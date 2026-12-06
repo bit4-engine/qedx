@@ -4,9 +4,9 @@ use qedx_wasm::{
     TirSession,
     api::{
         chem_eq_json, equiv_detailed_json, equiv_detailed_json_mode, eval_detailed_json,
-        expand_json, factor_json, numeric_json, partial_fractions_json, plot_sample_json,
-        prove_json, score_prm_json, solve_complex_json, solve_ode_json, solve_physics_json,
-        tir_exec_json,
+        expand_json, factor_json, numeric_json, partial_fractions_json, plot_implicit_json,
+        plot_sample_json, plot_surface_3d_json, prove_json, score_prm_json, solve_complex_json,
+        solve_ode_json, solve_physics_json, tir_exec_json,
     },
     matrix_api::matrix_op_json,
 };
@@ -204,4 +204,22 @@ fn v05_wasm_tir_and_json_endpoints() {
     assert!(smi_r.contains("C9H8O4") && smi_r.contains("IHD=6"), "got {smi_r}");
     let far_r = sess.exec("<c>faraday(2, 964.8533, 2, 63.546)</c>");
     assert!(far_r.contains("0.6355 g"), "got {far_r}");
+
+    // v0.6 Track B endpoints & TIR
+    assert!(sess.exec("<c>lu([[2, 1], [4, 3]])</c>").contains("det=2"));
+    assert!(sess.exec("<c>qr([[1, 1], [1, -1]])</c>").contains("Q=2x2"));
+    assert!(sess.exec("<c>fft(1, 0, -1, 0)</c>").contains("2.0000"));
+
+    let eig3 = matrix_op_json("eig", "[[1, 1, 0], [0, 2, 1], [0, 0, 3]]", "");
+    assert!(eig3.contains("\"eigenvectors\":[") && eig3.contains("\"numeric_eigenvalues\":["));
+    let lu_j = matrix_op_json("lu", "[[2, 1], [4, 3]]", "");
+    assert!(lu_j.contains("\"op\":\"lu\"") && lu_j.contains("\"det_approx\":2"));
+    let qr_j = matrix_op_json("qr", "[[1, 1], [1, -1]]", "");
+    assert!(qr_j.contains("\"op\":\"qr\"") && qr_j.contains("\"q_plain\""));
+    let fft_j = numeric_json("fft", "1, 0, -1, 0");
+    assert!(fft_j.contains("\"kind\":\"fft\"") && fft_j.contains("\"n\":4"));
+    let imp_j = plot_implicit_json("x^2 + y^2 = 4", "", -3.0, 3.0, -3.0, 3.0, 48);
+    assert!(imp_j.contains("\"ok\":true") && imp_j.contains("\"segments\":[["));
+    let s3d_j = plot_surface_3d_json("a*(x^2 - y^2)", "a=1", -2.0, 2.0, -2.0, 2.0, 16);
+    assert!(s3d_j.contains("\"ok\":true") && s3d_j.contains("\"free_params\":[\"a\"]") && s3d_j.contains("\"nx\":17"));
 }

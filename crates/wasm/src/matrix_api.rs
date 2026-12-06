@@ -2,7 +2,8 @@ use qedx_core::linalg::{
     ExactMatrix, LinearSolution, RowOp, solve_linear_system,
 };
 use qedx_core::{
-    Budget, EquationSolution, ExactRat, ExprArena, QedxError, QedxResult,
+    Budget, EquationSolution, ExactRat, ExprArena, QedxError, QedxResult, exact_eigenpairs,
+    lu_decompose, qr_decompose, qr_eigenvalues_real,
 };
 use qedx_parse::{FormatKind, format_expr};
 
@@ -193,6 +194,52 @@ fn format_row_op(op: &RowOp) -> String {
     }
 }
 
+fn exact_matrix_to_f64(m: &ExactMatrix) -> Vec<Vec<f64>> {
+    (0..m.rows)
+        .map(|r| {
+            (0..m.cols)
+                .map(|c| m.get(r, c).to_f64_approx())
+                .collect()
+        })
+        .collect()
+}
+
+fn fmt_f64_compact(v: f64) -> String {
+    let clean = if v.abs() < 1e-11 { 0.0 } else { v };
+    let rounded = qedx_core::float_math::round_f64(clean);
+    if (clean - rounded).abs() < 1e-9 && rounded.abs() < 1e9 {
+        format!("{}", rounded as i64)
+    } else {
+        let s = format!("{clean:.4}");
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed == "-0" { String::from("0") } else { trimmed.to_string() }
+    }
+}
+
+fn format_f64_matrix_plain(m: &[Vec<f64>]) -> String {
+    let rows: Vec<String> = m
+        .iter()
+        .map(|row| {
+            let cols: Vec<String> = row.iter().map(|&v| fmt_f64_compact(v)).collect();
+            format!("[{}]", cols.join(", "))
+        })
+        .collect();
+    format!("[{}]", rows.join(", "))
+}
+
+fn format_f64_matrix_latex(m: &[Vec<f64>]) -> String {
+    let rows: Vec<String> = m
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&v| fmt_f64_compact(v))
+                .collect::<Vec<_>>()
+                .join(" & ")
+        })
+        .collect();
+    format!("\\begin{{bmatrix}} {} \\end{{bmatrix}}", rows.join(" \\\\ "))
+}
+
 /// Execute an exact rational matrix operation and serialize structured JSON for browser / WASM callers.
 pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
     let mut budget = Budget::default_wasm();
@@ -340,6 +387,39 @@ pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
             let char_plain = format_expr(&arena, char_expr, FormatKind::Plain);
             let char_latex = format_expr(&arena, char_expr, FormatKind::LaTeX);
 
+            let pairs_json: Vec<String> = match exact_eigenpairs(&a, &mut budget) {
+                Ok(pairs) => pairs
+                    .iter()
+                    .map(|pair| {
+                        let bp: Vec<String> = pair
+                            .basis
+                            .iter()
+                            .map(|v| json_str(&format_vec_plain(v)))
+                            .collect();
+                        let bl: Vec<String> = pair
+                            .basis
+                            .iter()
+                            .map(|v| json_str(&format_vec_latex(v)))
+                            .collect();
+                        format!(
+                            "{{\"lambda_plain\":{},\"lambda_latex\":{},\"basis_plain\":[{}],\"basis_latex\":[{}]}}",
+                            json_str(&pair.eigenvalue.to_string()),
+                            json_str(&format_rat_latex(&pair.eigenvalue)),
+                            bp.join(","),
+                            bl.join(",")
+                        )
+                    })
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            let num_eigs_json: Vec<String> = match qr_eigenvalues_real(&exact_matrix_to_f64(&a), &mut budget) {
+                Ok(vals) => vals
+                    .into_iter()
+                    .map(|(re, im)| format!("[{re},{im}]"))
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+
             match a.eigenvalues(&mut arena, &mut budget) {
                 Ok(EquationSolution::Roots(roots)) => {
                     let rp: Vec<String> = roots
@@ -351,22 +431,28 @@ pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
                         .map(|&r| json_str(&format_expr(&arena, r, FormatKind::LaTeX)))
                         .collect();
                     format!(
-                        "{{\"ok\":true,\"op\":\"eig\",\"status\":\"roots\",\"char_poly_plain\":{},\"char_poly_latex\":{},\"eigenvalues_plain\":[{}],\"eigenvalues_latex\":[{}]}}",
+                        "{{\"ok\":true,\"op\":\"eig\",\"status\":\"roots\",\"char_poly_plain\":{},\"char_poly_latex\":{},\"eigenvalues_plain\":[{}],\"eigenvalues_latex\":[{}],\"eigenvectors\":[{}],\"numeric_eigenvalues\":[{}]}}",
                         json_str(&char_plain),
                         json_str(&char_latex),
                         rp.join(","),
-                        rl.join(",")
+                        rl.join(","),
+                        pairs_json.join(","),
+                        num_eigs_json.join(",")
                     )
                 }
                 Ok(EquationSolution::NoRealSolution) => format!(
-                    "{{\"ok\":true,\"op\":\"eig\",\"status\":\"no_real\",\"char_poly_plain\":{},\"char_poly_latex\":{},\"eigenvalues_plain\":[],\"eigenvalues_latex\":[]}}",
+                    "{{\"ok\":true,\"op\":\"eig\",\"status\":\"no_real\",\"char_poly_plain\":{},\"char_poly_latex\":{},\"eigenvalues_plain\":[],\"eigenvalues_latex\":[],\"eigenvectors\":[{}],\"numeric_eigenvalues\":[{}]}}",
                     json_str(&char_plain),
                     json_str(&char_latex),
+                    pairs_json.join(","),
+                    num_eigs_json.join(",")
                 ),
                 Ok(EquationSolution::AllReals) => format!(
-                    "{{\"ok\":true,\"op\":\"eig\",\"status\":\"all_reals\",\"char_poly_plain\":{},\"char_poly_latex\":{},\"eigenvalues_plain\":[],\"eigenvalues_latex\":[]}}",
+                    "{{\"ok\":true,\"op\":\"eig\",\"status\":\"all_reals\",\"char_poly_plain\":{},\"char_poly_latex\":{},\"eigenvalues_plain\":[],\"eigenvalues_latex\":[],\"eigenvectors\":[{}],\"numeric_eigenvalues\":[{}]}}",
                     json_str(&char_plain),
                     json_str(&char_latex),
+                    pairs_json.join(","),
+                    num_eigs_json.join(",")
                 ),
                 Err(err) => format!(
                     "{{\"ok\":false,\"error\":{},\"char_poly_plain\":{},\"char_poly_latex\":{}}}",
@@ -376,6 +462,31 @@ pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
                 ),
             }
         }
+        "lu" => match lu_decompose(&exact_matrix_to_f64(&a), &mut budget) {
+            Ok(lu) => {
+                let p_str: Vec<String> = lu.p.iter().map(ToString::to_string).collect();
+                format!(
+                    "{{\"ok\":true,\"op\":\"lu\",\"p\":[{}],\"l_plain\":{},\"l_latex\":{},\"u_plain\":{},\"u_latex\":{},\"det_approx\":{}}}",
+                    p_str.join(","),
+                    json_str(&format_f64_matrix_plain(&lu.l)),
+                    json_str(&format_f64_matrix_latex(&lu.l)),
+                    json_str(&format_f64_matrix_plain(&lu.u)),
+                    json_str(&format_f64_matrix_latex(&lu.u)),
+                    lu.det_approx
+                )
+            }
+            Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+        },
+        "qr" => match qr_decompose(&exact_matrix_to_f64(&a), &mut budget) {
+            Ok(qr) => format!(
+                "{{\"ok\":true,\"op\":\"qr\",\"q_plain\":{},\"q_latex\":{},\"r_plain\":{},\"r_latex\":{}}}",
+                json_str(&format_f64_matrix_plain(&qr.q)),
+                json_str(&format_f64_matrix_latex(&qr.q)),
+                json_str(&format_f64_matrix_plain(&qr.r)),
+                json_str(&format_f64_matrix_latex(&qr.r))
+            ),
+            Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
+        },
         other => format!(
             "{{\"ok\":false,\"error\":{}}}",
             json_str(&format!("unknown matrix op '{other}'"))

@@ -13,10 +13,12 @@ pub mod float_math;
 pub mod identities;
 pub mod kernel;
 pub mod linalg;
+pub mod linalg_v06;
 pub mod num;
 pub mod num_theory;
 pub mod numeric;
 pub mod ode;
+pub mod plot3d;
 pub mod poly;
 pub mod proof;
 pub mod simplify;
@@ -37,6 +39,10 @@ pub use error::{QedxError, QedxResult};
 pub use identities::simplify_identities;
 pub use kernel::verify_graph;
 pub use linalg::{ExactMatrix, LinearSolution, RowOp, RrefResult, solve_linear_system};
+pub use linalg_v06::{
+    ExactEigenpair, FftBin, LuResult, NumericEigenResult, QrResult, exact_eigenpairs, fft_1d,
+    ifft_1d, lu_decompose, qr_decompose, qr_eigenvalues_real, symmetric_jacobi_eigen,
+};
 pub use num::{BigInt, ExactInt, ExactRat};
 pub use num_theory::{
     CongruenceSolution, DiophantineSolution, ExtGcd, extended_gcd, is_prime, lcm, mod_euclid,
@@ -48,6 +54,7 @@ pub use numeric::{
     sample_plot_2d,
 };
 pub use ode::{Ode2Solution, OdeForcing, solve_ode2_const_coeff};
+pub use plot3d::{ImplicitPlotReport, Surface3DReport, sample_implicit_2d, sample_surface_3d};
 pub use poly::{Factorization, PartialFractionTerm, UniPoly, partial_fractions};
 pub use proof::{
     InductionProof, InequalityProof, Prop, PropProofResult, SosTerm, parse_prop,

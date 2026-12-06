@@ -9,11 +9,11 @@ use qedx_chem::{
 use qedx_core::{
     Bound, Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprNode, InequalityProof,
     LimitPoint, LimitValue, OdeForcing, PropProofResult, QuadMethod, RelOp, UniPoly, Verbosity,
-    diff, expand_expr, extended_gcd, gradient, integrate, is_prime, limit, nintegrate_simpson,
-    nroots_interval, parse_prop, partial_fractions, prime_factorize, prove_poly_nonneg,
-    prove_prop, prove_sum_induction, simplify_identities, solve_crt, solve_equation,
-    solve_equation_complex, solve_inequality, solve_ode2_const_coeff, solve_system_2x2,
-    taylor_series, verify_graph,
+    diff, expand_expr, extended_gcd, fft_1d, gradient, integrate, is_prime, limit, lu_decompose,
+    nintegrate_simpson, nroots_interval, parse_prop, partial_fractions, prime_factorize,
+    prove_poly_nonneg, prove_prop, prove_sum_induction, qr_decompose, simplify_identities,
+    solve_crt, solve_equation, solve_equation_complex, solve_inequality, solve_ode2_const_coeff,
+    solve_system_2x2, taylor_series, verify_graph,
 };
 use qedx_core::linalg::{LinearSolution, solve_linear_system};
 use qedx_gen::{
@@ -43,7 +43,8 @@ fn print_usage() {
          \tqedx-cli expand \"<expr>\"\n\
          \tqedx-cli factor \"<poly>\" [var]\n\
          \tqedx-cli partial-fractions \"<numer>\" \"<denom>\" [var]\n\
-         \tqedx-cli matrix rref|det|inv|nullspace|transpose|eig \"<A>\" | matmul \"<A>\" \"<B>\" | linsolve \"<A>\" \"<b>\"\n\
+         \tqedx-cli matrix rref|det|inv|nullspace|transpose|eig|lu|qr \"<A>\" | matmul \"<A>\" \"<B>\" | linsolve \"<A>\" \"<b>\"\n\
+         \tqedx-cli lu \"<A>\" | qr \"<A>\" | fft \"<v1,v2,...>\"\n\
          \tqedx-cli nintegrate \"<expr>\" [var] <a> <b>\n\
          \tqedx-cli nroots \"<expr>\" [var] <a> <b>\n\
          \tqedx-cli numtheory prime <n> | factor <n> | xgcd <a> <b> | crt \"<a1 mod m1; a2 mod m2>\"\n\
@@ -99,6 +100,9 @@ fn main() {
         "expand" => run_expand(&args[2..]),
         "partial-fractions" => run_partial_fractions(&args[2..]),
         "matrix" => run_matrix(&args[2..]),
+        "lu" => run_lu_direct(&args[2..]),
+        "qr" => run_qr_direct(&args[2..]),
+        "fft" => run_fft(&args[2..]),
         "nintegrate" => run_nintegrate(&args[2..]),
         "nroots" => run_nroots(&args[2..]),
         "numtheory" => run_numtheory(&args[2..]),
@@ -1508,6 +1512,24 @@ fn run_matrix(args: &[String]) {
                 Err(err) => { eprintln!("Eigenvalue error: {err}"); process::exit(1); }
             }
         }
+        "lu" => {
+            let mf: Vec<Vec<f64>> = (0..a.rows)
+                .map(|r| (0..a.cols).map(|c| a.get(r, c).to_f64_approx()).collect())
+                .collect();
+            match lu_decompose(&mf, &mut budget) {
+                Ok(lu) => println!("P = {:?}, det = {:.6}, L = {:?}, U = {:?}", lu.p, lu.det_approx, lu.l, lu.u),
+                Err(err) => { eprintln!("LU error: {err}"); process::exit(1); }
+            }
+        }
+        "qr" => {
+            let mf: Vec<Vec<f64>> = (0..a.rows)
+                .map(|r| (0..a.cols).map(|c| a.get(r, c).to_f64_approx()).collect())
+                .collect();
+            match qr_decompose(&mf, &mut budget) {
+                Ok(qr) => println!("Q = {:?}, R = {:?}", qr.q, qr.r),
+                Err(err) => { eprintln!("QR error: {err}"); process::exit(1); }
+            }
+        }
         other => {
             eprintln!("Unknown matrix op: {other}");
             process::exit(2);
@@ -1789,6 +1811,64 @@ fn run_bohr(args: &[String]) {
         ),
         Err(err) => {
             eprintln!("Bohr error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_lu_direct(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli lu \"<matrix>\"");
+        process::exit(2);
+    }
+    let mut forwarded = Vec::with_capacity(args.len() + 1);
+    forwarded.push(String::from("lu"));
+    forwarded.extend(args.iter().cloned());
+    run_matrix(&forwarded);
+}
+
+fn run_qr_direct(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli qr \"<matrix>\"");
+        process::exit(2);
+    }
+    let mut forwarded = Vec::with_capacity(args.len() + 1);
+    forwarded.push(String::from("qr"));
+    forwarded.extend(args.iter().cloned());
+    run_matrix(&forwarded);
+}
+
+fn run_fft(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli fft \"<v1,v2,...>\"");
+        process::exit(2);
+    }
+    let raw = args[0].trim().trim_start_matches('[').trim_end_matches(']');
+    let toks: Vec<&str> = if raw.contains(',') || raw.contains(';') {
+        raw.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()).collect()
+    } else {
+        raw.split_whitespace().collect()
+    };
+    let mut samples = Vec::with_capacity(toks.len());
+    for t in toks {
+        let val: f64 = t.parse().unwrap_or_else(|_| {
+            eprintln!("Invalid float in fft input: {t}");
+            process::exit(2);
+        });
+        samples.push(val);
+    }
+    let mut budget = Budget::default_native();
+    match fft_1d(&samples, &mut budget) {
+        Ok(bins) => {
+            for b in bins {
+                println!(
+                    "k={}: ({:.4}, {:.4}) |X|={:.4} phase={:.4} rad",
+                    b.index, b.re, b.im, b.magnitude, b.phase_rad
+                );
+            }
+        }
+        Err(err) => {
+            eprintln!("FFT error: {err}");
             process::exit(1);
         }
     }
