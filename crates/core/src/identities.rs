@@ -7,6 +7,7 @@ use crate::budget::Budget;
 use crate::constraint::{Constraint, ConstraintSet};
 use crate::error::{QedxError, QedxResult};
 use crate::num::{ExactInt, ExactRat};
+use crate::poly::UniPoly;
 use crate::simplify::simplify;
 use crate::step::{RuleId, Step, StepGraph, StepId, StepRelation};
 
@@ -79,6 +80,32 @@ fn apply_identities_node(
         ExprNode::Pow(b, e) => {
             let sb = apply_identities_node(arena, b, conds, rule_hit, budget)?;
             let se = apply_identities_node(arena, e, conds, rule_hit, budget)?;
+            if rule_hit.is_none()
+                && matches!(arena.node(se), ExprNode::Rat(er) if *er == ExactRat::from_i32(-1))
+            {
+                if let ExprNode::Unary(UnaryOp::Sqrt, inner) = arena.node(sb).clone()
+                    && let ExprNode::Rat(r) = arena.node(inner).clone()
+                    && !r.is_neg()
+                    && !r.is_zero()
+                {
+                    let inv_r = r.inv(budget)?;
+                    let inv_e = arena.rat(inv_r, budget)?;
+                    *rule_hit = Some((
+                        RuleId::SqrtSimplify,
+                        String::from("rationalize radical denominator"),
+                    ));
+                    return arena.mul(vec![inv_e, sb], budget);
+                }
+                if let Some(rationalized) =
+                    try_rationalize_binomial_radical(arena, sb, budget)?
+                {
+                    *rule_hit = Some((
+                        RuleId::SqrtSimplify,
+                        String::from("rationalize binomial radical denominator via conjugate"),
+                    ));
+                    return Ok(rationalized);
+                }
+            }
             if matches!(arena.node(sb), ExprNode::Const(ConstKind::E))
                 && let ExprNode::Unary(UnaryOp::Ln, inner) = arena.node(se).clone()
             {
@@ -356,6 +383,51 @@ fn apply_identities_node(
                 ));
                 return arena.mul(others, budget);
             }
+
+            // Combine sqrt(r1) * sqrt(r2) -> sqrt(r1 * r2) for positive rational radicands
+            if rule_hit.is_none() {
+                let mut rad_prod = ExactRat::one();
+                let mut rad_count = 0usize;
+                let mut rem_factors: Vec<ExprId> = Vec::new();
+                for &f in &new_factors {
+                    if let ExprNode::Unary(UnaryOp::Sqrt, inner) = arena.node(f)
+                        && let ExprNode::Rat(r) = arena.node(*inner)
+                        && !r.is_neg()
+                        && !r.is_zero()
+                    {
+                        rad_prod = rad_prod.mul(r, budget)?;
+                        rad_count += 1;
+                    } else {
+                        rem_factors.push(f);
+                    }
+                }
+                if rad_count >= 2 {
+                    let prod_e = arena.rat(rad_prod, budget)?;
+                    let sq = arena.unary(UnaryOp::Sqrt, prod_e, budget)?;
+                    rem_factors.push(sq);
+                    *rule_hit = Some((
+                        RuleId::SqrtSimplify,
+                        String::from("combine product of square roots"),
+                    ));
+                    return arena.mul(rem_factors, budget);
+                }
+            }
+
+            // Rational polynomial GCD cancellation: P(x) / Q(x) -> (P/G) / (Q/G)
+            if rule_hit.is_none()
+                && let Some((reduced, gcd_expr)) =
+                    try_cancel_rational_poly_gcd(arena, &new_factors, budget)?
+            {
+                if !is_provably_nonzero_basic(arena, gcd_expr) {
+                    conds.push(Constraint::NonZero(gcd_expr));
+                }
+                *rule_hit = Some((
+                    RuleId::DivRewrite,
+                    String::from("cancel common polynomial factor via GCD"),
+                ));
+                return Ok(reduced);
+            }
+
             arena.mul(new_factors, budget)
         }
         ExprNode::Add(terms) => {
@@ -377,33 +449,8 @@ fn apply_identities_node(
                 return arena.add(new_terms, budget);
             }
 
-            // Combine ln(a) + ln(b) -> ln(a*b) for positive rationals a, b
-            let mut pos_rat_logs: Vec<ExactRat> = Vec::new();
-            let mut other_terms: Vec<ExprId> = Vec::new();
-            for &t in &new_terms {
-                if let ExprNode::Unary(UnaryOp::Ln, inner) = arena.node(t)
-                    && let ExprNode::Rat(r) = arena.node(*inner)
-                    && !r.is_neg()
-                    && !r.is_zero()
-                {
-                    pos_rat_logs.push(r.clone());
-                    continue;
-                }
-                other_terms.push(t);
-            }
-            if pos_rat_logs.len() >= 2 {
-                let mut prod = ExactRat::one();
-                for r in &pos_rat_logs {
-                    prod = prod.mul(r, budget)?;
-                }
-                let prod_e = arena.rat(prod, budget)?;
-                let combined_ln = arena.unary(UnaryOp::Ln, prod_e, budget)?;
-                other_terms.push(combined_ln);
-                *rule_hit = Some((
-                    RuleId::LogExpIdentity,
-                    String::from("ln(a) + ln(b) = ln(a*b)"),
-                ));
-                return arena.add(other_terms, budget);
+            if let Some(combined) = try_combine_logs(arena, &new_terms, conds, rule_hit, budget)? {
+                return Ok(combined);
             }
 
             arena.add(new_terms, budget)
@@ -708,4 +755,275 @@ pub fn merge_constraints(a: &ConstraintSet, b: &ConstraintSet) -> ConstraintSet 
     let mut out = a.clone();
     out.extend(&b.items);
     out
+}
+
+fn is_provably_nonzero_basic(arena: &ExprArena, id: ExprId) -> bool {
+    match arena.node(id) {
+        ExprNode::Rat(r) => !r.is_zero(),
+        ExprNode::Const(ConstKind::Pi | ConstKind::E | ConstKind::ImagI) => true,
+        ExprNode::Unary(UnaryOp::Exp, _) => true,
+        _ => false,
+    }
+}
+
+/// Extract `(c, r)` meaning `c * sqrt(r)` with rational `c` and positive rational `r` (`r = 1` if pure rational).
+fn extract_quad_surd_term(arena: &ExprArena, id: ExprId) -> Option<(ExactRat, ExactRat)> {
+    match arena.node(id) {
+        ExprNode::Rat(r) => Some((r.clone(), ExactRat::one())),
+        ExprNode::Unary(UnaryOp::Sqrt, inner) => {
+            if let ExprNode::Rat(r) = arena.node(*inner)
+                && !r.is_neg()
+                && !r.is_zero()
+            {
+                Some((ExactRat::one(), r.clone()))
+            } else {
+                None
+            }
+        }
+        ExprNode::Unary(UnaryOp::Neg, inner) => {
+            let (c, r) = extract_quad_surd_term(arena, *inner)?;
+            let neg_c = c.neg(&mut Budget::default_native()).ok()?;
+            Some((neg_c, r))
+        }
+        ExprNode::Mul(fs) if fs.len() == 2 => {
+            match (arena.node(fs[0]), arena.node(fs[1])) {
+                (ExprNode::Rat(c), ExprNode::Unary(UnaryOp::Sqrt, inner)) => {
+                    if let ExprNode::Rat(r) = arena.node(*inner)
+                        && !r.is_neg()
+                        && !r.is_zero()
+                    {
+                        Some((c.clone(), r.clone()))
+                    } else {
+                        None
+                    }
+                }
+                (ExprNode::Unary(UnaryOp::Sqrt, inner), ExprNode::Rat(c)) => {
+                    if let ExprNode::Rat(r) = arena.node(*inner)
+                        && !r.is_neg()
+                        && !r.is_zero()
+                    {
+                        Some((c.clone(), r.clone()))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn try_rationalize_binomial_radical(
+    arena: &mut ExprArena,
+    denom: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<Option<ExprId>> {
+    let ExprNode::Add(ts) = arena.node(denom).clone() else {
+        return Ok(None);
+    };
+    if ts.len() != 2 {
+        return Ok(None);
+    }
+    let Some((c1, r1)) = extract_quad_surd_term(arena, ts[0]) else {
+        return Ok(None);
+    };
+    let Some((c2, r2)) = extract_quad_surd_term(arena, ts[1]) else {
+        return Ok(None);
+    };
+    if r1.is_one() && r2.is_one() {
+        return Ok(None);
+    }
+    let norm1 = c1.mul(&c1, budget)?.mul(&r1, budget)?;
+    let norm2 = c2.mul(&c2, budget)?.mul(&r2, budget)?;
+    let norm = norm1.sub(&norm2, budget)?;
+    if norm.is_zero() {
+        return Ok(None);
+    }
+    let inv_norm = norm.inv(budget)?;
+    let inv_e = arena.rat(inv_norm, budget)?;
+    let t1_scaled = arena.mul(vec![inv_e, ts[0]], budget)?;
+    let t2_scaled = arena.mul(vec![inv_e, ts[1]], budget)?;
+    Ok(Some(arena.sub(t1_scaled, t2_scaled, budget)?))
+}
+
+fn try_cancel_rational_poly_gcd(
+    arena: &mut ExprArena,
+    factors: &[ExprId],
+    budget: &mut Budget,
+) -> QedxResult<Option<(ExprId, ExprId)>> {
+    let mut nums = Vec::new();
+    let mut dens = Vec::new();
+    for &f in factors {
+        if let ExprNode::Pow(b, e) = arena.node(f).clone()
+            && let ExprNode::Rat(er) = arena.node(e).clone()
+            && er.is_int()
+            && er.is_neg()
+        {
+            let pos_e = er.neg(budget)?;
+            if pos_e.is_one() {
+                dens.push(b);
+            } else {
+                let pe = arena.rat(pos_e, budget)?;
+                dens.push(arena.pow(b, pe, budget)?);
+            }
+        } else {
+            nums.push(f);
+        }
+    }
+    if dens.is_empty() || nums.is_empty() {
+        return Ok(None);
+    }
+    let num_e = if nums.len() == 1 {
+        nums[0]
+    } else {
+        arena.mul(nums, budget)?
+    };
+    let den_e = if dens.len() == 1 {
+        dens[0]
+    } else {
+        arena.mul(dens, budget)?
+    };
+    let fvars_n = arena.free_vars(num_e);
+    let fvars_d = arena.free_vars(den_e);
+    if fvars_n.len() != 1 || fvars_n != fvars_d {
+        return Ok(None);
+    }
+    let var = fvars_n[0];
+    let (Some(pn), Some(pd)) = (
+        UniPoly::from_expr(arena, num_e, var, budget)?,
+        UniPoly::from_expr(arena, den_e, var, budget)?,
+    ) else {
+        return Ok(None);
+    };
+    if pd.degree() < 1 || pn.is_zero() {
+        return Ok(None);
+    }
+    let g = pn.gcd(&pd, budget)?;
+    if g.degree() < 1 {
+        return Ok(None);
+    }
+    let (qn, rem_n) = pn.div_rem(&g, budget)?;
+    let (qd, rem_d) = pd.div_rem(&g, budget)?;
+    if !rem_n.is_zero() || !rem_d.is_zero() {
+        return Ok(None);
+    }
+    let g_expr = g.to_expr(arena, var, budget)?;
+    let reduced = if qd.degree() == 0 {
+        let inv = qd.coeffs[0].inv(budget)?;
+        let qn_scaled = qn.scale(&inv, budget)?;
+        qn_scaled.to_expr(arena, var, budget)?
+    } else {
+        let qn_e = qn.to_expr(arena, var, budget)?;
+        let qd_e = qd.to_expr(arena, var, budget)?;
+        arena.div(qn_e, qd_e, budget)?
+    };
+    Ok(Some((reduced, g_expr)))
+}
+
+fn try_combine_logs(
+    arena: &mut ExprArena,
+    terms: &[ExprId],
+    conds: &mut Vec<Constraint>,
+    rule_hit: &mut Option<(RuleId, String)>,
+    budget: &mut Budget,
+) -> QedxResult<Option<ExprId>> {
+    // 1. Combine c_i * ln(r_i) where c_i is integer |c_i| <= 8 and r_i > 0 rational
+    let mut rat_log_indices: Vec<(usize, i32, ExactRat)> = Vec::new();
+    for (idx, &t) in terms.iter().enumerate() {
+        match arena.node(t) {
+            ExprNode::Unary(UnaryOp::Ln, inner) => {
+                if let ExprNode::Rat(r) = arena.node(*inner)
+                    && !r.is_neg()
+                    && !r.is_zero()
+                {
+                    rat_log_indices.push((idx, 1, r.clone()));
+                }
+            }
+            ExprNode::Mul(fs) if fs.len() == 2 => {
+                if let (ExprNode::Rat(c), ExprNode::Unary(UnaryOp::Ln, inner)) =
+                    (arena.node(fs[0]), arena.node(fs[1]))
+                    && c.is_int()
+                    && let Some(ci) = c.num().to_i32()
+                    && ci != 0
+                    && ci.abs() <= 8
+                    && let ExprNode::Rat(r) = arena.node(*inner)
+                    && !r.is_neg()
+                    && !r.is_zero()
+                {
+                    rat_log_indices.push((idx, ci, r.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    if rat_log_indices.len() >= 2 {
+        let mut prod = ExactRat::one();
+        for (_, ci, r) in &rat_log_indices {
+            let pw = r.pow_i32(*ci, budget)?;
+            prod = prod.mul(&pw, budget)?;
+        }
+        let mut out_terms: Vec<ExprId> = terms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &t)| {
+                (!rat_log_indices.iter().any(|&(ri, _, _)| ri == i)).then_some(t)
+            })
+            .collect();
+        if !prod.is_one() {
+            let prod_e = arena.rat(prod, budget)?;
+            out_terms.push(arena.unary(UnaryOp::Ln, prod_e, budget)?);
+        }
+        if out_terms.is_empty() {
+            out_terms.push(arena.int(0, budget)?);
+        }
+        *rule_hit = Some((
+            RuleId::LogExpIdentity,
+            String::from("combine rational logarithms: k1*ln(a) + k2*ln(b) = ln(a^k1 * b^k2)"),
+        ));
+        return Ok(Some(arena.add(out_terms, budget)?));
+    }
+
+    // 2. Pair one +ln(u) and one -ln(v) -> ln(u / v)
+    let mut pos_idx: Option<(usize, ExprId)> = None;
+    let mut neg_idx: Option<(usize, ExprId)> = None;
+    for (idx, &t) in terms.iter().enumerate() {
+        if pos_idx.is_none()
+            && let ExprNode::Unary(UnaryOp::Ln, inner) = arena.node(t)
+        {
+            pos_idx = Some((idx, *inner));
+            continue;
+        }
+        if neg_idx.is_none()
+            && let ExprNode::Mul(fs) = arena.node(t)
+            && fs.len() == 2
+            && matches!(arena.node(fs[0]), ExprNode::Rat(r) if *r == ExactRat::from_i32(-1))
+            && let ExprNode::Unary(UnaryOp::Ln, inner) = arena.node(fs[1])
+        {
+            neg_idx = Some((idx, *inner));
+        }
+    }
+    if let (Some((pi, u)), Some((ni, v))) = (pos_idx, neg_idx) {
+        if !is_provably_positive(arena, u) {
+            conds.push(Constraint::Positive(u));
+        }
+        if !is_provably_positive(arena, v) {
+            conds.push(Constraint::Positive(v));
+        }
+        let ratio = arena.div(u, v, budget)?;
+        let ln_ratio = arena.unary(UnaryOp::Ln, ratio, budget)?;
+        let mut out_terms: Vec<ExprId> = terms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &t)| (i != pi && i != ni).then_some(t))
+            .collect();
+        out_terms.push(ln_ratio);
+        *rule_hit = Some((
+            RuleId::LogExpIdentity,
+            String::from("ln(a) - ln(b) = ln(a/b)"),
+        ));
+        return Ok(Some(arena.add(out_terms, budget)?));
+    }
+
+    Ok(None)
 }

@@ -1259,14 +1259,23 @@ fn run_limit(args: &[String]) {
     });
     let var = arena.intern_sym(&args[1]);
     let pt = match args[2].as_str() {
-        "inf" | "+inf" => LimitPoint::PosInf,
-        "-inf" => LimitPoint::NegInf,
+        "inf" | "+inf" | "oo" => LimitPoint::PosInf,
+        "-inf" | "-oo" => LimitPoint::NegInf,
+        s if s.ends_with('+') => {
+            let core = s.strip_suffix('+').unwrap_or(s).trim();
+            LimitPoint::FromRight(parse_rat_or_decimal(core, &mut budget).unwrap())
+        }
+        s if s.ends_with('-') => {
+            let core = s.strip_suffix('-').unwrap_or(s).trim();
+            LimitPoint::FromLeft(parse_rat_or_decimal(core, &mut budget).unwrap())
+        }
         s => LimitPoint::Finite(parse_rat_or_decimal(s, &mut budget).unwrap()),
     };
     match limit(&mut arena, expr, var, pt, &mut budget) {
         Ok(LimitValue::Finite(id)) => println!("{}", format_expr(&arena, id, FormatKind::Plain)),
         Ok(LimitValue::PosInf) => println!("+inf"),
         Ok(LimitValue::NegInf) => println!("-inf"),
+        Ok(LimitValue::DoesNotExist) => println!("DNE"),
         Ok(LimitValue::Indeterminate) => println!("indeterminate"),
         Err(err) => {
             eprintln!("Limit error: {err}");

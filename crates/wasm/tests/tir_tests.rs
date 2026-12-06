@@ -282,4 +282,16 @@ fn v05_wasm_tir_and_json_endpoints() {
         ev_p1.contains("\"verified\":true") && ev_p1.contains("\"final_plain\":\"125\""),
         "ev_p1: {ev_p1}"
     );
+
+    // v0.7 Phase 2 TIR checks
+    let gcd_r = sess.exec("<c>(x^2 - 1)/(x - 1)</c>");
+    assert!(gcd_r == "<r>x + 1</r>" || gcd_r == "<r>1 + x</r>", "gcd_r: {gcd_r}");
+    let rad_r = sess.exec("<c>1/(sqrt(3) + 1)</c>");
+    assert!(!rad_r.contains("/(sqrt("), "rad_r: {rad_r}");
+    assert_eq!(sess.exec("<c>limit(1/x, x, 0+)</c>"), "<r>+inf</r>");
+    assert_eq!(sess.exec("<c>limit(1/x, x, 0)</c>"), "<r>DNE</r>");
+    assert_eq!(sess.exec("<c>limit((1 + 1/x)^x, x, inf)</c>"), "<r>e</r>");
+    assert_eq!(sess.exec("<c>solve(sqrt(x + 3) + sqrt(x) = 3, x)</c>"), "<r>x in {1}</r>");
+    let int_r = sess.exec("<c>integrate(atan(x), x)</c>");
+    assert!(int_r.starts_with("<r>") && int_r.contains("atan(x)"), "int_r: {int_r}");
 }

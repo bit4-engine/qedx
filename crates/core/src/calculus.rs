@@ -22,6 +22,8 @@ pub struct IntegralResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitPoint {
     Finite(ExactRat),
+    FromLeft(ExactRat),
+    FromRight(ExactRat),
     PosInf,
     NegInf,
 }
@@ -31,6 +33,7 @@ pub enum LimitValue {
     Finite(ExprId),
     PosInf,
     NegInf,
+    DoesNotExist,
     Indeterminate,
 }
 
@@ -533,7 +536,8 @@ fn integrate_elementary(
                     steps: vec![String::from("power rule on linear base")],
                 }));
             }
-            // Match `1 / cos(a*x+b)^2` -> `tan(a*x+b)/a` and `1 / sin(a*x+b)^2` -> `-1/(a*tan(a*x+b))`
+            // Match `1 / cos(a*x+b)^2` -> `tan(a*x+b)/a`, `1 / sin(a*x+b)^2` -> `-cot(a*x+b)/a`,
+            // `sec(a*x+b)^2` -> `tan(a*x+b)/a`, `csc(a*x+b)^2` -> `-cot(a*x+b)/a`
             if matches!(arena.node(e), ExprNode::Rat(r) if *r == ExactRat::from_i32(-2)) {
                 match arena.node(b).clone() {
                     ExprNode::Unary(UnaryOp::Cos, u) => {
@@ -553,6 +557,34 @@ fn integrate_elementary(
                             let a_tan = arena.mul(vec![a, t_u], budget)?;
                             let minus_one = arena.int(-1, budget)?;
                             let res = arena.div(minus_one, a_tan, budget)?;
+                            return Ok(Some(IntegralResult {
+                                antiderivative: res,
+                                method: "elementary",
+                                steps: vec![String::from("int csc^2(a*x+b) dx = -cot(a*x+b)/a")],
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if matches!(arena.node(e), ExprNode::Rat(r) if *r == ExactRat::from_i32(2)) {
+                match arena.node(b).clone() {
+                    ExprNode::Unary(UnaryOp::Sec, u) => {
+                        if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                            let t_u = arena.unary(UnaryOp::Tan, u, budget)?;
+                            let res = arena.div(t_u, a, budget)?;
+                            return Ok(Some(IntegralResult {
+                                antiderivative: res,
+                                method: "elementary",
+                                steps: vec![String::from("int sec^2(a*x+b) dx = tan(a*x+b)/a")],
+                            }));
+                        }
+                    }
+                    ExprNode::Unary(UnaryOp::Csc, u) => {
+                        if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                            let c_u = arena.unary(UnaryOp::Cot, u, budget)?;
+                            let neg_c = arena.neg(c_u, budget)?;
+                            let res = arena.div(neg_c, a, budget)?;
                             return Ok(Some(IntegralResult {
                                 antiderivative: res,
                                 method: "elementary",
@@ -591,23 +623,85 @@ fn integrate_elementary(
                 && let Some(p) = UniPoly::from_expr(arena, inner, var, budget)?
                 && p.degree() == 2
                 && p.coeffs[1].is_zero()
-                && !p.coeffs[0].is_neg()
-                && !p.coeffs[0].is_zero()
-                && p.coeffs[2].is_neg()
             {
                 let c0 = &p.coeffs[0];
-                let c2_pos = p.coeffs[2].neg(budget)?;
-                let ratio = c2_pos.div(c0, budget)?;
-                let s_c2 = exact_sqrt_expr(arena, &c2_pos, budget)?;
-                let s_ratio = exact_sqrt_expr(arena, &ratio, budget)?;
-                let arg = arena.mul(vec![s_ratio, x], budget)?;
-                let asin_e = arena.unary(UnaryOp::Asin, arg, budget)?;
-                let res = arena.div(asin_e, s_c2, budget)?;
-                return Ok(Some(IntegralResult {
-                    antiderivative: res,
-                    method: "inverse_trig",
-                    steps: vec![String::from("int 1/sqrt(a^2 - c^2*x^2) dx = asin(c*x/a)/c")],
-                }));
+                let c2 = &p.coeffs[2];
+                if !c0.is_neg() && !c0.is_zero() && c2.is_neg() {
+                    let c2_pos = c2.neg(budget)?;
+                    let ratio = c2_pos.div(c0, budget)?;
+                    let s_c2 = exact_sqrt_expr(arena, &c2_pos, budget)?;
+                    let s_ratio = exact_sqrt_expr(arena, &ratio, budget)?;
+                    let arg = arena.mul(vec![s_ratio, x], budget)?;
+                    let asin_e = arena.unary(UnaryOp::Asin, arg, budget)?;
+                    let res = arena.div(asin_e, s_c2, budget)?;
+                    return Ok(Some(IntegralResult {
+                        antiderivative: res,
+                        method: "inverse_trig",
+                        steps: vec![String::from("int 1/sqrt(a^2 - c^2*x^2) dx = asin(c*x/a)/c")],
+                    }));
+                }
+                if !c0.is_neg() && !c0.is_zero() && !c2.is_neg() && !c2.is_zero() {
+                    let ratio = c2.div(c0, budget)?;
+                    let s_c2 = exact_sqrt_expr(arena, c2, budget)?;
+                    let s_ratio = exact_sqrt_expr(arena, &ratio, budget)?;
+                    let arg = arena.mul(vec![s_ratio, x], budget)?;
+                    let asinh_e = arena.unary(UnaryOp::Asinh, arg, budget)?;
+                    let res = arena.div(asinh_e, s_c2, budget)?;
+                    return Ok(Some(IntegralResult {
+                        antiderivative: res,
+                        method: "inverse_hyperbolic",
+                        steps: vec![String::from("int 1/sqrt(c^2*x^2 + a^2) dx = asinh(c*x/a)/c")],
+                    }));
+                }
+                if c0.is_neg() && !c2.is_neg() && !c2.is_zero() {
+                    let abs_c0 = c0.neg(budget)?;
+                    let ratio = c2.div(&abs_c0, budget)?;
+                    let s_c2 = exact_sqrt_expr(arena, c2, budget)?;
+                    let s_ratio = exact_sqrt_expr(arena, &ratio, budget)?;
+                    let arg = arena.mul(vec![s_ratio, x], budget)?;
+                    let acosh_e = arena.unary(UnaryOp::Acosh, arg, budget)?;
+                    let res = arena.div(acosh_e, s_c2, budget)?;
+                    return Ok(Some(IntegralResult {
+                        antiderivative: res,
+                        method: "inverse_hyperbolic",
+                        steps: vec![String::from("int 1/sqrt(c^2*x^2 - a^2) dx = acosh(c*x/a)/c")],
+                    }));
+                }
+            }
+            Ok(None)
+        }
+        ExprNode::Mul(fs) if fs.len() == 2 => {
+            match (arena.node(fs[0]).clone(), arena.node(fs[1]).clone()) {
+                (ExprNode::Unary(UnaryOp::Sec, u1), ExprNode::Unary(UnaryOp::Tan, u2))
+                | (ExprNode::Unary(UnaryOp::Tan, u1), ExprNode::Unary(UnaryOp::Sec, u2))
+                    if u1 == u2 =>
+                {
+                    if let Some((a, _)) = extract_linear_in(arena, u1, var, budget)? {
+                        let s_u = arena.unary(UnaryOp::Sec, u1, budget)?;
+                        let res = arena.div(s_u, a, budget)?;
+                        return Ok(Some(IntegralResult {
+                            antiderivative: res,
+                            method: "elementary",
+                            steps: vec![String::from("int sec(a*x+b)*tan(a*x+b) dx = sec(a*x+b)/a")],
+                        }));
+                    }
+                }
+                (ExprNode::Unary(UnaryOp::Csc, u1), ExprNode::Unary(UnaryOp::Cot, u2))
+                | (ExprNode::Unary(UnaryOp::Cot, u1), ExprNode::Unary(UnaryOp::Csc, u2))
+                    if u1 == u2 =>
+                {
+                    if let Some((a, _)) = extract_linear_in(arena, u1, var, budget)? {
+                        let c_u = arena.unary(UnaryOp::Csc, u1, budget)?;
+                        let neg_c = arena.neg(c_u, budget)?;
+                        let res = arena.div(neg_c, a, budget)?;
+                        return Ok(Some(IntegralResult {
+                            antiderivative: res,
+                            method: "elementary",
+                            steps: vec![String::from("int csc(a*x+b)*cot(a*x+b) dx = -csc(a*x+b)/a")],
+                        }));
+                    }
+                }
+                _ => {}
             }
             Ok(None)
         }
@@ -701,15 +795,208 @@ fn integrate_elementary(
             }
             Ok(None)
         }
-        ExprNode::Unary(UnaryOp::Ln, u) if u == x => {
-            // int ln(x) dx = x*ln(x) - x
-            let prod = arena.mul(vec![x, expr], budget)?;
-            let res = arena.sub(prod, x, budget)?;
-            Ok(Some(IntegralResult {
-                antiderivative: res,
-                method: "by_parts",
-                steps: vec![String::from("by parts (u=ln(x), dv=dx) -> x*ln(x) - x")],
-            }))
+        ExprNode::Unary(UnaryOp::Sec, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let sec_u = arena.unary(UnaryOp::Sec, u, budget)?;
+                let tan_u = arena.unary(UnaryOp::Tan, u, budget)?;
+                let sum = arena.add(vec![sec_u, tan_u], budget)?;
+                let abs_s = arena.unary(UnaryOp::Abs, sum, budget)?;
+                let ln_s = arena.unary(UnaryOp::Ln, abs_s, budget)?;
+                let res = arena.div(ln_s, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "elementary",
+                    steps: vec![String::from("int sec(a*x+b) dx = ln|sec(a*x+b) + tan(a*x+b)|/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Csc, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let csc_u = arena.unary(UnaryOp::Csc, u, budget)?;
+                let cot_u = arena.unary(UnaryOp::Cot, u, budget)?;
+                let sum = arena.add(vec![csc_u, cot_u], budget)?;
+                let abs_s = arena.unary(UnaryOp::Abs, sum, budget)?;
+                let ln_s = arena.unary(UnaryOp::Ln, abs_s, budget)?;
+                let neg_ln = arena.neg(ln_s, budget)?;
+                let res = arena.div(neg_ln, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "elementary",
+                    steps: vec![String::from("int csc(a*x+b) dx = -ln|csc(a*x+b) + cot(a*x+b)|/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Cot, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let s_u = arena.unary(UnaryOp::Sin, u, budget)?;
+                let abs_s = arena.unary(UnaryOp::Abs, s_u, budget)?;
+                let ln_s = arena.unary(UnaryOp::Ln, abs_s, budget)?;
+                let res = arena.div(ln_s, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "elementary",
+                    steps: vec![String::from("int cot(a*x+b) dx = ln|sin(a*x+b)|/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Tanh, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let ch = arena.unary(UnaryOp::Cosh, u, budget)?;
+                let ln_ch = arena.unary(UnaryOp::Ln, ch, budget)?;
+                let res = arena.div(ln_ch, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "elementary",
+                    steps: vec![String::from("int tanh(a*x+b) dx = ln(cosh(a*x+b))/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Asin, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let one = arena.int(1, budget)?;
+                let two = arena.int(2, budget)?;
+                let u2 = arena.pow(u, two, budget)?;
+                let inner_sq = arena.sub(one, u2, budget)?;
+                let sq = arena.unary(UnaryOp::Sqrt, inner_sq, budget)?;
+                let prod = arena.mul(vec![u, expr], budget)?;
+                let num = arena.add(vec![prod, sq], budget)?;
+                let res = arena.div(num, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "inverse_trig",
+                    steps: vec![String::from("int asin(u) dx = (u*asin(u) + sqrt(1 - u^2))/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Acos, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let one = arena.int(1, budget)?;
+                let two = arena.int(2, budget)?;
+                let u2 = arena.pow(u, two, budget)?;
+                let inner_sq = arena.sub(one, u2, budget)?;
+                let sq = arena.unary(UnaryOp::Sqrt, inner_sq, budget)?;
+                let prod = arena.mul(vec![u, expr], budget)?;
+                let num = arena.sub(prod, sq, budget)?;
+                let res = arena.div(num, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "inverse_trig",
+                    steps: vec![String::from("int acos(u) dx = (u*acos(u) - sqrt(1 - u^2))/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Atan, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let one = arena.int(1, budget)?;
+                let two = arena.int(2, budget)?;
+                let half = arena.rat(ExactRat::Small(1, 2), budget)?;
+                let u2 = arena.pow(u, two, budget)?;
+                let inner_ln = arena.add(vec![one, u2], budget)?;
+                let ln_t = arena.unary(UnaryOp::Ln, inner_ln, budget)?;
+                let scaled_ln = arena.mul(vec![half, ln_t], budget)?;
+                let prod = arena.mul(vec![u, expr], budget)?;
+                let num = arena.sub(prod, scaled_ln, budget)?;
+                let res = arena.div(num, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "inverse_trig",
+                    steps: vec![String::from("int atan(u) dx = (u*atan(u) - ln(1 + u^2)/2)/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Asinh, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let one = arena.int(1, budget)?;
+                let two = arena.int(2, budget)?;
+                let u2 = arena.pow(u, two, budget)?;
+                let inner_sq = arena.add(vec![u2, one], budget)?;
+                let sq = arena.unary(UnaryOp::Sqrt, inner_sq, budget)?;
+                let prod = arena.mul(vec![u, expr], budget)?;
+                let num = arena.sub(prod, sq, budget)?;
+                let res = arena.div(num, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "inverse_hyperbolic",
+                    steps: vec![String::from("int asinh(u) dx = (u*asinh(u) - sqrt(u^2 + 1))/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Acosh, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let one = arena.int(1, budget)?;
+                let two = arena.int(2, budget)?;
+                let u2 = arena.pow(u, two, budget)?;
+                let inner_sq = arena.sub(u2, one, budget)?;
+                let sq = arena.unary(UnaryOp::Sqrt, inner_sq, budget)?;
+                let prod = arena.mul(vec![u, expr], budget)?;
+                let num = arena.sub(prod, sq, budget)?;
+                let res = arena.div(num, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "inverse_hyperbolic",
+                    steps: vec![String::from("int acosh(u) dx = (u*acosh(u) - sqrt(u^2 - 1))/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Atanh, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let one = arena.int(1, budget)?;
+                let two = arena.int(2, budget)?;
+                let half = arena.rat(ExactRat::Small(1, 2), budget)?;
+                let u2 = arena.pow(u, two, budget)?;
+                let inner_ln = arena.sub(one, u2, budget)?;
+                let ln_t = arena.unary(UnaryOp::Ln, inner_ln, budget)?;
+                let scaled_ln = arena.mul(vec![half, ln_t], budget)?;
+                let prod = arena.mul(vec![u, expr], budget)?;
+                let num = arena.add(vec![prod, scaled_ln], budget)?;
+                let res = arena.div(num, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "inverse_hyperbolic",
+                    steps: vec![String::from("int atanh(u) dx = (u*atanh(u) + ln(1 - u^2)/2)/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Ln, u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let prod = arena.mul(vec![u, expr], budget)?;
+                let num = arena.sub(prod, u, budget)?;
+                let res = arena.div(num, a, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "by_parts",
+                    steps: vec![String::from("by parts -> (u*ln(u) - u)/a")],
+                }));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(op @ (UnaryOp::Log10 | UnaryOp::Log2), u) => {
+            if let Some((a, _)) = extract_linear_in(arena, u, var, budget)? {
+                let base_i = if op == UnaryOp::Log10 { 10 } else { 2 };
+                let ln_u = arena.unary(UnaryOp::Ln, u, budget)?;
+                let prod = arena.mul(vec![u, ln_u], budget)?;
+                let num = arena.sub(prod, u, budget)?;
+                let base_e = arena.int(base_i, budget)?;
+                let ln_b = arena.unary(UnaryOp::Ln, base_e, budget)?;
+                let den = arena.mul(vec![a, ln_b], budget)?;
+                let res = arena.div(num, den, budget)?;
+                return Ok(Some(IntegralResult {
+                    antiderivative: res,
+                    method: "by_parts",
+                    steps: vec![String::from("int log_b(a*x+c) dx = (u*ln(u) - u)/(a*ln(b))")],
+                }));
+            }
+            Ok(None)
         }
         _ => Ok(None),
     }
@@ -1091,8 +1378,8 @@ fn extract_linear_in(
     Ok(Some((a, b)))
 }
 
-/// Compute symbolic limit of `expr` as `var -> point`, supporting polynomial cancellation
-/// and L'Hôpital's rule for `0/0` indeterminate forms.
+/// Compute symbolic limit of `expr` as `var -> point`, supporting one-sided limits,
+/// rational polynomial cancellation, transcendental infinity forms, and L'Hôpital's rule.
 pub fn limit(
     arena: &mut ExprArena,
     expr: ExprId,
@@ -1104,36 +1391,21 @@ pub fn limit(
 
     match point {
         LimitPoint::PosInf | LimitPoint::NegInf => {
-            let (num, den) = split_num_den(arena, simp, budget)?;
-            if let (Some(pn), Some(pd)) = (
-                UniPoly::from_expr(arena, num, var, budget)?,
-                UniPoly::from_expr(arena, den, var, budget)?,
-            ) {
-                if pd.is_zero() {
-                    return Ok(LimitValue::Indeterminate);
-                }
-                if pn.degree() < pd.degree() {
-                    return Ok(LimitValue::Finite(arena.int(0, budget)?));
-                }
-                if pn.degree() == pd.degree() {
-                    let ratio = pn.leading_coeff().div(&pd.leading_coeff(), budget)?;
-                    return Ok(LimitValue::Finite(arena.rat(ratio, budget)?));
-                }
-                let sign_ratio = pn.leading_coeff().div(&pd.leading_coeff(), budget)?;
-                let mut positive = !sign_ratio.is_neg();
-                if matches!(point, LimitPoint::NegInf) && !(pn.degree() - pd.degree()).is_multiple_of(2)
-                {
-                    positive = !positive;
-                }
-                return Ok(if positive {
-                    LimitValue::PosInf
+            limit_at_inf(arena, simp, var, matches!(point, LimitPoint::PosInf), budget)
+        }
+        LimitPoint::FromLeft(a) => limit_one_sided(arena, simp, var, &a, false, budget),
+        LimitPoint::FromRight(a) => limit_one_sided(arena, simp, var, &a, true, budget),
+        LimitPoint::Finite(a) => {
+            if has_discontinuous_op(arena, simp) {
+                let left = limit_one_sided(arena, simp, var, &a, false, budget)?;
+                let right = limit_one_sided(arena, simp, var, &a, true, budget)?;
+                return Ok(if left == right {
+                    left
                 } else {
-                    LimitValue::NegInf
+                    LimitValue::DoesNotExist
                 });
             }
-            Ok(LimitValue::Indeterminate)
-        }
-        LimitPoint::Finite(a) => {
+
             let a_expr = arena.rat(a.clone(), budget)?;
             if let Ok(sub) = substitute(arena, simp, var, a_expr, budget)
                 && let Ok(g) = simplify_identities(arena, sub, budget)
@@ -1143,7 +1415,7 @@ pub fn limit(
 
             let (mut num, mut den) = split_num_den(arena, simp, budget)?;
 
-            // Stage 1: Exact rational polynomial factor cancellation for (x - a)
+            // Stage 1: Exact rational polynomial factor cancellation for (x - a) and pole parity check
             if let (Some(mut pn), Some(mut pd)) = (
                 UniPoly::from_expr(arena, num, var, budget)?,
                 UniPoly::from_expr(arena, den, var, budget)?,
@@ -1161,34 +1433,440 @@ pub fn limit(
                     let val = pn.eval(&a, budget)?.div(&den_a, budget)?;
                     return Ok(LimitValue::Finite(arena.rat(val, budget)?));
                 }
+                let num_a = pn.eval(&a, budget)?;
+                if !num_a.is_zero() {
+                    let mut mult = 0u32;
+                    while pd.eval(&a, budget)?.is_zero() {
+                        let (qd, _) = pd.div_rem(&lin, budget)?;
+                        pd = qd;
+                        mult += 1;
+                    }
+                    if mult % 2 == 1 {
+                        return Ok(LimitValue::DoesNotExist);
+                    }
+                    let rem_a = pd.eval(&a, budget)?;
+                    let sign_pos = !num_a.div(&rem_a, budget)?.is_neg();
+                    return Ok(if sign_pos {
+                        LimitValue::PosInf
+                    } else {
+                        LimitValue::NegInf
+                    });
+                }
             }
 
             // Stage 2: L'Hôpital's rule up to 4 times for 0/0
-            for _ in 0..4 {
-                let n_sub = substitute(arena, num, var, a_expr, budget)
-                    .and_then(|e| simplify_identities(arena, e, budget).map(|g| g.final_expr));
-                let d_sub = substitute(arena, den, var, a_expr, budget)
-                    .and_then(|e| simplify_identities(arena, e, budget).map(|g| g.final_expr));
+            lhopital_zero_over_zero(arena, &mut num, &mut den, var, a_expr, budget)
+        }
+    }
+}
 
-                if let (Ok(nv), Ok(dv)) = (n_sub, d_sub) {
-                    let d_is_zero = matches!(arena.node(dv), ExprNode::Rat(r) if r.is_zero());
-                    let n_is_zero = matches!(arena.node(nv), ExprNode::Rat(r) if r.is_zero());
-                    if !d_is_zero {
-                        let ratio = arena.div(nv, dv, budget)?;
-                        let res = simplify_identities(arena, ratio, budget)?.final_expr;
-                        return Ok(LimitValue::Finite(res));
+fn has_discontinuous_op(arena: &ExprArena, id: ExprId) -> bool {
+    match arena.node(id) {
+        ExprNode::Unary(
+            UnaryOp::Floor | UnaryOp::Ceil | UnaryOp::Round | UnaryOp::Sign | UnaryOp::Abs,
+            _,
+        ) => true,
+        ExprNode::Unary(_, inner) => has_discontinuous_op(arena, *inner),
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => xs.iter().any(|&x| has_discontinuous_op(arena, x)),
+        ExprNode::Pow(b, e) => has_discontinuous_op(arena, *b) || has_discontinuous_op(arena, *e),
+        ExprNode::Rel(_, l, r) => {
+            has_discontinuous_op(arena, *l) || has_discontinuous_op(arena, *r)
+        }
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => false,
+    }
+}
+
+fn lhopital_zero_over_zero(
+    arena: &mut ExprArena,
+    num: &mut ExprId,
+    den: &mut ExprId,
+    var: SymId,
+    a_expr: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<LimitValue> {
+    for _ in 0..4 {
+        let n_sub = substitute(arena, *num, var, a_expr, budget)
+            .and_then(|e| simplify_identities(arena, e, budget).map(|g| g.final_expr));
+        let d_sub = substitute(arena, *den, var, a_expr, budget)
+            .and_then(|e| simplify_identities(arena, e, budget).map(|g| g.final_expr));
+
+        if let (Ok(nv), Ok(dv)) = (n_sub, d_sub) {
+            let d_is_zero = matches!(arena.node(dv), ExprNode::Rat(r) if r.is_zero());
+            let n_is_zero = matches!(arena.node(nv), ExprNode::Rat(r) if r.is_zero());
+            if !d_is_zero {
+                let ratio = arena.div(nv, dv, budget)?;
+                let res = simplify_identities(arena, ratio, budget)?.final_expr;
+                return Ok(LimitValue::Finite(res));
+            }
+            if !n_is_zero {
+                return Ok(LimitValue::Indeterminate);
+            }
+        }
+
+        *num = diff(arena, *num, var, budget)?;
+        *den = diff(arena, *den, var, budget)?;
+    }
+    Ok(LimitValue::Indeterminate)
+}
+
+fn limit_one_sided(
+    arena: &mut ExprArena,
+    simp: ExprId,
+    var: SymId,
+    a: &ExactRat,
+    is_right: bool,
+    budget: &mut Budget,
+) -> QedxResult<LimitValue> {
+    // 1. ln(c*(x - a)) or x^p * ln(c*x)
+    if let ExprNode::Unary(UnaryOp::Ln, inner) = arena.node(simp).clone()
+        && let Some((c, _)) = extract_linear_rat_simple(arena, inner, var, budget)?
+        && !c.is_zero()
+    {
+        let a_e = arena.rat(a.clone(), budget)?;
+        let u_at_a = substitute(arena, inner, var, a_e, budget)?;
+        let u_s = simplify_identities(arena, u_at_a, budget)?.final_expr;
+        if matches!(arena.node(u_s), ExprNode::Rat(r) if r.is_zero()) {
+            let approaches_pos = is_right == (!c.is_neg());
+            return Ok(if approaches_pos {
+                LimitValue::NegInf
+            } else {
+                LimitValue::DoesNotExist
+            });
+        }
+    }
+
+    if let ExprNode::Mul(fs) = arena.node(simp).clone()
+        && fs.len() == 2
+    {
+        for (li, pi) in [(0, 1), (1, 0)] {
+            if let ExprNode::Unary(UnaryOp::Ln, inner) = arena.node(fs[li]).clone()
+                && let Some((c, d)) = extract_linear_rat_simple(arena, inner, var, budget)?
+                && !c.is_zero()
+                && c.mul(a, budget)?.add(&d, budget)?.is_zero()
+            {
+                let x = arena.sym_var(var, budget)?;
+                let is_pos_pow = match arena.node(fs[pi]).clone() {
+                    ExprNode::Var(s) if s == var && a.is_zero() => true,
+                    ExprNode::Pow(b, e) if b == x && a.is_zero() => {
+                        matches!(arena.node(e), ExprNode::Rat(r) if !r.is_neg() && !r.is_zero())
                     }
-                    if !n_is_zero {
-                        return Ok(LimitValue::Indeterminate);
+                    _ => {
+                        let a_e = arena.rat(a.clone(), budget)?;
+                        let at_a = substitute(arena, fs[pi], var, a_e, budget)?;
+                        let at_a_s = simplify_identities(arena, at_a, budget)?.final_expr;
+                        matches!(arena.node(at_a_s), ExprNode::Rat(r) if r.is_zero())
+                    }
+                };
+                if is_pos_pow {
+                    let approaches_pos = is_right == (!c.is_neg());
+                    return Ok(if approaches_pos {
+                        LimitValue::Finite(arena.int(0, budget)?)
+                    } else {
+                        LimitValue::DoesNotExist
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Piecewise constant probe for discontinuous ops (floor, ceil, round, sign, abs)
+    if has_discontinuous_op(arena, simp) {
+        let d1 = ExactRat::Small(1, 10_000);
+        let d2 = ExactRat::Small(1, 10_000_000);
+        let p1 = if is_right { a.add(&d1, budget)? } else { a.sub(&d1, budget)? };
+        let p2 = if is_right { a.add(&d2, budget)? } else { a.sub(&d2, budget)? };
+        let p1_e = arena.rat(p1, budget)?;
+        let p2_e = arena.rat(p2, budget)?;
+        let v1 = substitute(arena, simp, var, p1_e, budget)
+            .and_then(|e| simplify_identities(arena, e, budget).map(|g| g.final_expr));
+        let v2 = substitute(arena, simp, var, p2_e, budget)
+            .and_then(|e| simplify_identities(arena, e, budget).map(|g| g.final_expr));
+        if let (Ok(e1), Ok(e2)) = (v1, v2)
+            && e1 == e2
+            && arena.free_vars(e1).is_empty()
+        {
+            return Ok(LimitValue::Finite(e1));
+        }
+    }
+
+    let a_expr = arena.rat(a.clone(), budget)?;
+    if !has_discontinuous_op(arena, simp)
+        && let Ok(sub) = substitute(arena, simp, var, a_expr, budget)
+        && let Ok(g) = simplify_identities(arena, sub, budget)
+    {
+        return Ok(LimitValue::Finite(g.final_expr));
+    }
+
+    // 3. Rational polynomial pole sign
+    let (mut num, mut den) = split_num_den(arena, simp, budget)?;
+    if let (Some(mut pn), Some(mut pd)) = (
+        UniPoly::from_expr(arena, num, var, budget)?,
+        UniPoly::from_expr(arena, den, var, budget)?,
+    ) && !pd.is_zero()
+    {
+        let lin = UniPoly::from_coeffs(vec![a.neg(budget)?, ExactRat::one()]);
+        while pn.eval(a, budget)?.is_zero() && pd.eval(a, budget)?.is_zero() {
+            let (qn, _) = pn.div_rem(&lin, budget)?;
+            let (qd, _) = pd.div_rem(&lin, budget)?;
+            pn = qn;
+            pd = qd;
+        }
+        let den_a = pd.eval(a, budget)?;
+        if !den_a.is_zero() {
+            let val = pn.eval(a, budget)?.div(&den_a, budget)?;
+            return Ok(LimitValue::Finite(arena.rat(val, budget)?));
+        }
+        let num_a = pn.eval(a, budget)?;
+        if !num_a.is_zero() {
+            let mut mult = 0u32;
+            while pd.eval(a, budget)?.is_zero() {
+                let (qd, _) = pd.div_rem(&lin, budget)?;
+                pd = qd;
+                mult += 1;
+            }
+            let rem_a = pd.eval(a, budget)?;
+            let mut sign_pos = !num_a.div(&rem_a, budget)?.is_neg();
+            if !is_right && mult % 2 == 1 {
+                sign_pos = !sign_pos;
+            }
+            return Ok(if sign_pos {
+                LimitValue::PosInf
+            } else {
+                LimitValue::NegInf
+            });
+        }
+    }
+
+    lhopital_zero_over_zero(arena, &mut num, &mut den, var, a_expr, budget)
+}
+
+fn limit_at_inf(
+    arena: &mut ExprArena,
+    simp: ExprId,
+    var: SymId,
+    is_pos_inf: bool,
+    budget: &mut Budget,
+) -> QedxResult<LimitValue> {
+    let x_var = arena.sym_var(var, budget)?;
+
+    // 1. Euler compound limit: (1 + k/x)^(b*x + d) -> e^(k*b)
+    if let ExprNode::Pow(base, exp) = arena.node(simp).clone()
+        && let Some((b_e, _)) = extract_linear_in(arena, exp, var, budget)?
+    {
+        let one = arena.int(1, budget)?;
+        let sub1 = arena.sub(base, one, budget)?;
+        let diff_1 = simplify_identities(arena, sub1, budget)?.final_expr;
+        let scaled = arena.mul(vec![x_var, diff_1], budget)?;
+        let prod_x = simplify_identities(arena, scaled, budget)?.final_expr;
+        let k_opt = if is_free_of(arena, prod_x, var) {
+            Some(prod_x)
+        } else {
+            let (dn, dd) = split_num_den(arena, diff_1, budget)?;
+            if let (Some(pn), Some(pd)) = (
+                UniPoly::from_expr(arena, dn, var, budget)?,
+                UniPoly::from_expr(arena, dd, var, budget)?,
+            ) && pd.degree() == pn.degree() + 1
+            {
+                let ratio = pn.leading_coeff().div(&pd.leading_coeff(), budget)?;
+                Some(arena.rat(ratio, budget)?)
+            } else {
+                None
+            }
+        };
+        if let Some(k_e) = k_opt {
+            let arg_raw = arena.mul(vec![k_e, b_e], budget)?;
+            let arg = simplify_identities(arena, arg_raw, budget)?.final_expr;
+            let res = if matches!(arena.node(arg), ExprNode::Rat(r) if r.is_zero()) {
+                arena.int(1, budget)?
+            } else if matches!(arena.node(arg), ExprNode::Rat(r) if r.is_one()) {
+                arena.sym_const(ConstKind::E, budget)?
+            } else {
+                let e_c = arena.sym_const(ConstKind::E, budget)?;
+                let p = arena.pow(e_c, arg, budget)?;
+                simplify_identities(arena, p, budget)?.final_expr
+            };
+            return Ok(LimitValue::Finite(res));
+        }
+    }
+
+    // 2. Direct single-node transcendental limits at infinity
+    if let Some((c, _)) = extract_exp_linear_arg(arena, simp, var, budget)?
+        && !c.is_zero()
+    {
+        let grows = (!c.is_neg()) == is_pos_inf;
+        return Ok(if grows {
+            LimitValue::PosInf
+        } else {
+            LimitValue::Finite(arena.int(0, budget)?)
+        });
+    }
+    if let ExprNode::Unary(UnaryOp::Ln, inner) = arena.node(simp).clone()
+        && let Some((c, _)) = extract_linear_rat_simple(arena, inner, var, budget)?
+        && !c.is_zero()
+    {
+        let in_dom = (!c.is_neg()) == is_pos_inf;
+        return Ok(if in_dom {
+            LimitValue::PosInf
+        } else {
+            LimitValue::DoesNotExist
+        });
+    }
+    if let ExprNode::Unary(UnaryOp::Atan, inner) = arena.node(simp).clone()
+        && let Some((c, _)) = extract_linear_rat_simple(arena, inner, var, budget)?
+        && !c.is_zero()
+    {
+        let pos_sign = (!c.is_neg()) == is_pos_inf;
+        let pi = arena.sym_const(ConstKind::Pi, budget)?;
+        let half = arena.rat(ExactRat::Small(if pos_sign { 1 } else { -1 }, 2), budget)?;
+        let scaled = arena.mul(vec![half, pi], budget)?;
+        let res = simplify_identities(arena, scaled, budget)?.final_expr;
+        return Ok(LimitValue::Finite(res));
+    }
+
+    // 3. Rational polynomials & exponential/log/trig dominance over polynomials
+    let (num, den) = split_num_den(arena, simp, budget)?;
+    if let (Some(pn), Some(pd)) = (
+        UniPoly::from_expr(arena, num, var, budget)?,
+        UniPoly::from_expr(arena, den, var, budget)?,
+    ) {
+        if pd.is_zero() {
+            return Ok(LimitValue::Indeterminate);
+        }
+        if pn.degree() < pd.degree() {
+            return Ok(LimitValue::Finite(arena.int(0, budget)?));
+        }
+        if pn.degree() == pd.degree() {
+            let ratio = pn.leading_coeff().div(&pd.leading_coeff(), budget)?;
+            return Ok(LimitValue::Finite(arena.rat(ratio, budget)?));
+        }
+        let sign_ratio = pn.leading_coeff().div(&pd.leading_coeff(), budget)?;
+        let mut positive = !sign_ratio.is_neg();
+        if !is_pos_inf && !(pn.degree() - pd.degree()).is_multiple_of(2) {
+            positive = !positive;
+        }
+        return Ok(if positive {
+            LimitValue::PosInf
+        } else {
+            LimitValue::NegInf
+        });
+    }
+
+    // Check P(x) * exp(c*x + d) / Q(x) (including negative-power exp moved to den)
+    let mut num_non_exp = Vec::new();
+    let mut den_non_exp = Vec::new();
+    let mut exp_c_sum = ExactRat::zero();
+    let mut found_exp = false;
+    let num_fs = match arena.node(num).clone() {
+        ExprNode::Mul(fs) => fs,
+        _ => vec![num],
+    };
+    let den_fs = match arena.node(den).clone() {
+        ExprNode::Mul(fs) => fs,
+        _ => vec![den],
+    };
+    for f in num_fs {
+        if let Some((c, _)) = extract_exp_linear_arg(arena, f, var, budget)? {
+            exp_c_sum = exp_c_sum.add(&c, budget)?;
+            found_exp = true;
+        } else {
+            num_non_exp.push(f);
+        }
+    }
+    for f in den_fs {
+        if let Some((c, _)) = extract_exp_linear_arg(arena, f, var, budget)? {
+            exp_c_sum = exp_c_sum.sub(&c, budget)?;
+            found_exp = true;
+        } else {
+            den_non_exp.push(f);
+        }
+    }
+    if found_exp && !exp_c_sum.is_zero() {
+        let p_n_e = if num_non_exp.is_empty() {
+            arena.int(1, budget)?
+        } else {
+            arena.mul(num_non_exp, budget)?
+        };
+        let p_d_e = if den_non_exp.is_empty() {
+            arena.int(1, budget)?
+        } else {
+            arena.mul(den_non_exp, budget)?
+        };
+        if let (Some(pn), Some(pd)) = (
+            UniPoly::from_expr(arena, p_n_e, var, budget)?,
+            UniPoly::from_expr(arena, p_d_e, var, budget)?,
+        ) && !pd.is_zero()
+        {
+            let grows = (!exp_c_sum.is_neg()) == is_pos_inf;
+            if !grows {
+                return Ok(LimitValue::Finite(arena.int(0, budget)?));
+            }
+            if !pn.is_zero() {
+                let sign_ratio = pn.leading_coeff().div(&pd.leading_coeff(), budget)?;
+                let mut positive = !sign_ratio.is_neg();
+                if !is_pos_inf && !(pn.degree().abs_diff(pd.degree())).is_multiple_of(2) {
+                    positive = !positive;
+                }
+                return Ok(if positive {
+                    LimitValue::PosInf
+                } else {
+                    LimitValue::NegInf
+                });
+            }
+        }
+    }
+
+    // ln(c*x + d) / Q(x) or bounded sin/cos / Q(x) with deg(Q) >= 1
+    if let Some(pd) = UniPoly::from_expr(arena, den, var, budget)?
+        && pd.degree() >= 1
+    {
+        match arena.node(num).clone() {
+            ExprNode::Unary(UnaryOp::Ln, inner) => {
+                if let Some((c, _)) = extract_linear_rat_simple(arena, inner, var, budget)?
+                    && !c.is_zero()
+                {
+                    let in_dom = (!c.is_neg()) == is_pos_inf;
+                    if in_dom {
+                        return Ok(LimitValue::Finite(arena.int(0, budget)?));
                     }
                 }
-
-                num = diff(arena, num, var, budget)?;
-                den = diff(arena, den, var, budget)?;
             }
-
-            Ok(LimitValue::Indeterminate)
+            ExprNode::Unary(UnaryOp::Sin | UnaryOp::Cos, _) => {
+                return Ok(LimitValue::Finite(arena.int(0, budget)?));
+            }
+            _ => {}
         }
+    }
+
+    Ok(LimitValue::Indeterminate)
+}
+
+fn extract_linear_rat_simple(
+    arena: &ExprArena,
+    id: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<(ExactRat, ExactRat)>> {
+    let Some(p) = UniPoly::from_expr(arena, id, var, budget)? else {
+        return Ok(None);
+    };
+    if p.degree() != 1 {
+        return Ok(None);
+    }
+    Ok(Some((p.coeffs[1].clone(), p.coeffs[0].clone())))
+}
+
+fn extract_exp_linear_arg(
+    arena: &ExprArena,
+    id: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<(ExactRat, ExactRat)>> {
+    match arena.node(id) {
+        ExprNode::Unary(UnaryOp::Exp, arg) => extract_linear_rat_simple(arena, *arg, var, budget),
+        ExprNode::Pow(b, e) if matches!(arena.node(*b), ExprNode::Const(ConstKind::E)) => {
+            extract_linear_rat_simple(arena, *e, var, budget)
+        }
+        _ => Ok(None),
     }
 }
 

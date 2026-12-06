@@ -488,6 +488,20 @@ fn exec_limit(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -
     let point = match pt_str {
         "inf" | "+inf" | "oo" => LimitPoint::PosInf,
         "-inf" | "-oo" => LimitPoint::NegInf,
+        _ if pt_str.ends_with('+') => {
+            let core = pt_str.strip_suffix('+').unwrap_or(pt_str).trim();
+            match parse_rat_or_decimal(core, budget) {
+                Ok(r) => LimitPoint::FromRight(r),
+                Err(err) => return err_from_qedx(&err),
+            }
+        }
+        _ if pt_str.ends_with('-') => {
+            let core = pt_str.strip_suffix('-').unwrap_or(pt_str).trim();
+            match parse_rat_or_decimal(core, budget) {
+                Ok(r) => LimitPoint::FromLeft(r),
+                Err(err) => return err_from_qedx(&err),
+            }
+        }
         _ => match parse_rat_or_decimal(pt_str, budget) {
             Ok(r) => LimitPoint::Finite(r),
             Err(err) => return err_from_qedx(&err),
@@ -504,6 +518,7 @@ fn exec_limit(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -
         Ok(LimitValue::Finite(id)) => ok_tag(&format_expr(&arena, id, FormatKind::Plain)),
         Ok(LimitValue::PosInf) => ok_tag("+inf"),
         Ok(LimitValue::NegInf) => ok_tag("-inf"),
+        Ok(LimitValue::DoesNotExist) => ok_tag("DNE"),
         Ok(LimitValue::Indeterminate) => ok_tag("indeterminate"),
         Err(err) => err_from_qedx(&err),
     }

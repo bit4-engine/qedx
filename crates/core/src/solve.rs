@@ -208,6 +208,9 @@ pub fn solve_equation(
         if let Some(nl_res) = try_solve_nonlinear(arena, diff, var, budget)? {
             return Ok(nl_res);
         }
+        if let Some(param_res) = try_solve_parametric(arena, diff, var, budget)? {
+            return Ok(param_res);
+        }
         return Err(QedxError::DomainError(
             "equation is not a solvable polynomial (deg <= 12) or elementary form in target variable",
         ));
@@ -541,6 +544,14 @@ fn try_solve_nonlinear(
     budget: &mut Budget,
 ) -> QedxResult<Option<SolveResult>> {
     let s_diff = simplify(arena, diff, budget)?.final_expr;
+
+    if let Some(abs_res) = try_solve_abs_equations(arena, s_diff, var, budget)? {
+        return Ok(Some(abs_res));
+    }
+    if let Some(rad_res) = try_solve_radical_equations(arena, s_diff, var, budget)? {
+        return Ok(Some(rad_res));
+    }
+
     let terms = match arena.node(s_diff).clone() {
         ExprNode::Add(ts) => ts,
         _ => vec![s_diff],
@@ -1651,4 +1662,636 @@ pub fn solve_system_2x2(
     Err(QedxError::DomainError(
         "2x2 system could not be reduced to a solvable univariate equation",
     ))
+}
+
+fn verify_root_satisfies(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    var: SymId,
+    root: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<bool> {
+    let sub = substitute(arena, expr, var, root, budget)?;
+    if let Ok(g) = simplify_identities(arena, sub, budget)
+        && matches!(arena.node(g.final_expr), ExprNode::Rat(r) if r.is_zero())
+    {
+        return Ok(true);
+    }
+    let Some(r_f64) = eval_expr_f64(arena, root, &[]) else {
+        return Ok(false);
+    };
+    let Some(val) = eval_expr_f64(arena, expr, &[(var, r_f64)]) else {
+        return Ok(false);
+    };
+    Ok(val.abs() < 1e-9)
+}
+
+fn check_expr_nonneg_at(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    var: SymId,
+    root: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<bool> {
+    let sub = substitute(arena, expr, var, root, budget)?;
+    if let Ok(g) = simplify_identities(arena, sub, budget)
+        && let ExprNode::Rat(r) = arena.node(g.final_expr)
+    {
+        return Ok(!r.is_neg());
+    }
+    let Some(r_f64) = eval_expr_f64(arena, root, &[]) else {
+        return Ok(false);
+    };
+    let Some(val) = eval_expr_f64(arena, expr, &[(var, r_f64)]) else {
+        return Ok(false);
+    };
+    Ok(val >= -1e-10)
+}
+
+fn sort_and_dedup_candidate_roots(arena: &ExprArena, roots: Vec<ExprId>) -> Vec<ExprId> {
+    let mut out: Vec<ExprId> = Vec::new();
+    for r in roots {
+        if out.contains(&r) {
+            continue;
+        }
+        if let Some(rf) = eval_expr_f64(arena, r, &[])
+            && out
+                .iter()
+                .filter_map(|&e| eval_expr_f64(arena, e, &[]))
+                .any(|ef| (ef - rf).abs() < 1e-11)
+        {
+            continue;
+        }
+        out.push(r);
+    }
+    out.sort_by(|&a, &b| {
+        match (arena.node(a), arena.node(b)) {
+            (ExprNode::Rat(ra), ExprNode::Rat(rb)) => ra.cmp(rb),
+            _ => {
+                let fa = eval_expr_f64(arena, a, &[]).unwrap_or(0.0);
+                let fb = eval_expr_f64(arena, b, &[]).unwrap_or(0.0);
+                fa.partial_cmp(&fb).unwrap_or(Ordering::Equal)
+            }
+        }
+    });
+    out
+}
+
+fn extract_scaled_unary_linear(
+    arena: &ExprArena,
+    term: ExprId,
+    target_op: UnaryOp,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<(ExactRat, ExprId)>> {
+    match arena.node(term) {
+        ExprNode::Unary(op, inner) if *op == target_op => {
+            if let Some((a, _)) = extract_linear_rat(arena, *inner, var, budget)?
+                && !a.is_zero()
+            {
+                return Ok(Some((ExactRat::one(), *inner)));
+            }
+            Ok(None)
+        }
+        ExprNode::Mul(fs) if fs.len() == 2 => {
+            if let (ExprNode::Rat(r), ExprNode::Unary(op, inner)) =
+                (arena.node(fs[0]), arena.node(fs[1]))
+                && *op == target_op
+                && !r.is_zero()
+                && let Some((a, _)) = extract_linear_rat(arena, *inner, var, budget)?
+                && !a.is_zero()
+            {
+                return Ok(Some((r.clone(), *inner)));
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn try_solve_abs_equations(
+    arena: &mut ExprArena,
+    s_diff: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<SolveResult>> {
+    let terms = match arena.node(s_diff).clone() {
+        ExprNode::Add(ts) => ts,
+        _ => vec![s_diff],
+    };
+    let mut abs_terms: Vec<(ExactRat, ExprId)> = Vec::new();
+    let mut poly_terms: Vec<ExprId> = Vec::new();
+    for t in terms {
+        if let Some(pair) = extract_scaled_unary_linear(arena, t, UnaryOp::Abs, var, budget)? {
+            abs_terms.push(pair);
+        } else if let Some(p) = UniPoly::from_expr(arena, t, var, budget)?
+            && p.degree() <= 1
+        {
+            poly_terms.push(t);
+        } else {
+            return Ok(None);
+        }
+    }
+    if abs_terms.is_empty() || abs_terms.len() > 2 {
+        return Ok(None);
+    }
+
+    let zero_e = arena.int(0, budget)?;
+    let poly_sum = if poly_terms.is_empty() {
+        zero_e
+    } else {
+        let sum = arena.add(poly_terms, budget)?;
+        simplify(arena, sum, budget)?.final_expr
+    };
+
+    if abs_terms.len() == 2 {
+        if !matches!(arena.node(poly_sum), ExprNode::Rat(r) if r.is_zero()) {
+            return Ok(None);
+        }
+        let (k1, l1) = (&abs_terms[0].0, abs_terms[0].1);
+        let (k2, l2) = (&abs_terms[1].0, abs_terms[1].1);
+        let k1_neg = k1.is_neg();
+        let k2_neg = k2.is_neg();
+        if k1_neg == k2_neg {
+            // Same sign: k1*|L1| + k2*|L2| = 0 only when L1 == 0 AND L2 == 0
+            let r1 = solve_equation(arena, l1, zero_e, var, QuadMethod::QuadraticFormula, budget)?;
+            let mut valid = Vec::new();
+            if let EquationSolution::Roots(rs) = r1.solution {
+                for r in rs {
+                    if verify_root_satisfies(arena, s_diff, var, r, budget)? {
+                        valid.push(r);
+                    }
+                }
+            }
+            let final_roots = sort_and_dedup_candidate_roots(arena, valid);
+            return Ok(Some(SolveResult {
+                solution: if final_roots.is_empty() {
+                    EquationSolution::NoRealSolution
+                } else {
+                    EquationSolution::Roots(final_roots)
+                },
+                steps: vec![SolveStep {
+                    rule: "AbsZeroSum",
+                    description: String::from("sum of non-negative terms is zero only when both vanish"),
+                    expr: None,
+                }],
+                method_used: "nonlinear_abs_pair",
+            }));
+        }
+        let abs_k1 = arena.rat(k1.abs(budget)?, budget)?;
+        let abs_k2 = arena.rat(k2.abs(budget)?, budget)?;
+        let scaled1 = arena.mul(vec![abs_k1, l1], budget)?;
+        let scaled2 = arena.mul(vec![abs_k2, l2], budget)?;
+        let mut cands = Vec::new();
+        for branch_eq in [
+            arena.sub(scaled1, scaled2, budget)?,
+            arena.add(vec![scaled1, scaled2], budget)?,
+        ] {
+            if let Ok(res) = solve_equation(
+                arena,
+                branch_eq,
+                zero_e,
+                var,
+                QuadMethod::QuadraticFormula,
+                budget,
+            ) && let EquationSolution::Roots(rs) = res.solution
+            {
+                cands.extend(rs);
+            }
+        }
+        let mut valid = Vec::new();
+        for r in cands {
+            if verify_root_satisfies(arena, s_diff, var, r, budget)? {
+                valid.push(r);
+            }
+        }
+        let final_roots = sort_and_dedup_candidate_roots(arena, valid);
+        return Ok(Some(SolveResult {
+            solution: if final_roots.is_empty() {
+                EquationSolution::NoRealSolution
+            } else {
+                EquationSolution::Roots(final_roots)
+            },
+            steps: vec![SolveStep {
+                rule: "SplitAbsPair",
+                description: String::from("split |A| = |B| into A = B and A = -B"),
+                expr: None,
+            }],
+            method_used: "nonlinear_abs_pair",
+        }));
+    }
+
+    // abs_terms.len() == 1: k * |L1| + poly_sum = 0 -> |L1| = -poly_sum / k
+    if !arena.free_vars(poly_sum).contains(&var) {
+        return Ok(None);
+    }
+    let (k1, l1) = (&abs_terms[0].0, abs_terms[0].1);
+    let neg_poly = arena.neg(poly_sum, budget)?;
+    let k1_e = arena.rat(k1.clone(), budget)?;
+    let rhs_expr = arena.div(neg_poly, k1_e, budget)?;
+    let mut cands = Vec::new();
+    for branch_eq in [
+        arena.sub(l1, rhs_expr, budget)?,
+        arena.add(vec![l1, rhs_expr], budget)?,
+    ] {
+        if let Ok(res) = solve_equation(
+            arena,
+            branch_eq,
+            zero_e,
+            var,
+            QuadMethod::QuadraticFormula,
+            budget,
+        ) && let EquationSolution::Roots(rs) = res.solution
+        {
+            cands.extend(rs);
+        }
+    }
+    let mut valid = Vec::new();
+    for r in cands {
+        if check_expr_nonneg_at(arena, rhs_expr, var, r, budget)?
+            && verify_root_satisfies(arena, s_diff, var, r, budget)?
+        {
+            valid.push(r);
+        }
+    }
+    let final_roots = sort_and_dedup_candidate_roots(arena, valid);
+    Ok(Some(SolveResult {
+        solution: if final_roots.is_empty() {
+            EquationSolution::NoRealSolution
+        } else {
+            EquationSolution::Roots(final_roots)
+        },
+        steps: vec![SolveStep {
+            rule: "SplitAbsLinear",
+            description: String::from("split |L| = R(x) into branches and verify R(x) >= 0"),
+            expr: None,
+        }],
+        method_used: "nonlinear_abs_linear",
+    }))
+}
+
+fn try_solve_radical_equations(
+    arena: &mut ExprArena,
+    s_diff: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<SolveResult>> {
+    let terms = match arena.node(s_diff).clone() {
+        ExprNode::Add(ts) => ts,
+        _ => vec![s_diff],
+    };
+    let mut rad_terms: Vec<(ExactRat, ExprId)> = Vec::new();
+    let mut poly_terms: Vec<ExprId> = Vec::new();
+    for t in terms {
+        if let Some(pair) = extract_scaled_unary_linear(arena, t, UnaryOp::Sqrt, var, budget)? {
+            rad_terms.push(pair);
+        } else if let Some(p) = UniPoly::from_expr(arena, t, var, budget)?
+            && p.degree() <= 1
+        {
+            poly_terms.push(t);
+        } else {
+            return Ok(None);
+        }
+    }
+    if rad_terms.is_empty() || rad_terms.len() > 2 {
+        return Ok(None);
+    }
+
+    let zero_e = arena.int(0, budget)?;
+    let poly_sum = if poly_terms.is_empty() {
+        zero_e
+    } else {
+        let sum = arena.add(poly_terms, budget)?;
+        simplify(arena, sum, budget)?.final_expr
+    };
+
+    if rad_terms.len() == 1 {
+        if !arena.free_vars(poly_sum).contains(&var) {
+            return Ok(None);
+        }
+        let (c1, l1) = (&rad_terms[0].0, rad_terms[0].1);
+        let c1_sq = arena.rat(c1.mul(c1, budget)?, budget)?;
+        let lhs_sq = arena.mul(vec![c1_sq, l1], budget)?;
+        let two = arena.int(2, budget)?;
+        let rhs_sq = arena.pow(poly_sum, two, budget)?;
+        let poly_eq = arena.sub(lhs_sq, rhs_sq, budget)?;
+        let solved = solve_equation(
+            arena,
+            poly_eq,
+            zero_e,
+            var,
+            QuadMethod::QuadraticFormula,
+            budget,
+        )?;
+        let mut valid = Vec::new();
+        if let EquationSolution::Roots(rs) = solved.solution {
+            for r in rs {
+                if check_expr_nonneg_at(arena, l1, var, r, budget)?
+                    && verify_root_satisfies(arena, s_diff, var, r, budget)?
+                {
+                    valid.push(r);
+                }
+            }
+        }
+        let final_roots = sort_and_dedup_candidate_roots(arena, valid);
+        return Ok(Some(SolveResult {
+            solution: if final_roots.is_empty() {
+                EquationSolution::NoRealSolution
+            } else {
+                EquationSolution::Roots(final_roots)
+            },
+            steps: vec![SolveStep {
+                rule: "SquareRadicalAndFilter",
+                description: String::from("isolate sqrt(L1), square both sides, and reject extraneous roots"),
+                expr: None,
+            }],
+            method_used: "nonlinear_sqrt_linear",
+        }));
+    }
+
+    // Two linear radicals + constant c0: c1*sqrt(L1) + c2*sqrt(L2) + c0 = 0
+    let ExprNode::Rat(c0) = arena.node(poly_sum).clone() else {
+        return Ok(None);
+    };
+    let (c1, l1) = (&rad_terms[0].0, rad_terms[0].1);
+    let (c2, l2) = (&rad_terms[1].0, rad_terms[1].1);
+
+    let c1_sq_e = arena.rat(c1.mul(c1, budget)?, budget)?;
+    let c2_sq_e = arena.rat(c2.mul(c2, budget)?, budget)?;
+    let c0_sq_e = arena.rat(c0.mul(&c0, budget)?, budget)?;
+
+    let term1 = arena.mul(vec![c1_sq_e, l1], budget)?;
+    let term2 = arena.mul(vec![c2_sq_e, l2], budget)?;
+    let d1 = arena.sub(term1, term2, budget)?;
+    let poly_a = arena.sub(d1, c0_sq_e, budget)?;
+
+    let poly_eq = if c0.is_zero() {
+        poly_a
+    } else {
+        let two = arena.int(2, budget)?;
+        let four = arena.rat(ExactRat::from_i32(4), budget)?;
+        let a_sq = arena.pow(poly_a, two, budget)?;
+        let c0_c2_sq = arena.rat(
+            c0.mul(&c0, budget)?.mul(&c2.mul(c2, budget)?, budget)?,
+            budget,
+        )?;
+        let rhs_sq = arena.mul(vec![four, c0_c2_sq, l2], budget)?;
+        arena.sub(a_sq, rhs_sq, budget)?
+    };
+
+    let solved = solve_equation(
+        arena,
+        poly_eq,
+        zero_e,
+        var,
+        QuadMethod::QuadraticFormula,
+        budget,
+    )?;
+    let mut valid = Vec::new();
+    if let EquationSolution::Roots(rs) = solved.solution {
+        for r in rs {
+            if check_expr_nonneg_at(arena, l1, var, r, budget)?
+                && check_expr_nonneg_at(arena, l2, var, r, budget)?
+                && verify_root_satisfies(arena, s_diff, var, r, budget)?
+            {
+                valid.push(r);
+            }
+        }
+    }
+    let final_roots = sort_and_dedup_candidate_roots(arena, valid);
+    Ok(Some(SolveResult {
+        solution: if final_roots.is_empty() {
+            EquationSolution::NoRealSolution
+        } else {
+            EquationSolution::Roots(final_roots)
+        },
+        steps: vec![SolveStep {
+            rule: "DoubleSquareTwoRadicals",
+            description: String::from("square twice to eliminate two radicals and verify domain + original equation"),
+            expr: None,
+        }],
+        method_used: "nonlinear_two_radicals",
+    }))
+}
+
+fn classify_term_degree_in(
+    arena: &mut ExprArena,
+    term: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<(u8, ExprId)>> {
+    if !arena.free_vars(term).contains(&var) {
+        return Ok(Some((0, term)));
+    }
+    match arena.node(term).clone() {
+        ExprNode::Var(s) if s == var => Ok(Some((1, arena.int(1, budget)?))),
+        ExprNode::Pow(b, e) if matches!(arena.node(b), ExprNode::Var(s) if *s == var) => {
+            if let ExprNode::Rat(er) = arena.node(e)
+                && er.is_int()
+                && let Some(ei) = er.num().to_i64()
+                && (1..=2).contains(&ei)
+            {
+                return Ok(Some((ei as u8, arena.int(1, budget)?)));
+            }
+            Ok(None)
+        }
+        ExprNode::Unary(UnaryOp::Neg, inner) => {
+            let Some((deg, c)) = classify_term_degree_in(arena, inner, var, budget)? else {
+                return Ok(None);
+            };
+            Ok(Some((deg, arena.neg(c, budget)?)))
+        }
+        ExprNode::Mul(fs) => {
+            let mut deg: u8 = 0;
+            let mut coeffs = Vec::new();
+            for f in fs {
+                if !arena.free_vars(f).contains(&var) {
+                    coeffs.push(f);
+                    continue;
+                }
+                match arena.node(f).clone() {
+                    ExprNode::Var(s) if s == var => {
+                        deg = deg.saturating_add(1);
+                    }
+                    ExprNode::Pow(b, e) if matches!(arena.node(b), ExprNode::Var(s) if *s == var) => {
+                        if let ExprNode::Rat(er) = arena.node(e)
+                            && er.is_int()
+                            && let Some(ei) = er.num().to_i64()
+                            && (1..=2).contains(&ei)
+                        {
+                            deg = deg.saturating_add(ei as u8);
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+                if deg > 2 {
+                    return Ok(None);
+                }
+            }
+            let c_expr = if coeffs.is_empty() {
+                arena.int(1, budget)?
+            } else {
+                arena.mul(coeffs, budget)?
+            };
+            Ok(Some((deg, c_expr)))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn try_solve_parametric(
+    arena: &mut ExprArena,
+    diff: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Option<SolveResult>> {
+    let expanded = expand_expr(arena, diff, budget)?;
+    let terms = match arena.node(expanded).clone() {
+        ExprNode::Add(ts) => ts,
+        _ => vec![expanded],
+    };
+    let mut t0 = Vec::new();
+    let mut t1 = Vec::new();
+    let mut t2 = Vec::new();
+    for t in terms {
+        let Some((deg, c)) = classify_term_degree_in(arena, t, var, budget)? else {
+            return Ok(None);
+        };
+        match deg {
+            0 => t0.push(c),
+            1 => t1.push(c),
+            2 => t2.push(c),
+            _ => return Ok(None),
+        }
+    }
+    let zero_e = arena.int(0, budget)?;
+    let c0_raw = if t0.is_empty() { zero_e } else { arena.add(t0, budget)? };
+    let c1_raw = if t1.is_empty() { zero_e } else { arena.add(t1, budget)? };
+    let c2_raw = if t2.is_empty() { zero_e } else { arena.add(t2, budget)? };
+    let c0 = simplify_identities(arena, c0_raw, budget)?.final_expr;
+    let c1 = simplify_identities(arena, c1_raw, budget)?.final_expr;
+    let c2 = simplify_identities(arena, c2_raw, budget)?.final_expr;
+
+    let is_rat_zero = |a: &ExprArena, e: ExprId| matches!(a.node(e), ExprNode::Rat(r) if r.is_zero());
+
+    if is_rat_zero(arena, c2) {
+        if is_rat_zero(arena, c1) {
+            if is_rat_zero(arena, c0) {
+                return Ok(Some(SolveResult {
+                    solution: EquationSolution::AllReals,
+                    steps: vec![SolveStep {
+                        rule: "ParametricIdentity",
+                        description: String::from("parametric equation reduces to 0 = 0"),
+                        expr: None,
+                    }],
+                    method_used: "parametric_linear",
+                }));
+            }
+            if matches!(arena.node(c0), ExprNode::Rat(_)) {
+                return Ok(Some(SolveResult {
+                    solution: EquationSolution::NoRealSolution,
+                    steps: vec![SolveStep {
+                        rule: "ParametricContradiction",
+                        description: String::from("non-zero constant equals zero"),
+                        expr: None,
+                    }],
+                    method_used: "parametric_linear",
+                }));
+            }
+            return Ok(None);
+        }
+        let neg_c0 = arena.neg(c0, budget)?;
+        let raw_root = arena.div(neg_c0, c1, budget)?;
+        let root = simplify_identities(arena, raw_root, budget)?.final_expr;
+        return Ok(Some(SolveResult {
+            solution: EquationSolution::Roots(vec![root]),
+            steps: vec![SolveStep {
+                rule: "ParametricLinear",
+                description: format!("solve parametric linear equation for {}", arena.sym_name(var)),
+                expr: Some(root),
+            }],
+            method_used: "parametric_linear",
+        }));
+    }
+
+    if is_rat_zero(arena, c1) {
+        let neg_c0 = arena.neg(c0, budget)?;
+        let raw_rhs = arena.div(neg_c0, c2, budget)?;
+        let rhs_sq = simplify_identities(arena, raw_rhs, budget)?.final_expr;
+        let sq_root = match arena.node(rhs_sq).clone() {
+            ExprNode::Pow(base, exp)
+                if matches!(arena.node(exp), ExprNode::Rat(r) if *r == ExactRat::from_i32(2)) =>
+            {
+                base
+            }
+            _ => arena.unary(UnaryOp::Sqrt, rhs_sq, budget)?,
+        };
+        let raw_neg_r = arena.neg(sq_root, budget)?;
+        let neg_r = simplify_identities(arena, raw_neg_r, budget)?.final_expr;
+        let pos_r = simplify_identities(arena, sq_root, budget)?.final_expr;
+        let roots = if neg_r == pos_r {
+            vec![pos_r]
+        } else {
+            vec![neg_r, pos_r]
+        };
+        return Ok(Some(SolveResult {
+            solution: EquationSolution::Roots(roots),
+            steps: vec![SolveStep {
+                rule: "ParametricPureQuadratic",
+                description: String::from("isolate squared variable and take symbolic square roots"),
+                expr: None,
+            }],
+            method_used: "parametric_quadratic",
+        }));
+    }
+
+    // Discriminant c1^2 - 4*c2*c0
+    let two = arena.int(2, budget)?;
+    let four = arena.int(4, budget)?;
+    let c1_sq = arena.pow(c1, two, budget)?;
+    let four_c2_c0 = arena.mul(vec![four, c2, c0], budget)?;
+    let raw_disc = arena.sub(c1_sq, four_c2_c0, budget)?;
+    let disc = simplify_identities(arena, raw_disc, budget)?.final_expr;
+    let two_c2 = arena.mul(vec![two, c2], budget)?;
+    let neg_c1 = arena.neg(c1, budget)?;
+
+    if is_rat_zero(arena, disc) {
+        let raw_r = arena.div(neg_c1, two_c2, budget)?;
+        let r = simplify_identities(arena, raw_r, budget)?.final_expr;
+        return Ok(Some(SolveResult {
+            solution: EquationSolution::Roots(vec![r]),
+            steps: vec![SolveStep {
+                rule: "ParametricQuadraticFormula",
+                description: String::from("discriminant vanishes; repeated symbolic root"),
+                expr: Some(r),
+            }],
+            method_used: "parametric_quadratic",
+        }));
+    }
+
+    let sqrt_disc = match arena.node(disc).clone() {
+        ExprNode::Pow(base, exp)
+            if matches!(arena.node(exp), ExprNode::Rat(r) if *r == ExactRat::from_i32(2)) =>
+        {
+            base
+        }
+        _ => arena.unary(UnaryOp::Sqrt, disc, budget)?,
+    };
+    let num1 = arena.sub(neg_c1, sqrt_disc, budget)?;
+    let num2 = arena.add(vec![neg_c1, sqrt_disc], budget)?;
+    let raw_r1 = arena.div(num1, two_c2, budget)?;
+    let raw_r2 = arena.div(num2, two_c2, budget)?;
+    let r1 = simplify_identities(arena, raw_r1, budget)?.final_expr;
+    let r2 = simplify_identities(arena, raw_r2, budget)?.final_expr;
+    Ok(Some(SolveResult {
+        solution: EquationSolution::Roots(vec![r1, r2]),
+        steps: vec![SolveStep {
+            rule: "ParametricQuadraticFormula",
+            description: String::from("apply symbolic quadratic formula"),
+            expr: None,
+        }],
+        method_used: "parametric_quadratic",
+    }))
 }
