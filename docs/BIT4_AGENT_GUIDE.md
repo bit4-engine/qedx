@@ -1,6 +1,11 @@
 # Bit4 Agent Guide: `qedx` STEM Verification, Dataset Synthesis (`qedx-gen v2`), and Layer-B PRM Filtering
 
-This handbook is written for the **Bit4** model-training and RLVR orchestration agent. It documents the exact CLI commands, Python C-ABI bindings, JSONL/streaming schemas, Process Reward Model (PRM) scoring rules, and closed-loop hard-example mining interfaces provided by `qedx v0.5`.
+This handbook is written for the **Bit4** model-training and RLVR orchestration agent. It documents the exact CLI commands, Python C-ABI bindings, JSONL/streaming schemas, Process Reward Model (PRM) scoring rules, and closed-loop hard-example mining interfaces provided by `qedx v0.7.0`.
+
+> **What's New in `qedx v0.7.0` for Bit4**
+> - **StepGraph Cleanup (`4b7361b`, `a9808f5`):** Eliminated redundant AST micro-steps, fixed negative/reciprocal/nested fraction formatting, and expanded fast-skipped derivation steps for cleaner `DirectCoT` traces.
+> - **Phase 1–2 CAS Expansion (`2ffae50`, `f1bdf84`):** Added `n!`, `|x|`, `i^k`, `log10`/`log2`/`log(b,x)`, `sec`/`csc`/`cot`, `sinh`/`cosh`/`tanh`, `floor`/`ceil`/`round`/`sign`, `comb`/`perm`/`catalan`/`mod`, finite `sum`/`prod`; polynomial GCD cancellation (`UniPoly::gcd`), radical rationalization, `ln(a)-ln(b)` collapse, parametric/abs/two-radical `solve`, inverse-trig/hyperbolic/log `integrate`, and one-sided (`0+`/`0-`) & transcendental `limit`.
+> - **Phase 3–4 Stats, SVD/LSTSQ, 2D Hessian & `qedx-gen` v0.7 (`b2946cf`, `3836a92`):** Added `#![no_std]` `stats`/`linreg`/`erf`/`normal_cdf`, `svd`/`lstsq`, `hessian`/`critical2d`, new Python C-ABI bindings (`solve`, `integrate`, `limit`, `stats`, `linreg`, `matrix_op`), and 4 verified `v07_*` synthetic data families (`v07_combinatorics`, `v07_rational_gcd_radical`, `v07_stats_linreg`, `v07_limits_critical2d`).
 
 ---
 
@@ -29,6 +34,11 @@ import qedx
 assert qedx.is_equiv('(x+2)^2', 'x^2 + 4*x + 4')
 assert qedx.is_equiv_qty('216 km/h', '60 m/s')
 print(qedx.balance_reaction('MnO4^- + Fe^2+ + H^+ -> Mn^2+ + Fe^3+ + H2O'))
+print('solve:', qedx.solve('sqrt(x + 3) + sqrt(x) = 3', 'x'))
+print('limit:', qedx.limit('(1 + 1/x)^x', 'x', 'inf'))
+print('stats:', qedx.stats([2, 4, 4, 4, 5, 5, 7, 9])['mean'])
+print('linreg:', qedx.linreg([1, 2, 3, 4], [3, 5, 7, 9])['slope'])
+print('svd:', qedx.matrix_op('svd', '[[3, 0], [0, 4]]')['s'])
 "
 ```
 
@@ -51,15 +61,16 @@ In `domain = mixed` (`generate_one_v2`), families are sampled in the following p
 
 | Slice | Share | Families / Sub-generators |
 | --- | --- | --- |
-| Equivalence & Arithmetic | 16% | `equiv_frac_decimal`, `prime_cancel_ratio`, `distributive_mental`, `radical_exponent_norm`, `algebraic_equiv_judge`, `stepgraph_simplify`, `exact_frac_chain` |
-| Algebra & Equations | 15% | `poly_expand_factor`, `partial_fractions`, `factor_cancel_rational`, `linear_quadratic_cubic`, `complex_quadratic`, `nonlinear_elementary`, `inequality_interval` |
-| Calculus & Numerics | 11% | `diff_dense`, `integrate_dense`, `definite_integral`, `limit_lhopital`, `taylor_dense`, `numeric_simpson_roots` |
-| LinAlg, Number Theory & Proofs | 8% | `matrix_rref_solve`, `matrix_det_inv`, `matrix_eig_matmul`, `nt_crt_xgcd_dioph`, `combinatorics_prob`, `formal_proofs` |
-| Competition / MATH L4–L5 (`v0.6`) | 8% | `comp_vieta_symmetric`, `comp_telescoping_sum`, `comp_ineq_amgm_cs`, `comp_mod_chain`, `comp_deg4_sys2_ode2` (deg-4+, 2×2 nonlinear, 2nd-order ODE, gradient) |
-| Physics & Units (`v0.6`) | 16% | `phys_kinematics_energy`, `phys_thermo`, `phys_waves_optics`, `phys_fluids_em`, `phys_ode`, `phys_modern_vec` (3D Lorentz force, rotation, parallel/series circuits, relativity, photoelectric, Bohr), `phys_units_dense`, `phys_dimcheck` |
-| Chemistry (`v0.6`) | 14% | `chem_balance_dense`, `chem_stoich_dense`, `chem_ph_buffer_ksp`, `chem_thermo_kinetics`, `chem_advanced_v06` (ICE equilibrium, Arrhenius, Faraday electrolysis, SMILES Hill formula + IHD + molar mass) |
-| Cross-Domain Chains | 6% | `cross_chem_to_gas` (Stoich → Ideal Gas), Chemistry → Calorimetry, RLC → Complex Roots, Unit → Calculus → Force |
-| Adversarial & Negative Examples | 6% | `adv_distractor` (`unused:` trap quantities), unsolvable / `UnitMismatch` / empty solution sets, `adv_backtrack` (catch wrong step & recover), TIR error recovery |
+| Equivalence & Arithmetic | 14% | `equiv_frac_decimal`, `prime_cancel_ratio`, `distributive_mental`, `radical_exponent_norm`, `algebraic_equiv_judge`, `stepgraph_simplify`, `exact_frac_chain` |
+| Algebra & Equations | 14% | `poly_expand_factor`, `partial_fractions`, `factor_cancel_rational`, `linear_quadratic_cubic`, `complex_quadratic`, `nonlinear_elementary`, `inequality_interval` |
+| Calculus & Numerics | 10% | `diff_dense`, `integrate_dense`, `definite_integral`, `limit_lhopital`, `taylor_dense`, `numeric_simpson_roots` |
+| LinAlg, Number Theory & Proofs | 10% | `matrix_rref_solve`, `matrix_det_inv`, `matrix_eig_matmul`, `nt_crt_xgcd_dioph`, `combinatorics_prob`, `formal_proofs` |
+| Competition / MATH L4–L5 (`v0.6`) | 9% | `comp_vieta_symmetric`, `comp_telescoping_sum`, `comp_ineq_amgm_cs`, `comp_mod_chain`, `comp_deg4_sys2_ode2` (deg-4+, 2×2 nonlinear, 2nd-order ODE, gradient) |
+| v0.7 Combinatorics, Rational/Radical, Stats & 2D Calculus (`v0.7`) | 7% | `v07_combinatorics` (`comb`/`perm`/`catalan`/`binomial_prob`), `v07_rational_gcd_radical` (`UniPoly::gcd` cancellation, radical solve), `v07_stats_linreg` (descriptive stats, exact OLS), `v07_limits_critical2d` (one-sided/transcendental limits, 2D Hessian `critical2d`) |
+| Physics & Units (`v0.6`) | 14% | `phys_kinematics_energy`, `phys_thermo`, `phys_waves_optics`, `phys_fluids_em`, `phys_ode`, `phys_modern_vec` (3D Lorentz force, rotation, parallel/series circuits, relativity, photoelectric, Bohr), `phys_units_dense`, `phys_dimcheck` |
+| Chemistry (`v0.6`) | 12% | `chem_balance_dense`, `chem_stoich_dense`, `chem_ph_buffer_ksp`, `chem_thermo_kinetics`, `chem_advanced_v06` (ICE equilibrium, Arrhenius, Faraday electrolysis, SMILES Hill formula + IHD + molar mass) |
+| Cross-Domain Chains | 5% | `cross_chem_to_gas` (Stoich → Ideal Gas), Chemistry → Calorimetry, RLC → Complex Roots, Unit → Calculus → Force |
+| Adversarial & Negative Examples | 5% | `adv_distractor` (`unused:` trap quantities), unsolvable / `UnitMismatch` / empty solution sets, `adv_backtrack` (catch wrong step & recover), TIR error recovery |
 
 Curriculum profiles (`--curriculum`):
 
@@ -237,11 +248,17 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 | `balance_reaction` | `(rxn: str) -> str` | Balances neutral or ionic reactions via exact RREF (`MnO4^- + ...`), raises `ValueError` on unbalanceable input |
 | `diff` | `(expr: str, var: str = "x") -> str` | Exact symbolic derivative (`ParseMode::Lenient`) |
 | `grad` | `(expr: str, vars: str = "x,y") -> str` | Exact multivariate gradient `[df/dx, df/dy, ...]` |
-| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `lu(...)`, `qr(...)`, `fft(...)`, `cross(...)`, `relativity(...)`, `bohr(...)`, `smiles(...)`, `faraday(...)`, `convert(...)`, `balance(...)`, etc.) |
+| `solve` | `(eq: str, var: str = "x") -> str` | Symbolic & radical/abs/parametric equation solver |
+| `integrate` | `(expr: str, var: str = "x") -> str` | Symbolic indefinite integral (incl. inverse-trig, hyperbolic, `ln(x)`) |
+| `limit` | `(expr: str, var: str = "x", point: str = "0") -> str` | Two-sided, one-sided (`0+`, `0-`), and transcendental limits |
+| `stats` | `(values: list[float] \| str) -> dict` | Pure `no_std` summary statistics (`count`, `mean`, `median`, `q1`, `q3`, `min`, `max`, `variance_*`, `std_*`) |
+| `linreg` | `(xs: list[float] \| str, ys: list[float] \| str) -> dict` | Ordinary least-squares linear regression (`slope`, `intercept`, `r`, `r_squared`, `rmse`) |
+| `matrix_op` | `(op: str, matrix_a: str, extra_b: str = "") -> dict` | Matrix engine (`rref`, `det`, `inv`, `transpose`, `nullspace`, `eig`, `lu`, `qr`, `svd`, `lstsq`, `matmul`, `linsolve`) |
+| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `lu(...)`, `qr(...)`, `svd(...)`, `lstsq(...)`, `fft(...)`, `factorial`/`comb`/`perm`/`catalan`/`mod`, `sum`/`prod`, `stats`/`linreg`/`erf`/`normal_cdf`, `hessian`/`critical2d`, `limit(..., 0+)`, `cross(...)`, `relativity(...)`, `bohr(...)`, `smiles(...)`, `faraday(...)`, `convert(...)`, `balance(...)`, etc.) |
 | `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed") -> list[dict]` | In-memory batch synthesis using `qedx-gen` |
 | `generate_stream` | `(out_dir, target_tokens=10M, shard_tokens=5M, ...) -> dict` | Parallel `O(1)` RAM `.zst` shard streaming directly from Python (returns manifest metrics) |
 | `filter_dataset` | `(input_path, out_pass, out_reject=None, min_prm=0.85, ...) -> dict` | Layer-B `.jsonl[.zst]` verification & PRM filtering directly from Python |
-| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0) -> list[dict]` | Online Hard-Example Mining (including `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`, `"lorentz"`, `"rotation"`, `"circuits"`, `"relativity"`, `"photoelectric"`, `"bohr"`, `"smiles"`, `"ice"`, `"arrhenius"`, `"faraday"`) |
+| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0) -> list[dict]` | Online Hard-Example Mining (including `"combinatorics"`, `"stats"`, `"linreg"`, `"critical2d"`, `"radical"`, `"v07"`, `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`, `"lorentz"`, `"rotation"`, `"circuits"`, `"relativity"`, `"photoelectric"`, `"bohr"`, `"smiles"`, `"ice"`, `"arrhenius"`, `"faraday"`) |
 
 ### 4.2 PRM Scoring Contract (`score_prm`)
 
@@ -329,7 +346,12 @@ When evaluating tool-using Bit4 rollouts, pass `<c>` commands sequentially (or s
 
 ```bash
 ./target/release/qedx-cli tir "a := 4; solve(x^2 - a*x + 3 = 0, x); convert(216, km/h, m/s); balance(Fe + O2 -> Fe2O3)"
+
+# v0.7 TIR commands: combinatorics, finite sums, stats/OLS, SVD/LSTSQ, one-sided limit & 2D critical points
+./target/release/qedx-cli tir "comb(10, 3); sum(k^2, k, 1, 10); stats(2, 4, 4, 4, 5, 5, 7, 9); linreg([1, 2, 3, 4], [3, 5, 7, 9]); svd([[3, 0], [0, 4]]); lstsq([[1, 1], [1, 2], [1, 3]], [2, 3, 4]); limit(1/x, x, 0+); critical2d(x^3 - 3*x + y^2, x, y)"
 ```
+
+Direct CLI subcommands added in `v0.7.0` include `factorial|comb|perm|catalan`, `sum|prod`, `stats|linreg`, `critical2d`, `matrix svd`, and `matrix lstsq`.
 
 Structured errors are returned cleanly inside `<err code="...">...</err>` (never crashing or hallucinating), enabling Bit4 to self-correct inside `<c>` error-recovery episodes.
 
