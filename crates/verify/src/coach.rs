@@ -4,7 +4,7 @@ use alloc::string::{String, ToString};
 use qedx_core::Budget;
 
 use crate::equiv::{QtyTolerance, is_equiv_qty_str, is_equiv_str, strip_answer_wrappers};
-use crate::prm::{PrmErrorKind, score_chem_reaction_step, score_math_steps};
+use crate::prm::{PrmErrorKind, score_chem_reaction_step, score_math_steps_grounded};
 
 #[derive(Debug, Clone)]
 pub struct CoachInput<'a> {
@@ -54,7 +54,12 @@ pub fn diagnose_and_coach(input: &CoachInput<'_>, budget: &mut Budget) -> CoachR
 
     let outcome_ok = check_outcome_ok(input, model_clean, ref_clean, budget);
     let prm = if input.steps.len() >= 2 {
-        Some(score_math_steps(input.steps, budget))
+        Some(score_math_steps_grounded(
+            input.steps,
+            Some(input.problem_prompt),
+            Some(ref_clean),
+            budget,
+        ))
     } else {
         None
     };

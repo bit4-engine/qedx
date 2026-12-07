@@ -284,24 +284,70 @@ pub fn is_equiv_str_with_options(
     seed: u64,
     budget: &mut Budget,
 ) -> EquivResult {
-    let a_clean = strip_answer_wrappers(lhs);
-    let b_clean = strip_answer_wrappers(rhs);
+    let a_owned = clean_answer_str(lhs);
+    let b_owned = clean_answer_str(rhs);
+    let a_clean = a_owned.as_str();
+    let b_clean = b_owned.as_str();
 
+    // 1. Semicolon-separated multi-record outputs (e.g. critical points, eigenvalues)
+    if let Some(res) = try_compare_semicolon_records(a_clean, b_clean, mode, seed, budget) {
+        return res;
+    }
+
+    // 2. Modular congruences (e.g. "17 (mod 23)" vs "40 (mod 23)")
+    if let Some(res) = try_compare_mod_congruence(a_clean, b_clean, mode, seed, budget) {
+        return res;
+    }
+
+    // 3. Chemistry reactions ("2 H2 + O2 -> 2 H2O")
+    if let Some(res) = try_compare_chem_reaction(a_clean, b_clean) {
+        return res;
+    }
+
+    // 4. Interval unions ("(-inf, -2) U (2, inf)")
+    if let Some(res) = try_compare_interval_unions(a_clean, b_clean, mode, seed, budget) {
+        return res;
+    }
+
+    // 5. Solution sets / tuple sets ("(3, 5), (5, 3)" or "x = 1, 2")
     if let (Some(a_set), Some(b_set)) = (split_solution_set(a_clean), split_solution_set(b_clean)) {
+        if a_set.iter().any(|x| x.starts_with('(') || x.starts_with('[') || x.contains(':'))
+            || b_set.iter().any(|x| x.starts_with('(') || x.starts_with('[') || x.contains(':'))
+        {
+            return compare_structured_sets(&a_set, &b_set, mode, seed, budget);
+        }
         return compare_solution_sets(&a_set, &b_set, budget);
     }
 
-    let mut arena = ExprArena::new();
-    let ea = match parse_expr(a_clean, ParseMode::Lenient, &mut arena, budget) {
-        Ok(id) => id,
-        Err(err) => return EquivResult::no("parse", format!("LHS parse error: {err}")),
-    };
-    let eb = match parse_expr(b_clean, ParseMode::Lenient, &mut arena, budget) {
-        Ok(id) => id,
-        Err(err) => return EquivResult::no("parse", format!("RHS parse error: {err}")),
-    };
+    // 6. Vectors, matrices, intervals, and coordinate tuples (with optional trailing unit)
+    if let Some(res) = try_compare_delimited(a_clean, b_clean, mode, seed, budget) {
+        return res;
+    }
 
-    is_equiv_expr_with_options(&mut arena, ea, eb, mode, seed, budget)
+    // 7. Unit quantities (e.g. "325/2 (= 162.5) m/s" vs "162.5 m/s", "1000 m" vs "1 km")
+    if should_try_unit_qty(a_clean, b_clean, budget) {
+        let qty_res = is_equiv_qty_str(a_clean, b_clean, QtyTolerance::exact(), budget);
+        if qty_res.equivalent || matches!(qty_res.status, EquivStatus::NotEquivalent(_)) {
+            return qty_res;
+        }
+    }
+
+    // 8. Standard symbolic + Schwartz-Zippel equivalence
+    let mut arena = ExprArena::new();
+    let ea = parse_expr(&normalize_inf_tokens(a_clean), ParseMode::Lenient, &mut arena, budget);
+    let eb = parse_expr(&normalize_inf_tokens(b_clean), ParseMode::Lenient, &mut arena, budget);
+    match (ea, eb) {
+        (Ok(id_a), Ok(id_b)) => is_equiv_expr_with_options(&mut arena, id_a, id_b, mode, seed, budget),
+        (Err(err_a), Err(_)) => {
+            if let Some(res) = try_compare_structured_text_or_kv(a_clean, b_clean, mode, seed, budget) {
+                res
+            } else {
+                EquivResult::no("parse", format!("LHS parse error: {err_a}"))
+            }
+        }
+        (Err(err), _) => EquivResult::no("parse", format!("LHS parse error: {err}")),
+        (_, Err(err)) => EquivResult::no("parse", format!("RHS parse error: {err}")),
+    }
 }
 
 fn contains_imag_i(arena: &ExprArena, id: ExprId) -> bool {
@@ -427,8 +473,10 @@ pub fn is_equiv_qty_str(
     tol: QtyTolerance,
     budget: &mut Budget,
 ) -> EquivResult {
-    let (a_val_s, a_unit_s) = split_value_and_unit(strip_answer_wrappers(lhs));
-    let (b_val_s, b_unit_s) = split_value_and_unit(strip_answer_wrappers(rhs));
+    let a_owned = clean_answer_str(lhs);
+    let b_owned = clean_answer_str(rhs);
+    let (a_val_s, a_unit_s) = split_value_and_unit(&a_owned);
+    let (b_val_s, b_unit_s) = split_value_and_unit(&b_owned);
 
     let ua = match lookup_unit(a_unit_s, budget) {
         Ok(u) => u,
@@ -564,13 +612,605 @@ fn split_solution_set(s: &str) -> Option<Vec<&str>> {
         inner = r.trim();
     }
 
-    if inner.contains(',') {
-        let items: Vec<&str> = inner.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
-        if items.len() > 1 {
-            return Some(items);
+    let items = split_top_level(inner, ',');
+    if items.len() > 1 {
+        return Some(items);
+    }
+    None
+}
+
+fn clean_answer_str(s: &str) -> String {
+    let stripped = strip_answer_wrappers(s);
+    strip_parenthetical_approx(stripped)
+}
+
+fn strip_parenthetical_approx(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'('
+            && let Some(end) = find_matching_paren(s, i)
+        {
+            let inner = s[i + 1..end].trim();
+            let lower = inner.to_ascii_lowercase();
+            let is_approx = inner.starts_with('=')
+                || inner.starts_with('~')
+                || inner.starts_with('≈')
+                || lower == "exact"
+                || lower.starts_with("exact ")
+                || lower.starts_with("exact:")
+                || lower == "approx"
+                || lower.starts_with("approx ")
+                || lower.starts_with("approx:")
+                || lower.starts_with("approx.");
+            if is_approx {
+                let tail_has_space = bytes
+                    .get(end + 1)
+                    .is_some_and(|b| b.is_ascii_whitespace());
+                if out.ends_with(char::is_whitespace) && (tail_has_space || end + 1 >= bytes.len()) {
+                    while out.ends_with(char::is_whitespace) {
+                        out.pop();
+                    }
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    String::from(out.trim())
+}
+
+fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (rel, ch) in s[open_idx..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open_idx + rel);
+                }
+            }
+            _ => {}
         }
     }
     None
+}
+
+fn split_top_level(s: &str, delim: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut p = 0i32;
+    let mut b = 0i32;
+    let mut c = 0i32;
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => p += 1,
+            ')' => p = p.saturating_sub(1),
+            '[' => b += 1,
+            ']' => b = b.saturating_sub(1),
+            '{' => c += 1,
+            '}' => c = c.saturating_sub(1),
+            _ if ch == delim && p == 0 && b == 0 && c == 0 => {
+                let seg = s[start..idx].trim();
+                if !seg.is_empty() {
+                    out.push(seg);
+                }
+                start = idx + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn find_top_level_char(s: &str, target: char) -> Option<usize> {
+    let mut p = 0i32;
+    let mut b = 0i32;
+    let mut c = 0i32;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => p += 1,
+            ')' => p = p.saturating_sub(1),
+            '[' => b += 1,
+            ']' => b = b.saturating_sub(1),
+            '{' => c += 1,
+            '}' => c = c.saturating_sub(1),
+            _ if ch == target && p == 0 && b == 0 && c == 0 => return Some(idx),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_str_delim<'a>(s: &'a str, delims: &[&str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut p = 0i32;
+    let mut b = 0i32;
+    let mut c = 0i32;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < s.len() {
+        let rest = &s[i..];
+        if p == 0 && b == 0 && c == 0
+            && let Some(&d) = delims.iter().find(|d| rest.starts_with(*d))
+        {
+            let seg = s[start..i].trim();
+            if !seg.is_empty() {
+                out.push(seg);
+            }
+            i += d.len();
+            start = i;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap_or('\0');
+        match ch {
+            '(' => p += 1,
+            ')' => p = p.saturating_sub(1),
+            '[' => b += 1,
+            ']' => b = b.saturating_sub(1),
+            '{' => c += 1,
+            '}' => c = c.saturating_sub(1),
+            _ => {}
+        }
+        i += ch.len_utf8();
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn normalize_inf_tokens(s: &str) -> String {
+    s.replace("\\infty", "inf")
+        .replace("∞", "inf")
+        .replace("+inf", "inf")
+}
+
+fn compare_structured_sets(
+    a_items: &[&str],
+    b_items: &[&str],
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> EquivResult {
+    if a_items.len() != b_items.len() {
+        return EquivResult::no(
+            "structured_set",
+            format!("set cardinality {} != {}", a_items.len(), b_items.len()),
+        );
+    }
+    let mut used = alloc::vec![false; b_items.len()];
+    for ai in a_items {
+        let mut matched = false;
+        for (j, bi) in b_items.iter().enumerate() {
+            if !used[j] && is_equiv_str_with_options(ai, bi, mode, seed, budget).equivalent {
+                used[j] = true;
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return EquivResult::no(
+                "structured_set",
+                format!("unmatched element '{ai}' in structured set"),
+            );
+        }
+    }
+    EquivResult::ok("structured_set")
+}
+
+fn try_compare_semicolon_records(
+    a: &str,
+    b: &str,
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> Option<EquivResult> {
+    let a_recs = split_top_level(a, ';');
+    let b_recs = split_top_level(b, ';');
+    if a_recs.len() < 2 && b_recs.len() < 2 {
+        return None;
+    }
+    if a_recs.len() != b_recs.len() {
+        return Some(EquivResult::no(
+            "record_list",
+            format!("record count {} != {}", a_recs.len(), b_recs.len()),
+        ));
+    }
+    let mut used = alloc::vec![false; b_recs.len()];
+    for ra in &a_recs {
+        let mut matched = false;
+        for (j, rb) in b_recs.iter().enumerate() {
+            if !used[j] && compare_record_item(ra, rb, mode, seed, budget).equivalent {
+                used[j] = true;
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Some(EquivResult::no(
+                "record_list",
+                format!("unmatched record '{ra}'"),
+            ));
+        }
+    }
+    Some(EquivResult::ok("record_list"))
+}
+
+fn compare_record_item(
+    a: &str,
+    b: &str,
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> EquivResult {
+    if let (Some(ka), Some(kb)) = (find_top_level_char(a, ':'), find_top_level_char(b, ':')) {
+        let (a_key, a_val) = (a[..ka].trim(), a[ka + 1..].trim());
+        let (b_key, b_val) = (b[..kb].trim(), b[kb + 1..].trim());
+        let k_eq = is_equiv_str_with_options(a_key, b_key, mode, seed, budget);
+        if !k_eq.equivalent {
+            return k_eq;
+        }
+        return is_equiv_str_with_options(a_val, b_val, mode, seed, budget);
+    }
+    is_equiv_str_with_options(a, b, mode, seed, budget)
+}
+
+fn try_compare_mod_congruence(
+    a: &str,
+    b: &str,
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> Option<EquivResult> {
+    let (va, ra, ma) = parse_mod_congruence(a)?;
+    let (vb, rb, mb) = parse_mod_congruence(b)?;
+    if let (Some(lhs_v), Some(rhs_v)) = (va, vb) {
+        let veq = is_equiv_str_with_options(lhs_v, rhs_v, mode, seed, budget);
+        if !veq.equivalent {
+            return Some(veq);
+        }
+    }
+    let mod_eq = is_equiv_str_with_options(ma, mb, mode, seed, budget);
+    if !mod_eq.equivalent {
+        return Some(EquivResult::no(
+            "mod_congruence",
+            format!("modulus mismatch: {ma} != {mb}"),
+        ));
+    }
+
+    // Try exact modular congruence check (ra - rb) % m == 0
+    let mut arena = ExprArena::new();
+    if let (Ok(em), Ok(ea), Ok(eb)) = (
+        parse_expr(ma, ParseMode::Lenient, &mut arena, budget),
+        parse_expr(ra, ParseMode::Lenient, &mut arena, budget),
+        parse_expr(rb, ParseMode::Lenient, &mut arena, budget),
+    ) && let (Ok(sm), Ok(sa), Ok(sb)) = (
+        simplify(&mut arena, em, budget),
+        simplify(&mut arena, ea, budget),
+        simplify(&mut arena, eb, budget),
+    ) && let (ExprNode::Rat(rm), ExprNode::Rat(r1), ExprNode::Rat(r2)) = (
+        arena.node(sm.final_expr),
+        arena.node(sa.final_expr),
+        arena.node(sb.final_expr),
+    ) && !rm.is_zero()
+        && let Ok(div_r) = r1.sub(r2, budget).and_then(|d| d.div(rm, budget))
+    {
+        if div_r.is_int() {
+            return Some(EquivResult::ok("mod_congruence"));
+        }
+        return Some(EquivResult::no(
+            "mod_congruence",
+            format!("{ra} != {rb} (mod {ma})"),
+        ));
+    }
+
+    Some(is_equiv_str_with_options(ra, rb, mode, seed, budget))
+}
+
+fn parse_mod_congruence(s: &str) -> Option<(Option<&str>, &str, &str)> {
+    let trimmed = s.trim();
+    let (body, modulus) = if let Some(idx) = trimmed.rfind("(mod ") {
+        let rest = trimmed[idx + 5..].trim();
+        let modulus = rest.strip_suffix(')')?.trim();
+        (trimmed[..idx].trim(), modulus)
+    } else if let Some(idx) = trimmed.rfind("\\pmod{") {
+        let rest = trimmed[idx + 6..].trim();
+        let modulus = rest.strip_suffix('}')?.trim();
+        (trimmed[..idx].trim(), modulus)
+    } else {
+        let idx = trimmed.rfind(" mod ")?;
+        (trimmed[..idx].trim(), trimmed[idx + 5..].trim())
+    };
+    if modulus.is_empty() || body.is_empty() {
+        return None;
+    }
+    if let Some((lhs, rhs)) = body.split_once("≡").or_else(|| body.split_once('=')) {
+        Some((Some(lhs.trim()), rhs.trim(), modulus))
+    } else {
+        Some((None, body, modulus))
+    }
+}
+
+fn try_compare_chem_reaction(a: &str, b: &str) -> Option<EquivResult> {
+    let (ar, ap) = split_chem_reaction(a)?;
+    let (br, bp) = split_chem_reaction(b)?;
+    let a_reacts = canonicalize_chem_side(ar);
+    let b_reacts = canonicalize_chem_side(br);
+    let a_prods = canonicalize_chem_side(ap);
+    let b_prods = canonicalize_chem_side(bp);
+    if a_reacts == b_reacts && a_prods == b_prods {
+        Some(EquivResult::ok("chem_reaction"))
+    } else {
+        Some(EquivResult::no(
+            "chem_reaction",
+            format!("reaction mismatch: {a} vs {b}"),
+        ))
+    }
+}
+
+fn split_chem_reaction(s: &str) -> Option<(&str, &str)> {
+    for arrow in ["<->", "<=>", "⇌", "->", "→"] {
+        if let Some((l, r)) = s.split_once(arrow) {
+            return Some((l.trim(), r.trim()));
+        }
+    }
+    None
+}
+
+fn canonicalize_chem_side(side: &str) -> Vec<(String, String)> {
+    let mut terms: Vec<(String, String)> = side
+        .split('+')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|term| {
+            let trimmed = term.trim();
+            let digit_end = trimmed
+                .find(|c: char| !c.is_ascii_digit() && c != '/' && c != '.')
+                .unwrap_or(trimmed.len());
+            let (coeff, formula) = if digit_end > 0 && digit_end < trimmed.len() {
+                (trimmed[..digit_end].trim(), trimmed[digit_end..].trim())
+            } else {
+                ("1", trimmed)
+            };
+            (String::from(coeff), formula.replace(' ', ""))
+        })
+        .collect();
+    terms.sort();
+    terms
+}
+
+fn try_compare_interval_unions(
+    a: &str,
+    b: &str,
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> Option<EquivResult> {
+    let delims = [" \\cup ", " U ", " ∪ "];
+    let a_parts = split_top_level_str_delim(a, &delims);
+    let b_parts = split_top_level_str_delim(b, &delims);
+    if a_parts.len() < 2 && b_parts.len() < 2 {
+        return None;
+    }
+    Some(compare_structured_sets(&a_parts, &b_parts, mode, seed, budget))
+}
+
+fn parse_delimited_with_unit<'a>(
+    s: &'a str,
+    budget: &mut Budget,
+) -> Option<(char, Vec<&'a str>, char, &'a str)> {
+    let trimmed = s.trim();
+    let mut chars = trimmed.chars();
+    let open = chars.next()?;
+    if open != '[' && open != '(' {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut close_idx = None;
+    let mut close = '\0';
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '[' | '(' => depth += 1,
+            ']' | ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close_idx = Some(idx);
+                    close = ch;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = close_idx?;
+    let inner = trimmed[open.len_utf8()..end].trim();
+    let tail = trimmed[end + close.len_utf8()..].trim();
+    if !tail.is_empty() && (open != '[' || close != ']' || lookup_unit(tail, budget).is_err()) {
+        return None;
+    }
+    let elems = if inner.is_empty() {
+        Vec::new()
+    } else {
+        split_top_level(inner, ',')
+    };
+    if open == '(' && close == ')' && elems.len() < 2 {
+        return None;
+    }
+    Some((open, elems, close, tail))
+}
+
+fn try_compare_delimited(
+    a: &str,
+    b: &str,
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> Option<EquivResult> {
+    let da = parse_delimited_with_unit(a, budget);
+    let db = parse_delimited_with_unit(b, budget);
+    match (da, db) {
+        (Some((oa, ea, ca, ua)), Some((ob, eb, cb, ub))) => {
+            if oa != ob || ca != cb {
+                return Some(EquivResult::no(
+                    "delimited",
+                    format!("bracket mismatch: {oa}..{ca} vs {ob}..{cb}"),
+                ));
+            }
+            if ea.len() != eb.len() {
+                return Some(EquivResult::no(
+                    "delimited",
+                    format!("dimension mismatch: {} != {}", ea.len(), eb.len()),
+                ));
+            }
+            let has_unit = !ua.is_empty() || !ub.is_empty();
+            if has_unit {
+                let unit_a = if ua.is_empty() { "1" } else { ua };
+                let unit_b = if ub.is_empty() { "1" } else { ub };
+                for (xa, xb) in ea.iter().zip(eb.iter()) {
+                    if xa.starts_with('[') || xb.starts_with('[') {
+                        if unit_a != unit_b {
+                            return Some(EquivResult::no(
+                                "units",
+                                format!("nested matrix unit mismatch: {unit_a} vs {unit_b}"),
+                            ));
+                        }
+                        let inner_res = is_equiv_str_with_options(xa, xb, mode, seed, budget);
+                        if !inner_res.equivalent {
+                            return Some(inner_res);
+                        }
+                    } else {
+                        let qa = alloc::format!("{xa} {unit_a}");
+                        let qb = alloc::format!("{xb} {unit_b}");
+                        let q_res = is_equiv_qty_str(&qa, &qb, QtyTolerance::exact(), budget);
+                        if !q_res.equivalent {
+                            if matches!(q_res.status, EquivStatus::Indeterminate(_))
+                                && unit_a == unit_b
+                            {
+                                let s_res = is_equiv_str_with_options(xa, xb, mode, seed, budget);
+                                if !s_res.equivalent {
+                                    return Some(s_res);
+                                }
+                            } else {
+                                return Some(q_res);
+                            }
+                        }
+                    }
+                }
+                return Some(EquivResult::ok("delimited_with_unit"));
+            }
+            for (xa, xb) in ea.iter().zip(eb.iter()) {
+                let r = is_equiv_str_with_options(xa, xb, mode, seed, budget);
+                if !r.equivalent {
+                    return Some(r);
+                }
+            }
+            Some(EquivResult::ok("delimited"))
+        }
+        (Some(_), None) | (None, Some(_)) => None,
+        (None, None) => None,
+    }
+}
+
+fn has_real_unit_token(u: &str) -> bool {
+    !u.is_empty()
+        && u.chars()
+            .any(|c| c.is_ascii_alphabetic() || matches!(c, '°' | '%' | 'Ω' | 'µ'))
+}
+
+fn should_try_unit_qty(a: &str, b: &str, budget: &mut Budget) -> bool {
+    if a.contains('=') || b.contains('=') || a.contains(';') || b.contains(';') {
+        return false;
+    }
+    let (a_val, a_unit) = split_value_and_unit(a);
+    let (b_val, b_unit) = split_value_and_unit(b);
+    if a_val.is_empty()
+        || b_val.is_empty()
+        || !has_real_unit_token(a_unit)
+        || !has_real_unit_token(b_unit)
+    {
+        return false;
+    }
+    if matches!(a_val.as_bytes().last(), Some(b'+' | b'-' | b'*' | b'/' | b'^'))
+        || matches!(b_val.as_bytes().last(), Some(b'+' | b'-' | b'*' | b'/' | b'^'))
+    {
+        return false;
+    }
+    if lookup_unit(a_unit, budget).is_err() || lookup_unit(b_unit, budget).is_err() {
+        return false;
+    }
+    let mut arena = ExprArena::new();
+    match (
+        parse_expr(a_val, ParseMode::Lenient, &mut arena, budget),
+        parse_expr(b_val, ParseMode::Lenient, &mut arena, budget),
+    ) {
+        (Ok(ia), Ok(ib)) => arena.free_vars(ia).is_empty() && arena.free_vars(ib).is_empty(),
+        _ => false,
+    }
+}
+
+fn try_compare_structured_text_or_kv(
+    a: &str,
+    b: &str,
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> Option<EquivResult> {
+    if find_top_level_char(a, ':').is_some() && find_top_level_char(b, ':').is_some() {
+        return Some(compare_record_item(a, b, mode, seed, budget));
+    }
+    if let (Some(ea), Some(eb)) = (find_top_level_char(a, '='), find_top_level_char(b, '=')) {
+        let (a_lhs, a_rhs) = (a[..ea].trim(), a[ea + 1..].trim());
+        let (b_lhs, b_rhs) = (b[..eb].trim(), b[eb + 1..].trim());
+        let lhs_ok = a_lhs.replace(' ', "") == b_lhs.replace(' ', "")
+            || is_equiv_str_with_options(a_lhs, b_lhs, mode, seed, budget).equivalent;
+        if lhs_ok {
+            return Some(is_equiv_str_with_options(a_rhs, b_rhs, mode, seed, budget));
+        }
+        return Some(EquivResult::no(
+            "structured_kv",
+            format!("LHS label mismatch: {a_lhs} != {b_lhs}"),
+        ));
+    }
+
+    let na = normalize_verdict_text(a);
+    let nb = normalize_verdict_text(b);
+    if !na.is_empty() && na == nb {
+        return Some(EquivResult::ok("structured_text_exact"));
+    }
+    None
+}
+
+fn normalize_verdict_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut last_space = true;
+    for ch in s.trim().chars() {
+        if ch.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            last_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
 }
 
 fn compare_solution_sets(a: &[&str], b: &[&str], budget: &mut Budget) -> EquivResult {

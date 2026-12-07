@@ -332,4 +332,10 @@ fn v05_wasm_tir_and_json_endpoints() {
         param_j.contains("\"ok\":true") && param_j.contains("\"free_params\":[\"a\"]"),
         "param_j: {param_j}"
     );
+
+    // BUG Q5: compound combinatorics expressions inside TIR
+    assert_eq!(sess.exec("<c>comb(18, 2) * comb(24, 2)</c>"), "<r>42228</r>");
+    assert_eq!(sess.exec("<c>perm(13, 5) * perm(10, 3)</c>"), "<r>111196800</r>");
+    assert_eq!(sess.exec("<c>3*catalan(4) + 2*catalan(3)</c>"), "<r>52</r>");
+    assert_eq!(sess.exec("<c>factorial(5) + comb(6, 2)</c>"), "<r>135</r>");
 }

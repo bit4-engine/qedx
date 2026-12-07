@@ -785,7 +785,7 @@ pub fn gen_phys_units_dense(
                 let ans = format!("{ms_disp} m/s");
                 let use_tir = diff_cfg.include_tir && should_emit_tir(trace_mode, 25, rng);
                 let (style, steps) = if use_tir {
-                    (TraceStyle::Tir, format!("<c>convert({kmh}, km/h, m/s)</c><r>{ans}</r>"))
+                    (TraceStyle::Tir, format!("<c>convert({kmh}, km/h, m/s)</c><r>{ms} m/s</r>"))
                 } else {
                     (
                         TraceStyle::DirectCoT,

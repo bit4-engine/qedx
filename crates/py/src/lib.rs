@@ -174,6 +174,30 @@ pub unsafe extern "C" fn qedx_mine_hard_jsonl(
 }
 
 /// # Safety
+/// All C string pointers must be NULL or valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_mine_hard_jsonl_with(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    failed_rules_csv: *const c_char,
+    failed_domains_csv: *const c_char,
+    curriculum: *const c_char,
+    trace_mode: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let rules = unsafe { cstr_to_str(failed_rules_csv) }.unwrap_or("");
+        let doms = unsafe { cstr_to_str(failed_domains_csv) }.unwrap_or("");
+        let prof = unsafe { cstr_to_str(curriculum) }.unwrap_or("balanced");
+        let tm = unsafe { cstr_to_str(trace_mode) }.unwrap_or("pure_cot");
+        into_c_ptr(api::mine_hard_jsonl_with(
+            seed, shard_id, count, rules, doms, prof, tm,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
 /// `cmd` must be a valid NUL-terminated UTF-8 C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_tir_exec(cmd: *const c_char) -> *mut c_char {

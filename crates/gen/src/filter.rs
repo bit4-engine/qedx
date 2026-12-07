@@ -8,7 +8,7 @@ use qedx_core::{Budget, ExprArena, ExprNode, RelOp};
 use qedx_parse::{ParseMode, parse_expr};
 use qedx_verify::{
     PrmErrorKind, QtyTolerance, is_equiv_qty_str, is_equiv_str, score_chem_reaction_step,
-    score_math_steps,
+    score_math_steps_grounded,
 };
 use rayon::prelude::*;
 
@@ -214,6 +214,7 @@ fn verify_record(line: &str, cfg: &FilterConfig) -> VerifyOutcome {
         .or_else(|| extract_json_str(line, "answer"));
     let reference = extract_json_str(line, "reference")
         .or_else(|| extract_json_str(line, "ground_truth"));
+    let prompt = extract_json_str(line, "prompt");
     let domain = extract_json_str(line, "domain").unwrap_or_default();
 
     // 1. Answer equivalence gate (when reference is supplied)
@@ -250,7 +251,12 @@ fn verify_record(line: &str, cfg: &FilterConfig) -> VerifyOutcome {
             }
             ProseStepsMode::Strict if steps.len() >= 2 => {
                 let step_refs: Vec<&str> = steps.iter().map(String::as_str).collect();
-                let rep = score_math_steps(&step_refs, &mut budget);
+                let rep = score_math_steps_grounded(
+                    &step_refs,
+                    prompt.as_deref(),
+                    reference.as_deref(),
+                    &mut budget,
+                );
                 if cfg.reject_first_error
                     && let Some(err_idx) = rep.first_error_step
                 {
@@ -279,7 +285,12 @@ fn verify_record(line: &str, cfg: &FilterConfig) -> VerifyOutcome {
                 }
                 if extracted.len() >= 2 {
                     let step_refs: Vec<&str> = extracted.iter().map(String::as_str).collect();
-                    let rep = score_math_steps(&step_refs, &mut budget);
+                    let rep = score_math_steps_grounded(
+                        &step_refs,
+                        prompt.as_deref(),
+                        reference.as_deref(),
+                        &mut budget,
+                    );
                     if cfg.reject_first_error
                         && let Some(err_idx) = rep.first_error_step
                     {

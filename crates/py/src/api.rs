@@ -7,7 +7,7 @@ use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
     GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
     generate_batch, generate_batch_with, generate_drill, generate_stream, mine_hard_examples,
-    prompt_fingerprint,
+    mine_hard_examples_with, prompt_fingerprint,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
@@ -159,6 +159,44 @@ pub fn mine_hard_jsonl(
         difficulty: DifficultyVec::default(),
     };
     let batch = mine_hard_examples(&telemetry, &cfg);
+    batch
+        .iter()
+        .map(|s| s.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn mine_hard_jsonl_with(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    failed_rules_csv: &str,
+    failed_domains_csv: &str,
+    curriculum: &str,
+    trace_mode: &str,
+) -> String {
+    let telemetry = FailureTelemetry {
+        failed_rules: parse_weighted_csv(failed_rules_csv),
+        failed_domains: parse_weighted_csv(failed_domains_csv),
+    };
+    let prof = parse_curriculum(curriculum);
+    let tmode = parse_trace_mode(trace_mode);
+    let cfg = GenConfig {
+        seed,
+        shard_id,
+        count,
+        domain: Domain::Mixed,
+        difficulty: DifficultyVec {
+            depth: match prof {
+                CurriculumProfile::Easy => 1,
+                CurriculumProfile::Pretrain | CurriculumProfile::Balanced => 2,
+                CurriculumProfile::Hard => 4,
+            },
+            include_tir: tmode != TraceMode::PureCoT,
+            ..DifficultyVec::default()
+        },
+    };
+    let batch = mine_hard_examples_with(&telemetry, &cfg, tmode, prof);
     batch
         .iter()
         .map(|s| s.to_jsonl())

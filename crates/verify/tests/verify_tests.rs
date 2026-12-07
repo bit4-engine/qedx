@@ -142,3 +142,56 @@ fn prm_detects_first_error_step_extraneous_roots_and_chem_conservation() {
     assert!(grounded_ok.overall_score > 0.85, "grounded_ok={grounded_ok:?}");
     assert_eq!(grounded_ok.first_error_step, None);
 }
+
+#[test]
+fn bug_q4_and_q6_structured_equiv_and_multi_root_prm() {
+    let mut budget = Budget::default_native();
+
+    // BUG Q4: parenthetical annotations & unit quantities inside is_equiv_str
+    assert!(is_equiv_str("325/2 (= 162.5) m/s", "162.5 m/s", &mut budget).equivalent);
+    assert!(is_equiv_str("1764/5 (= 352.8) km/h", "98 m/s", &mut budget).equivalent);
+    assert!(is_equiv_str("1000 m", "1 km", &mut budget).equivalent);
+
+    // Bracketed vectors/matrices with trailing units, coordinate tuple sets, semicolon records
+    assert!(is_equiv_str("[4, -13, 38] N", "[4, -13, 38] N", &mut budget).equivalent);
+    assert!(is_equiv_str("[[1, 2], [3, 4]]", "[[2/2, 4/2], [6/2, 8/2]]", &mut budget).equivalent);
+    assert!(is_equiv_str("(3, 5), (5, 3)", "(5, 3), (3, 5)", &mut budget).equivalent);
+    assert!(
+        is_equiv_str(
+            "(-7, -9): saddle; (2, 1): local_min",
+            "(2, 1): local_min; (-7, -9): saddle",
+            &mut budget
+        )
+        .equivalent
+    );
+
+    // Modular congruences, chemistry reactions, non-parseable structured verdicts
+    assert!(is_equiv_str("17 (mod 23)", "40 (mod 23)", &mut budget).equivalent);
+    assert!(!is_equiv_str("18 (mod 23)", "40 (mod 23)", &mut budget).equivalent);
+    assert!(is_equiv_str("2 H2 + O2 -> 2 H2O", "O2 + 2 H2 -> 2 H2O", &mut budget).equivalent);
+    assert!(!is_equiv_str("H2 + O2 -> H2O", "2 H2 + O2 -> 2 H2O", &mut budget).equivalent);
+    assert!(is_equiv_str("False (counterexample: x = 1)", "False (counterexample: x = 1)", &mut budget).equivalent);
+    assert!(!is_equiv_str("True", "False (counterexample: x = 1)", &mut budget).equivalent);
+
+    // Ensure algebraic mismatch is still rejected strictly
+    assert!(!is_equiv_str("(x + 1)^2", "x^2 + 1", &mut budget).equivalent);
+
+    // BUG Q6: multi-root step transitions in PRM
+    let multi_ok = score_math_steps_grounded(
+        &["x^2 - 5*x + 6 = 0", "(x - 2)*(x - 3) = 0", "x = 2, 3"],
+        Some("Solve x^2 - 5*x + 6 = 0"),
+        Some("x in {2, 3}"),
+        &mut budget,
+    );
+    assert!(multi_ok.overall_score > 0.85, "multi_ok={multi_ok:?}");
+    assert_eq!(multi_ok.first_error_step, None);
+
+    let multi_bad = score_math_steps_grounded(
+        &["x^2 - 5*x + 6 = 0", "(x - 2)*(x - 3) = 0", "x = 2, 3, 4"],
+        Some("Solve x^2 - 5*x + 6 = 0"),
+        Some("x in {2, 3}"),
+        &mut budget,
+    );
+    assert_eq!(multi_bad.first_error_step, Some(1));
+    assert_eq!(multi_bad.step_scores[1].error_kind, PrmErrorKind::ExtraneousRoot);
+}

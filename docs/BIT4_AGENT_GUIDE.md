@@ -261,7 +261,7 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 | `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed", curriculum="balanced", trace_mode="pure_cot") -> list[dict]` | In-memory batch synthesis (`easy\|pretrain\|balanced\|hard`, `pure_cot\|mixed\|tir`) using `qedx-gen` |
 | `generate_stream` | `(out_dir, target_tokens=10M, shard_tokens=5M, ...) -> dict` | Parallel `O(1)` RAM `.zst` shard streaming directly from Python (returns manifest metrics) |
 | `filter_dataset` | `(input_path, out_pass, out_reject=None, min_prm=0.85, ...) -> dict` | Layer-B `.jsonl[.zst]` verification & PRM filtering directly from Python |
-| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0) -> list[dict]` | Online Hard-Example Mining (including `"combinatorics"`, `"stats"`, `"linreg"`, `"critical2d"`, `"radical"`, `"v07"`, `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`, `"lorentz"`, `"rotation"`, `"circuits"`, `"relativity"`, `"photoelectric"`, `"bohr"`, `"smiles"`, `"ice"`, `"arrhenius"`, `"faraday"`) |
+| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0, curriculum="balanced", trace_mode="pure_cot") -> list[dict]` | Online Hard-Example Mining (including `"combinatorics"`, `"stats"`, `"linreg"`, `"critical2d"`, `"radical"`, `"v07"`, `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`, `"lorentz"`, `"rotation"`, `"circuits"`, `"relativity"`, `"photoelectric"`, `"bohr"`, `"smiles"`, `"ice"`, `"arrhenius"`, `"faraday"`) |
 
 ### 4.2 PRM Scoring Contract (`score_prm`)
 
@@ -292,6 +292,7 @@ def compute_bit4_reward(
     model_answer: str,
     ground_truth: str,
     reasoning_steps: list[str] | None = None,
+    problem: str | None = None,
 ) -> dict:
     # 1. Outcome reward (VR)
     if domain == "physics" or (" " in ground_truth and any(c.isalpha() for c in ground_truth)):
@@ -307,7 +308,7 @@ def compute_bit4_reward(
     first_err = None
     err_kind = "None"
     if reasoning_steps and len(reasoning_steps) >= 2:
-        prm = qedx.score_prm(reasoning_steps)
+        prm = qedx.score_prm(reasoning_steps, problem=problem, reference=ground_truth)
         first_err = prm["first_error_step"]
         if first_err is not None and first_err < len(prm["steps"]):
             err_kind = prm["steps"][first_err]["error_kind"]

@@ -98,6 +98,18 @@ pub fn mine_hard_examples(
     } else {
         TraceMode::PureCoT
     };
+    mine_hard_examples_with(telemetry, base_config, trace_mode, CurriculumProfile::Hard)
+}
+
+/// Online Hard-Example Mining with explicit trace mode and curriculum filtering.
+pub fn mine_hard_examples_with(
+    telemetry: &FailureTelemetry,
+    base_config: &GenConfig,
+    trace_mode: TraceMode,
+    curriculum: CurriculumProfile,
+) -> Vec<SyntheticSample> {
+    let mut eff_diff = base_config.difficulty;
+    eff_diff.include_tir = !matches!(trace_mode, TraceMode::PureCoT);
 
     let mut weighted_tags: Vec<&str> = Vec::new();
     for (rule, weight) in &telemetry.failed_rules {
@@ -125,7 +137,7 @@ pub fn mine_hard_examples(
         .into_par_iter()
         .map(|i| {
             let id = i as u64;
-            for salt in 0u64..16 {
+            for salt in 0u64..24 {
                 let mut rng = SplitMix64::from_coords(
                     base_config
                         .seed
@@ -135,7 +147,7 @@ pub fn mine_hard_examples(
                 );
                 let sample = if !weighted_tags.is_empty() && rng.chance(75) {
                     let tag = *rng.choose(&weighted_tags);
-                    generate_for_tag_v2(id, tag, &base_config.difficulty, trace_mode, &mut rng)
+                    generate_for_tag_v2(id, tag, &eff_diff, trace_mode, &mut rng)
                 } else {
                     let dom = if weighted_domains.is_empty() {
                         base_config.domain
@@ -145,21 +157,27 @@ pub fn mine_hard_examples(
                     generate_one_v2(
                         id,
                         dom,
-                        &base_config.difficulty,
+                        &eff_diff,
                         trace_mode,
-                        CurriculumProfile::Hard,
+                        curriculum,
                         &mut rng,
                     )
                 };
                 if let Some(s) = sample
                     && s.verified
+                    && sample_matches_trace_mode(&s, trace_mode)
                 {
                     return s;
                 }
             }
             let mut rng = SplitMix64::from_coords(base_config.seed, base_config.shard_id, id ^ 0xbeef);
-            generate_for_tag_v2(id, "quadratic", &base_config.difficulty, trace_mode, &mut rng)
-                .expect("quadratic fallback always succeeds")
+            if trace_mode == TraceMode::Tir {
+                generate_for_family_exact(id, "diff_dense", eff_diff.depth, &eff_diff, TraceMode::Tir, &mut rng)
+                    .expect("diff_dense TIR fallback succeeds")
+            } else {
+                generate_for_tag_v2(id, "quadratic", &eff_diff, trace_mode, &mut rng)
+                    .expect("quadratic fallback always succeeds")
+            }
         })
         .collect()
 }

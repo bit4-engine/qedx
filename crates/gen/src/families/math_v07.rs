@@ -711,8 +711,8 @@ pub fn gen_v07_stats_linreg(
             (
                 TraceStyle::Tir,
                 format!(
-                    "<c>stats({data_str})</c><r>n={n_len}, mean={:.4}, median={:.4}, std_sample={:.4}</r>",
-                    s.mean, s.median, s.std_sample
+                    "<c>stats({data_str})</c><r>mean={:.4}, median={:.4}, std={:.4}, var={:.4}, min={:.4}, max={:.4}</r>",
+                    s.mean, s.median, s.std_sample, s.variance_sample, s.min, s.max
                 ),
             )
         } else {
@@ -781,11 +781,15 @@ pub fn gen_v07_stats_linreg(
             "y = {:.4}*x + {:.4} (R^2={:.4})",
             lr.slope, lr.intercept, lr.r_squared
         );
+        let tir_res = format!(
+            "y = {:.4}*x + {:.4} (R^2={:.4}, r={:.4})",
+            lr.slope, lr.intercept, lr.r_squared, lr.r
+        );
         let use_tir = should_emit_tir(trace_mode, 25, rng);
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
-                format!("<c>linreg([{x_str}], [{y_str}])</c><r>{ans}</r>"),
+                format!("<c>linreg([{x_str}], [{y_str}])</c><r>{tir_res}</r>"),
             )
         } else {
             (

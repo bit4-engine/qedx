@@ -235,9 +235,12 @@ fn extract_nontrivial_nums(text: &str) -> Vec<String> {
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                 i += 1;
             }
+            // Skip digits glued onto alphanumeric identifiers (e.g. "GSM8K", "H2O", "y1", "log2").
+            let glued_ident = start > 0
+                && (bytes[start - 1].is_ascii_alphabetic() || bytes[start - 1] == b'_');
             let tok = &text[start..i];
             let trimmed = tok.trim_end_matches('.');
-            if trimmed != "0" && trimmed != "1" && !trimmed.is_empty() {
+            if !glued_ident && trimmed != "0" && trimmed != "1" && !trimmed.is_empty() {
                 let s = String::from(trimmed);
                 if !out.contains(&s) {
                     out.push(s);
@@ -293,6 +296,141 @@ fn extract_math_funcs(text: &str) -> Vec<&'static str> {
     out
 }
 
+fn parse_root_set(
+    s: &str,
+    arena: &mut ExprArena,
+    budget: &mut Budget,
+) -> Option<(Option<SymId>, Vec<ExprId>)> {
+    let clean = strip_answer_wrappers(s).trim();
+    if clean.contains(" or ") {
+        let parts: Vec<&str> = clean.split(" or ").map(str::trim).filter(|x| !x.is_empty()).collect();
+        if parts.len() >= 2 {
+            let mut var_sym: Option<SymId> = None;
+            let mut roots = Vec::with_capacity(parts.len());
+            for (k, part) in parts.iter().enumerate() {
+                if let Some((lhs, rhs)) = part.split_once('=') {
+                    let lt = lhs.trim();
+                    if !lt.is_empty() && lt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                        let sym = arena.intern_sym(lt);
+                        if let Some(prev_sym) = var_sym
+                            && prev_sym != sym
+                        {
+                            return None;
+                        }
+                        var_sym = Some(sym);
+                        let id = parse_expr(rhs.trim(), ParseMode::Lenient, arena, budget).ok()?;
+                        roots.push(id);
+                        continue;
+                    }
+                }
+                if k == 0 {
+                    return None;
+                }
+                let id = parse_expr(part, ParseMode::Lenient, arena, budget).ok()?;
+                roots.push(id);
+            }
+            if !roots.is_empty() {
+                return Some((var_sym, roots));
+            }
+        }
+    }
+
+    let mut var_sym: Option<SymId> = None;
+    let mut inner = clean;
+    if let Some(pos) = inner.find("\\in") {
+        let lhs = inner[..pos].trim();
+        if !lhs.is_empty() && lhs.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            var_sym = Some(arena.intern_sym(lhs));
+            inner = inner[pos + 3..].trim();
+        }
+    } else if let Some(pos) = inner.find(" in ") {
+        let lhs = inner[..pos].trim();
+        if !lhs.is_empty() && lhs.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            var_sym = Some(arena.intern_sym(lhs));
+            inner = inner[pos + 4..].trim();
+        }
+    } else if let Some((lhs, rhs)) = inner.split_once('=') {
+        let lhs_t = lhs.trim();
+        if !lhs_t.is_empty() && lhs_t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            var_sym = Some(arena.intern_sym(lhs_t));
+            inner = rhs.trim();
+        }
+    }
+
+    if let Some(r) = inner.strip_prefix("\\{").and_then(|x| x.strip_suffix("\\}")) {
+        inner = r.trim();
+    } else if let Some(r) = inner.strip_prefix('{').and_then(|x| x.strip_suffix('}')) {
+        inner = r.trim();
+    }
+
+    if !inner.contains(',') {
+        return None;
+    }
+    let items: Vec<&str> = inner
+        .split(',')
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .collect();
+    if items.len() < 2 {
+        return None;
+    }
+    let mut roots = Vec::with_capacity(items.len());
+    for item in items {
+        let id = parse_expr(item, ParseMode::Lenient, arena, budget).ok()?;
+        roots.push(id);
+    }
+    Some((var_sym, roots))
+}
+
+fn compare_root_sets(
+    arena: &mut ExprArena,
+    idx: usize,
+    roots1: &[ExprId],
+    roots2: &[ExprId],
+    budget: &mut Budget,
+) -> StepScore {
+    let all_1_in_2 = roots1
+        .iter()
+        .all(|&x| roots2.iter().any(|&y| is_equiv_expr(arena, x, y, budget).equivalent));
+    let all_2_in_1 = roots2
+        .iter()
+        .all(|&y| roots1.iter().any(|&x| is_equiv_expr(arena, x, y, budget).equivalent));
+    match (all_1_in_2, all_2_in_1) {
+        (true, true) => StepScore {
+            step_index: idx,
+            soundness: 1.0,
+            progress: 1.0,
+            bridgeability: 0.85,
+            error_kind: PrmErrorKind::None,
+            note: String::from("equivalent multi-root solution set"),
+        },
+        (true, false) => StepScore {
+            step_index: idx,
+            soundness: 0.0,
+            progress: 0.0,
+            bridgeability: 0.0,
+            error_kind: PrmErrorKind::ExtraneousRoot,
+            note: String::from("next root set introduced extraneous root(s)"),
+        },
+        (false, true) => StepScore {
+            step_index: idx,
+            soundness: 0.0,
+            progress: 0.0,
+            bridgeability: 0.0,
+            error_kind: PrmErrorKind::DomainDropped,
+            note: String::from("next root set dropped valid root(s)"),
+        },
+        (false, false) => StepScore {
+            step_index: idx,
+            soundness: 0.0,
+            progress: 0.0,
+            bridgeability: 0.0,
+            error_kind: PrmErrorKind::AlgebraicMismatch,
+            note: String::from("multi-root solution sets do not match"),
+        },
+    }
+}
+
 fn score_single_transition(
     idx: usize,
     prev_s: &str,
@@ -300,12 +438,111 @@ fn score_single_transition(
     budget: &mut Budget,
 ) -> StepScore {
     let mut arena = ExprArena::new();
-    let a = match parse_expr(
+    let pa = parse_expr(
         strip_answer_wrappers(prev_s),
         ParseMode::Lenient,
         &mut arena,
         budget,
-    ) {
+    );
+    let pb = parse_expr(
+        strip_answer_wrappers(next_s),
+        ParseMode::Lenient,
+        &mut arena,
+        budget,
+    );
+
+    if pa.is_err() || pb.is_err() {
+        let rsa = if pa.is_err() {
+            parse_root_set(prev_s, &mut arena, budget)
+        } else {
+            None
+        };
+        let rsb = if pb.is_err() {
+            parse_root_set(next_s, &mut arena, budget)
+        } else {
+            None
+        };
+
+        if let (Some((va, r1)), Some((vb, r2))) = (&rsa, &rsb) {
+            if let (Some(sva), Some(svb)) = (va, vb)
+                && sva != svb
+            {
+                return StepScore {
+                    step_index: idx,
+                    soundness: 0.0,
+                    progress: 0.0,
+                    bridgeability: 0.0,
+                    error_kind: PrmErrorKind::AlgebraicMismatch,
+                    note: String::from("variable mismatch between root sets"),
+                };
+            }
+            return compare_root_sets(&mut arena, idx, r1, r2, budget);
+        }
+
+        if let (Ok(eq_a), Some((vb, r2))) = (pa.as_ref().copied(), &rsb)
+            && let ExprNode::Rel(RelOp::Eq, l1, r1) = arena.node(eq_a).clone()
+        {
+            let mut vars = arena.free_vars(l1);
+            for v in arena.free_vars(r1) {
+                if !vars.contains(&v) {
+                    vars.push(v);
+                }
+            }
+            if vars.len() == 1 {
+                let var = vars[0];
+                if let Some(svb) = vb
+                    && *svb != var
+                {
+                    return StepScore {
+                        step_index: idx,
+                        soundness: 0.0,
+                        progress: 0.0,
+                        bridgeability: 0.0,
+                        error_kind: PrmErrorKind::AlgebraicMismatch,
+                        note: String::from("root set variable does not match equation"),
+                    };
+                }
+                if let Ok(sol) = solve_equation(&mut arena, l1, r1, var, QuadMethod::QuadraticFormula, budget)
+                    && let EquationSolution::Roots(roots1) = sol.solution
+                {
+                    return compare_root_sets(&mut arena, idx, &roots1, r2, budget);
+                }
+            }
+        }
+
+        if let (Some((va, r1)), Ok(eq_b)) = (&rsa, pb.as_ref().copied())
+            && let ExprNode::Rel(RelOp::Eq, l2, r2) = arena.node(eq_b).clone()
+        {
+            let mut vars = arena.free_vars(l2);
+            for v in arena.free_vars(r2) {
+                if !vars.contains(&v) {
+                    vars.push(v);
+                }
+            }
+            if vars.len() == 1 {
+                let var = vars[0];
+                if let Some(sva) = va
+                    && *sva != var
+                {
+                    return StepScore {
+                        step_index: idx,
+                        soundness: 0.0,
+                        progress: 0.0,
+                        bridgeability: 0.0,
+                        error_kind: PrmErrorKind::AlgebraicMismatch,
+                        note: String::from("root set variable does not match equation"),
+                    };
+                }
+                if let Ok(sol) = solve_equation(&mut arena, l2, r2, var, QuadMethod::QuadraticFormula, budget)
+                    && let EquationSolution::Roots(roots2) = sol.solution
+                {
+                    return compare_root_sets(&mut arena, idx, r1, &roots2, budget);
+                }
+            }
+        }
+    }
+
+    let a = match pa {
         Ok(id) => id,
         Err(err) => {
             return StepScore {
@@ -318,12 +555,7 @@ fn score_single_transition(
             };
         }
     };
-    let b = match parse_expr(
-        strip_answer_wrappers(next_s),
-        ParseMode::Lenient,
-        &mut arena,
-        budget,
-    ) {
+    let b = match pb {
         Ok(id) => id,
         Err(err) => {
             return StepScore {

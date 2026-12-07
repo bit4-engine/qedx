@@ -317,8 +317,12 @@ fn parse_with_bindings(
 }
 
 fn exec_eval(expr_str: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let expanded = match expand_inline_combinatorics(expr_str, bindings, budget, 0) {
+        Ok(s) => s,
+        Err(err_xml) => return err_xml,
+    };
     let mut arena = ExprArena::new();
-    let root = match parse_with_bindings(expr_str, bindings, &[], &mut arena, budget) {
+    let root = match parse_with_bindings(&expanded, bindings, &[], &mut arena, budget) {
         Ok(id) => id,
         Err(err_xml) => return err_xml,
     };
@@ -330,6 +334,85 @@ fn exec_eval(expr_str: &str, bindings: &[(String, String)], budget: &mut Budget)
         return err_from_qedx(&err);
     }
     ok_tag(&format_expr(&arena, graph.final_expr, FormatKind::Plain))
+}
+
+fn expand_inline_combinatorics(
+    expr_str: &str,
+    bindings: &[(String, String)],
+    budget: &mut Budget,
+    depth: usize,
+) -> Result<String, String> {
+    if depth > 8 {
+        return Ok(expr_str.to_string());
+    }
+    const FUNCS: [&str; 4] = ["comb", "perm", "catalan", "factorial"];
+    let bytes = expr_str.as_bytes();
+    let mut out = String::with_capacity(expr_str.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let mut matched: Option<&str> = None;
+        let is_ident_boundary = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if is_ident_boundary {
+            for &fn_name in &FUNCS {
+                if expr_str[i..].starts_with(fn_name) {
+                    let after_name = &expr_str[i + fn_name.len()..];
+                    let trimmed_ws = after_name.len() - after_name.trim_start().len();
+                    if after_name[trimmed_ws..].starts_with('(') {
+                        matched = Some(fn_name);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(fn_name) = matched {
+            let after_name_idx = i + fn_name.len();
+            let ws_len = expr_str[after_name_idx..]
+                .len()
+                .saturating_sub(expr_str[after_name_idx..].trim_start().len());
+            let open_idx = after_name_idx + ws_len;
+            let mut p_depth = 0i32;
+            let mut close_idx = None;
+            for (rel, ch) in expr_str[open_idx..].char_indices() {
+                match ch {
+                    '(' => p_depth += 1,
+                    ')' => {
+                        p_depth -= 1;
+                        if p_depth == 0 {
+                            close_idx = Some(open_idx + rel);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(end_idx) = close_idx {
+                let raw_inner = &expr_str[open_idx + 1..end_idx];
+                let inner = expand_inline_combinatorics(raw_inner, bindings, budget, depth + 1)?;
+                let res_xml = match fn_name {
+                    "comb" => exec_comb(&inner, bindings, budget),
+                    "perm" => exec_perm(&inner, bindings, budget),
+                    "catalan" => exec_catalan(&inner, bindings, budget),
+                    "factorial" => exec_factorial(&inner, bindings, budget),
+                    _ => unreachable!(),
+                };
+                if let Some(val) = res_xml
+                    .strip_prefix("<r>")
+                    .and_then(|r| r.strip_suffix("</r>"))
+                {
+                    out.push('(');
+                    out.push_str(val.trim());
+                    out.push(')');
+                    i = end_idx + 1;
+                    continue;
+                }
+                return Err(res_xml);
+            }
+        }
+        let ch = expr_str[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok(out)
 }
 
 fn exec_solve(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
@@ -1341,8 +1424,29 @@ fn is_reserved_ident(s: &str) -> bool {
 
 fn strip_call<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     let rest = s.strip_prefix(name)?.trim_start();
-    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
-    Some(inner)
+    if !rest.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut end_idx = None;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end_idx = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = end_idx?;
+    if end + 1 != rest.len() {
+        return None;
+    }
+    Some(&rest[1..end])
 }
 
 fn split_top_args(s: &str) -> Vec<&str> {
