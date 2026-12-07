@@ -7,7 +7,7 @@ use qedx_verify::is_equiv_str;
 
 use crate::config::{DifficultyVec, SyntheticSample, TraceMode, TraceStyle};
 use crate::format_helpers::{
-    build_sample, fmt_exact_decimal, fmt_linear, fmt_quad, pick_var,
+    build_sample, fmt_exact_decimal, fmt_linear, fmt_quad, pick_var, should_emit_tir,
 };
 use crate::rng::SplitMix64;
 
@@ -165,19 +165,26 @@ pub fn gen_equiv_frac_decimal(
             } else {
                 ("=", format!("{n1}/{d1} = {n2}/{d2}"))
             };
-            let steps = if trace_mode == TraceMode::Tir && rng.chance(25) {
-                format!(
-                    "<c>eval({n1}/{d1} - {n2}/{d2})</c><r>{}</r>\nCross-multiply: {n1}*{d2} = {lhs_cross} {sym} {n2}*{d1} = {rhs_cross}",
-                    r1.sub(&r2, &mut budget).ok()?
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!(
+                        "<c>eval({n1}/{d1} - {n2}/{d2})</c><r>{}</r>\nCross-multiply: {n1}*{d2} = {lhs_cross} {sym} {n2}*{d1} = {rhs_cross}",
+                        r1.sub(&r2, &mut budget).ok()?
+                    ),
                 )
             } else {
-                format!(
-                    "Common denominator {d1}*{d2} = {}\n\
-                     {n1}/{d1} = {lhs_cross}/{}, {n2}/{d2} = {rhs_cross}/{}\n\
-                     Since {lhs_cross} {sym} {rhs_cross}, {n1}/{d1} {sym} {n2}/{d2}",
-                    d1 * d2,
-                    d1 * d2,
-                    d1 * d2
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Common denominator {d1}*{d2} = {}\n\
+                         {n1}/{d1} = {lhs_cross}/{}, {n2}/{d2} = {rhs_cross}/{}\n\
+                         Since {lhs_cross} {sym} {rhs_cross}, {n1}/{d1} {sym} {n2}/{d2}",
+                        d1 * d2,
+                        d1 * d2,
+                        d1 * d2
+                    ),
                 )
             };
             Some(build_sample(
@@ -185,7 +192,7 @@ pub fn gen_equiv_frac_decimal(
                 "math",
                 "equiv_frac_decimal",
                 tier.min(2),
-                TraceStyle::DirectCoT,
+                style,
                 3,
                 vec![String::from("equiv"), String::from("comparison")],
                 format!("Determine whether {n1}/{d1} is less than, greater than, or equal to {n2}/{d2}."),
@@ -423,17 +430,24 @@ pub fn gen_algebraic_equiv_judge(
             if !is_equiv_str(&lhs, &rhs, &mut budget).equivalent {
                 return None;
             }
-            let steps = if trace_mode == TraceMode::Tir && rng.chance(25) {
-                format!("<c>equiv({lhs}, {rhs})</c><r>true</r>\nExpand binomial: ({a}*{v})^2 + 2*({a}*{v})*{b} + {b}^2 = {rhs}")
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>equiv({lhs}, {rhs})</c><r>true</r>\nExpand binomial: ({a}*{v})^2 + 2*({a}*{v})*{b} + {b}^2 = {rhs}"),
+                )
             } else {
-                format!("Expand LHS: ({lin})({lin}) = {rhs}, matching RHS identically.")
+                (
+                    TraceStyle::ProofAndRefutation,
+                    format!("Expand LHS: ({lin})({lin}) = {rhs}, matching RHS identically."),
+                )
             };
             Some(build_sample(
                 id,
                 "math",
                 "algebraic_equiv_judge",
                 tier.min(3),
-                TraceStyle::ProofAndRefutation,
+                style,
                 0,
                 vec![String::from("equiv"), String::from("expansion")],
                 format!("Are {lhs} and {rhs} algebraically equivalent for all real {v}?"),

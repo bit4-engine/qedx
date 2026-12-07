@@ -1,8 +1,33 @@
 use qedx_core::{ExactRat, ExprArena, ExprId};
 use qedx_parse::{FormatKind, format_expr};
 
-use crate::config::{AnswerStyle, SyntheticSample, TraceStyle, estimate_tokens};
+use crate::config::{AnswerStyle, SyntheticSample, TraceMode, TraceStyle, estimate_tokens};
 use crate::rng::SplitMix64;
+
+#[inline]
+pub fn should_emit_tir(trace_mode: TraceMode, mixed_pct: u8, rng: &mut SplitMix64) -> bool {
+    match trace_mode {
+        TraceMode::Tir => true,
+        TraceMode::Mixed => rng.chance(mixed_pct),
+        TraceMode::PureCoT => false,
+    }
+}
+
+#[inline]
+pub fn sample_matches_trace_mode(sample: &SyntheticSample, trace_mode: TraceMode) -> bool {
+    match trace_mode {
+        TraceMode::Tir => {
+            sample.response.contains("<c>")
+                && (sample.response.contains("</c><r>") || sample.response.contains("</c><err"))
+        }
+        TraceMode::PureCoT => {
+            !sample.response.contains("<c>")
+                && !sample.response.contains("<r>")
+                && !sample.response.contains("<err")
+        }
+        TraceMode::Mixed => true,
+    }
+}
 
 /// Answer closing distribution locked to 41% Natural / 41% Labeled / 18% Boxed.
 pub fn pick_answer_style(rng: &mut SplitMix64) -> AnswerStyle {

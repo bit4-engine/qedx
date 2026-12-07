@@ -60,6 +60,7 @@ pub enum TraceMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurriculumProfile {
+    Easy,
     Pretrain,
     Balanced,
     Hard,
@@ -68,6 +69,7 @@ pub enum CurriculumProfile {
 impl CurriculumProfile {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Easy => "easy",
             Self::Pretrain => "pretrain",
             Self::Balanced => "balanced",
             Self::Hard => "hard",

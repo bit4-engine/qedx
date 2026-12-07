@@ -23,7 +23,7 @@ pub fn gen_adversarial(
         3..=5 => gen_adv_unsolvable_mismatch(id, tier, rng),
         6..=8 => gen_adv_backtrack(id, tier, rng),
         _ => {
-            if trace_mode == TraceMode::Tir && diff_cfg.include_tir {
+            if matches!(trace_mode, TraceMode::Tir | TraceMode::Mixed) && diff_cfg.include_tir {
                 gen_adv_tir_recovery(id, tier, rng)
             } else {
                 gen_adv_backtrack(id, tier, rng)

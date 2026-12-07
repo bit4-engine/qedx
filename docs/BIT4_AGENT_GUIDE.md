@@ -76,9 +76,12 @@ Curriculum profiles (`--curriculum`):
 
 | Profile | Tier 1 | Tier 2 | Tier 3 | Tier 4 | Tier 5 | Recommended Stage |
 | --- | --- | --- | --- | --- | --- | --- |
+| `easy` | 55% | 35% | 10% | 0% | 0% | Initial RLVR warm-up (zero `comp_*` / complex chem) |
 | `pretrain` | 30% | 35% | 20% | 10% | 5% | Early base pretraining |
 | `balanced` | 15% | 30% | 30% | 15% | 10% | Main 1B–2B token pretrain / mid-train |
-| `hard` | 5% | 15% | 30% | 30% | 20% | Late mid-train / SFT / RLVR |
+| `hard` | 5% | 15% | 30% | 30% | 20% | Late mid-train / SFT / hard RLVR |
+
+Trace modes: `--tir` emits **100%** `<c>...</c>` TIR traces (`tir` + `tir_error_recovery`), `--mixed-tir` emits a ~25–30% TIR mix, and `--no-tir` emits **0%** `<c>` tags (`PureCoT`).
 
 ### 2.3 CLI Generation Recipes
 
@@ -244,7 +247,7 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 | --- | --- | --- |
 | `is_equiv` | `(lhs: str, rhs: str) -> bool` | Exact canonical + bounded expansion + sign-aware Schwartz–Zippel symbolic/numerical equivalence (strips `\boxed{}`, LaTeX wrappers, `$...$`) |
 | `is_equiv_qty` | `(lhs: str, rhs: str, rel_tol=0.0, abs_tol=0.0, check_sig_figs=False) -> bool` | Unit conversion, derived SI algebra, affine temperature (`0 C == 32 F == 273.15 K`), and optional sig-fig discipline |
-| `score_prm` | `(steps: list[str]) -> dict` | 3-axis step-by-step Process Reward Verifier; returns `first_error_step`, `overall_score`, and per-transition scores |
+| `score_prm` | `(steps: list[str], problem: str \| None = None, reference: str \| None = None) -> dict` | Problem- & reference-grounded 3-axis PRM verifier; catches `OffTask` (score `0.0`) & `AnswerMismatch` (`<= 0.15`) anti-hack |
 | `balance_reaction` | `(rxn: str) -> str` | Balances neutral or ionic reactions via exact RREF (`MnO4^- + ...`), raises `ValueError` on unbalanceable input |
 | `diff` | `(expr: str, var: str = "x") -> str` | Exact symbolic derivative (`ParseMode::Lenient`) |
 | `grad` | `(expr: str, vars: str = "x,y") -> str` | Exact multivariate gradient `[df/dx, df/dy, ...]` |
@@ -255,7 +258,7 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 | `linreg` | `(xs: list[float] \| str, ys: list[float] \| str) -> dict` | Ordinary least-squares linear regression (`slope`, `intercept`, `r`, `r_squared`, `rmse`) |
 | `matrix_op` | `(op: str, matrix_a: str, extra_b: str = "") -> dict` | Matrix engine (`rref`, `det`, `inv`, `transpose`, `nullspace`, `eig`, `lu`, `qr`, `svd`, `lstsq`, `matmul`, `linsolve`) |
 | `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `lu(...)`, `qr(...)`, `svd(...)`, `lstsq(...)`, `fft(...)`, `factorial`/`comb`/`perm`/`catalan`/`mod`, `sum`/`prod`, `stats`/`linreg`/`erf`/`normal_cdf`, `hessian`/`critical2d`, `limit(..., 0+)`, `cross(...)`, `relativity(...)`, `bohr(...)`, `smiles(...)`, `faraday(...)`, `convert(...)`, `balance(...)`, etc.) |
-| `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed") -> list[dict]` | In-memory batch synthesis using `qedx-gen` |
+| `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed", curriculum="balanced", trace_mode="pure_cot") -> list[dict]` | In-memory batch synthesis (`easy\|pretrain\|balanced\|hard`, `pure_cot\|mixed\|tir`) using `qedx-gen` |
 | `generate_stream` | `(out_dir, target_tokens=10M, shard_tokens=5M, ...) -> dict` | Parallel `O(1)` RAM `.zst` shard streaming directly from Python (returns manifest metrics) |
 | `filter_dataset` | `(input_path, out_pass, out_reject=None, min_prm=0.85, ...) -> dict` | Layer-B `.jsonl[.zst]` verification & PRM filtering directly from Python |
 | `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0) -> list[dict]` | Online Hard-Example Mining (including `"combinatorics"`, `"stats"`, `"linreg"`, `"critical2d"`, `"radical"`, `"v07"`, `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`, `"lorentz"`, `"rotation"`, `"circuits"`, `"relativity"`, `"photoelectric"`, `"bohr"`, `"smiles"`, `"ice"`, `"arrhenius"`, `"faraday"`) |
@@ -273,7 +276,7 @@ Given `steps = [s_0, s_1, ..., s_k]`, `score_math_steps` evaluates every adjacen
 - If all transitions are sound: `mean(transition_score)` where `PrmErrorKind::NoProgress` transitions (`x = x`, repeated steps) score **`0.0`** and real transitions score `0.7 * soundness + 0.2 * progress + 0.1 * bridgeability`.
 
 Possible `error_kind` strings:
-`"None"`, `"AlgebraicMismatch"`, `"UnitMismatch"`, `"ConservationViolation"`, `"DomainDropped"`, `"ExtraneousRoot"`, `"ParseFailure"`, `"NoProgress"`.
+`"None"`, `"AlgebraicMismatch"`, `"UnitMismatch"`, `"ConservationViolation"`, `"DomainDropped"`, `"ExtraneousRoot"`, `"ParseFailure"`, `"NoProgress"`, `"OffTask"`, `"AnswerMismatch"`.
 
 ### 4.3 Example Bit4 RLVR Reward + Online Mining Loop (GRPO-Safe)
 

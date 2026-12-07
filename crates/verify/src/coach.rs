@@ -284,6 +284,16 @@ fn classify_error(
             String::from("Derivation step could not be parsed as valid mathematics."),
             String::from("Write balanced parentheses and explicit operators cleanly on each line."),
         ),
+        Some(PrmErrorKind::OffTask) => (
+            "OffTask",
+            String::from("Reasoning steps are unrelated to the assigned problem."),
+            String::from("Start directly from the given problem variables, numbers, and equation."),
+        ),
+        Some(PrmErrorKind::AnswerMismatch) => (
+            "AnswerMismatch",
+            String::from("Final derivation result does not match the required solution."),
+            String::from("Recheck arithmetic, algebraic steps, and problem conditions from the start."),
+        ),
         _ => classify_by_context(input, model_clean),
     }
 }

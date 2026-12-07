@@ -200,6 +200,8 @@ fn prm_error_str(kind: PrmErrorKind) -> &'static str {
         PrmErrorKind::ExtraneousRoot => "ExtraneousRoot",
         PrmErrorKind::ParseFailure => "ParseFailure",
         PrmErrorKind::NoProgress => "NoProgress",
+        PrmErrorKind::OffTask => "OffTask",
+        PrmErrorKind::AnswerMismatch => "AnswerMismatch",
     }
 }
 

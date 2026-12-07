@@ -6,7 +6,9 @@ use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::is_equiv_str;
 
 use crate::config::{DifficultyVec, SyntheticSample, TraceMode, TraceStyle};
-use crate::format_helpers::{build_sample, fmt_linear, fmt_quad, fmt_shift, pick_var};
+use crate::format_helpers::{
+    build_sample, fmt_linear, fmt_quad, fmt_shift, pick_var, should_emit_tir,
+};
 use crate::rng::SplitMix64;
 
 pub fn gen_math_competition(
@@ -519,7 +521,7 @@ pub fn gen_comp_deg4_sys2_ode2(
             let ans = format_expr(&arena, sol.y_expr, FormatKind::Plain);
             let rhs_str = k.to_string();
             let ode_lhs = fmt_quad(1, b, c, "r");
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (TraceStyle::Tir, format!("<c>ode2(1, {b}, {c}, {y0}, {dy0}, {k})</c><r>{ans}</r>"))
             } else {
@@ -564,7 +566,7 @@ pub fn gen_comp_deg4_sys2_ode2(
                 return None;
             }
             let ans = format!("[{gx}, {gy}]");
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (TraceStyle::Tir, format!("<c>grad({f_s}, x, y)</c><r>{ans}</r>"))
             } else {

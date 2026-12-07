@@ -84,6 +84,26 @@ pub unsafe extern "C" fn qedx_score_prm_json(steps_joined: *const c_char) -> *mu
 }
 
 /// # Safety
+/// `steps_joined` must be a valid NUL-terminated UTF-8 C string (`problem` and `reference` may be NULL or empty).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_score_prm_grounded_json(
+    steps_joined: *const c_char,
+    problem: *const c_char,
+    reference: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(raw) = (unsafe { cstr_to_str(steps_joined) }) else {
+            return into_c_ptr(String::from("{\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let steps: Vec<&str> = raw.split("||").map(str::trim).filter(|s| !s.is_empty()).collect();
+        let prob = unsafe { cstr_to_str(problem) }.filter(|s| !s.trim().is_empty());
+        let ref_s = unsafe { cstr_to_str(reference) }.filter(|s| !s.trim().is_empty());
+        into_c_ptr(api::score_prm_grounded_json(&steps, prob, ref_s))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"error\":\"panic\"}")))
+}
+
+/// # Safety
 /// `rxn` must be a valid NUL-terminated UTF-8 C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_balance_reaction(rxn: *const c_char) -> *mut c_char {
@@ -111,6 +131,26 @@ pub unsafe extern "C" fn qedx_generate_jsonl(
     catch_unwind(|| {
         let dom = unsafe { cstr_to_str(domain) }.unwrap_or("mixed");
         into_c_ptr(api::generate_jsonl(seed, shard_id, count, dom))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `domain`, `curriculum`, and `trace_mode` must be NULL or valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_jsonl_with(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    domain: *const c_char,
+    curriculum: *const c_char,
+    trace_mode: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let dom = unsafe { cstr_to_str(domain) }.unwrap_or("mixed");
+        let cur = unsafe { cstr_to_str(curriculum) }.unwrap_or("balanced");
+        let tm = unsafe { cstr_to_str(trace_mode) }.unwrap_or("pure_cot");
+        into_c_ptr(api::generate_jsonl_with(seed, shard_id, count, dom, cur, tm))
     })
     .unwrap_or_else(|_| into_c_ptr(String::new()))
 }

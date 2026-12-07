@@ -9,7 +9,7 @@ use qedx_verify::{EquivMode, is_equiv_str_with_options};
 
 use crate::config::{DifficultyVec, SyntheticSample, TraceMode, TraceStyle};
 use crate::format_helpers::{
-    build_sample, fmt_linear, fmt_quad, fmt_shift, format_poly_terms, pick_var,
+    build_sample, fmt_linear, fmt_quad, fmt_shift, format_poly_terms, pick_var, should_emit_tir,
 };
 use crate::rng::SplitMix64;
 
@@ -59,7 +59,7 @@ pub fn gen_v07_combinatorics(
                     return None;
                 }
                 let ans = c_val.to_string();
-                let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+                let use_tir = should_emit_tir(trace_mode, 25, rng);
                 let (style, steps) = if use_tir {
                     (
                         TraceStyle::Tir,
@@ -108,7 +108,7 @@ pub fn gen_v07_combinatorics(
                 let c2 = combinations(n2, k2, &mut budget).ok()?;
                 let total = c1.mul(&c2, &mut budget).ok()?;
                 let ans = total.to_string();
-                let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+                let use_tir = should_emit_tir(trace_mode, 25, rng);
                 let (style, steps) = if use_tir {
                     (
                         TraceStyle::Tir,
@@ -152,7 +152,7 @@ pub fn gen_v07_combinatorics(
                     return None;
                 }
                 let ans = p_val.to_string();
-                let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+                let use_tir = should_emit_tir(trace_mode, 25, rng);
                 let (style, steps) = if use_tir {
                     (
                         TraceStyle::Tir,
@@ -191,7 +191,7 @@ pub fn gen_v07_combinatorics(
                 let p2 = permutations(n2, k2, &mut budget).ok()?;
                 let total = p1.mul(&p2, &mut budget).ok()?;
                 let ans = total.to_string();
-                let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+                let use_tir = should_emit_tir(trace_mode, 25, rng);
                 let (style, steps) = if use_tir {
                     (
                         TraceStyle::Tir,
@@ -344,7 +344,7 @@ pub fn gen_v07_combinatorics(
                 let cat = catalan(n, &mut budget).ok()?;
                 let c2n = combinations(2 * n, n, &mut budget).ok()?;
                 let ans = cat.to_string();
-                let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+                let use_tir = should_emit_tir(trace_mode, 25, rng);
                 let (style, steps) = if use_tir {
                     (
                         TraceStyle::Tir,
@@ -392,7 +392,7 @@ pub fn gen_v07_combinatorics(
                 let bx = cn.mul(&ExactInt::from_i64(b), &mut budget).ok()?;
                 let sum_val = ax.add(&bx, &mut budget).ok()?;
                 let ans = sum_val.to_string();
-                let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+                let use_tir = should_emit_tir(trace_mode, 25, rng);
                 let (style, steps) = if use_tir {
                     (
                         TraceStyle::Tir,
@@ -486,7 +486,7 @@ pub fn gen_v07_combinatorics(
                 return None;
             }
             let ans = direct.to_string();
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -571,7 +571,7 @@ pub fn gen_v07_rational_gcd_radical(
         }
 
         let ans = simplified.clone();
-        let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+        let use_tir = should_emit_tir(trace_mode, 25, rng);
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
@@ -634,7 +634,7 @@ pub fn gen_v07_rational_gcd_radical(
         }
 
         let ans = format!("x = {x0}");
-        let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+        let use_tir = should_emit_tir(trace_mode, 25, rng);
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
@@ -706,7 +706,7 @@ pub fn gen_v07_stats_linreg(
             .map(std::string::ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+        let use_tir = should_emit_tir(trace_mode, 25, rng);
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
@@ -781,7 +781,7 @@ pub fn gen_v07_stats_linreg(
             "y = {:.4}*x + {:.4} (R^2={:.4})",
             lr.slope, lr.intercept, lr.r_squared
         );
-        let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+        let use_tir = should_emit_tir(trace_mode, 25, rng);
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
@@ -857,7 +857,7 @@ pub fn gen_v07_limits_critical2d(
                 return None;
             };
             let ans = format_expr(&arena, res_id, FormatKind::Plain);
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -923,7 +923,7 @@ pub fn gen_v07_limits_critical2d(
             };
             let side_ch = if from_right { '+' } else { '-' };
             let den_sign = if p == 2 || from_right { "0+" } else { "0-" };
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -981,7 +981,7 @@ pub fn gen_v07_limits_critical2d(
             let ans = format_expr(&arena, res_id, FormatKind::Plain);
             let side_ch = if from_right { '+' } else { '-' };
             let sign_val = if from_right { 1 } else { -1 };
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -1040,7 +1040,7 @@ pub fn gen_v07_limits_critical2d(
             let f_common = fmt_shift(v, r);
             let f_num = fmt_linear(a, b, v);
             let f_den = fmt_linear(c, d, v);
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -1158,7 +1158,7 @@ pub fn gen_v07_limits_critical2d(
                 hess_lines.push(format!("- ({cx}, {cy}): D = {d_s}, f_xx = {fxx_s} => {kind_s}"));
             }
             let ans = summary.join("; ");
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -1237,7 +1237,7 @@ pub fn gen_v07_limits_critical2d(
             };
             let ans = format!("({cx}, {cy}): {kind_s}");
             let det_h = 4 * a * c - b * b;
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+            let use_tir = should_emit_tir(trace_mode, 25, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,

@@ -10,7 +10,8 @@ use crate::config::{
     Compression, DifficultyVec, OutputFormat, StreamGenConfig, SyntheticSample, TraceMode,
     json_escape,
 };
-use crate::families::{generate_for_tag_v2, generate_one_v2};
+use crate::families::{generate_for_family_exact, generate_for_tag_v2, generate_one_v2};
+use crate::format_helpers::sample_matches_trace_mode;
 use crate::quota::QuotaTracker;
 use crate::rng::SplitMix64;
 
@@ -132,7 +133,7 @@ pub fn generate_stream(cfg: &StreamGenConfig) -> io::Result<StreamManifest> {
             .into_par_iter()
             .map(|offset| {
                 let id = base_idx + (offset as u64);
-                for salt in 0u64..12 {
+                for salt in 0u64..24 {
                     let mut rng = SplitMix64::from_coords(
                         cfg.seed.wrapping_add(salt.wrapping_mul(0x517c_c1b7_2722_0a95)),
                         cur_shard,
@@ -141,13 +142,19 @@ pub fn generate_stream(cfg: &StreamGenConfig) -> io::Result<StreamManifest> {
                     if let Some(s) =
                         generate_one_v2(id, cfg.domain, &diff, cfg.trace_mode, cfg.curriculum, &mut rng)
                         && s.verified
+                        && sample_matches_trace_mode(&s, cfg.trace_mode)
                     {
                         return s;
                     }
                 }
                 let mut rng = SplitMix64::from_coords(cfg.seed, cur_shard, id ^ 0xface);
-                generate_for_tag_v2(id, "quadratic", &diff, cfg.trace_mode, &mut rng)
-                    .expect("quadratic fallback always succeeds")
+                if cfg.trace_mode == TraceMode::Tir {
+                    generate_for_family_exact(id, "diff_dense", diff.depth, &diff, TraceMode::Tir, &mut rng)
+                        .expect("diff_dense TIR fallback succeeds")
+                } else {
+                    generate_for_tag_v2(id, "quadratic", &diff, cfg.trace_mode, &mut rng)
+                        .expect("quadratic fallback always succeeds")
+                }
             })
             .collect();
 

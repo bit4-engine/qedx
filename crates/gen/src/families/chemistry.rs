@@ -7,7 +7,7 @@ use qedx_chem::{
 use qedx_core::{Budget, ExactRat};
 
 use crate::config::{DifficultyVec, SyntheticSample, TraceMode, TraceStyle};
-use crate::format_helpers::{build_sample, fmt_exact_decimal};
+use crate::format_helpers::{build_sample, fmt_exact_decimal, should_emit_tir};
 use crate::rng::SplitMix64;
 
 pub fn gen_chemistry(
@@ -118,7 +118,7 @@ pub fn gen_chem_advanced_v06(
             let time_s = (rng.range_i64(5, 120) * 60) as f64;
             let res = faraday_electrolysis(cur, time_s, n_e, molar_m).ok()?;
             let ans = format!("{:.4} g", res.mass_deposited_g);
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let use_tir = should_emit_tir(trace_mode, 30, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -202,7 +202,7 @@ pub fn gen_chem_advanced_v06(
             let analysis = parse_smiles_formula(&smiles, &mut budget).ok()?;
             let mass_f64 = analysis.molar_mass_g_mol.to_f64_approx();
             let ans = format!("{}, IHD = {}, M = {:.2} g/mol", analysis.hill_formula, analysis.ihd, mass_f64);
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let use_tir = should_emit_tir(trace_mode, 30, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -439,7 +439,7 @@ pub fn gen_chem_balance_dense(
     }
 
     let detail = describe_conservation_steps(&balanced);
-    let (style, steps) = if trace_mode == TraceMode::Tir && rng.chance(25) {
+    let (style, steps) = if should_emit_tir(trace_mode, 25, rng) {
         (
             TraceStyle::Tir,
             format!("<c>balance({rxn_owned})</c><r>{ans}</r>\n{detail}"),

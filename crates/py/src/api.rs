@@ -6,12 +6,13 @@ use qedx_core::{
 use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
     GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
-    generate_batch, generate_drill, generate_stream, mine_hard_examples, prompt_fingerprint,
+    generate_batch, generate_batch_with, generate_drill, generate_stream, mine_hard_examples,
+    prompt_fingerprint,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
-    CoachInput, PrmErrorKind, QtyTolerance, diagnose_and_coach, is_equiv_qty_str, is_equiv_str,
-    score_math_steps,
+    CoachInput, PrmErrorKind, PrmReport, QtyTolerance, diagnose_and_coach, is_equiv_qty_str,
+    is_equiv_str, score_math_steps, score_math_steps_grounded,
 };
 use qedx_wasm::TirSession;
 
@@ -36,10 +37,7 @@ pub fn is_equiv_qty(
     is_equiv_qty_str(lhs, rhs, tol, &mut budget).equivalent
 }
 
-pub fn score_prm_json(steps: &[&str]) -> String {
-    let mut budget = Budget::default_native();
-    let report = score_math_steps(steps, &mut budget);
-
+fn format_prm_report_json(report: &PrmReport) -> String {
     let first_err = match report.first_error_step {
         Some(i) => i.to_string(),
         None => String::from("null"),
@@ -68,6 +66,22 @@ pub fn score_prm_json(steps: &[&str]) -> String {
     )
 }
 
+pub fn score_prm_json(steps: &[&str]) -> String {
+    let mut budget = Budget::default_native();
+    let report = score_math_steps(steps, &mut budget);
+    format_prm_report_json(&report)
+}
+
+pub fn score_prm_grounded_json(
+    steps: &[&str],
+    problem: Option<&str>,
+    reference: Option<&str>,
+) -> String {
+    let mut budget = Budget::default_native();
+    let report = score_math_steps_grounded(steps, problem, reference, &mut budget);
+    format_prm_report_json(&report)
+}
+
 pub fn balance_reaction_str(rxn: &str) -> Result<String, String> {
     let mut budget = Budget::default_native();
     balance_reaction(rxn, &mut budget)
@@ -85,6 +99,40 @@ pub fn generate_jsonl(seed: u64, shard_id: u32, count: usize, domain: &str) -> S
         difficulty: DifficultyVec::default(),
     };
     let batch = generate_batch(&cfg);
+    batch
+        .iter()
+        .map(|s| s.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn generate_jsonl_with(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    domain: &str,
+    curriculum: &str,
+    trace_mode: &str,
+) -> String {
+    let dom = parse_domain(domain);
+    let tmode = parse_trace_mode(trace_mode);
+    let prof = parse_curriculum(curriculum);
+    let cfg = GenConfig {
+        seed,
+        shard_id,
+        count,
+        domain: dom,
+        difficulty: DifficultyVec {
+            depth: match prof {
+                CurriculumProfile::Easy => 1,
+                CurriculumProfile::Pretrain | CurriculumProfile::Balanced => 2,
+                CurriculumProfile::Hard => 4,
+            },
+            include_tir: tmode != TraceMode::PureCoT,
+            ..DifficultyVec::default()
+        },
+    };
+    let batch = generate_batch_with(&cfg, tmode, prof);
     batch
         .iter()
         .map(|s| s.to_jsonl())
@@ -173,16 +221,8 @@ pub fn generate_stream_json(
         "jsonl" => OutputFormat::Jsonl,
         _ => OutputFormat::Textbook,
     };
-    let tmode = match trace_mode.trim().to_ascii_lowercase().as_str() {
-        "tir" => TraceMode::Tir,
-        "mixed" => TraceMode::Mixed,
-        _ => TraceMode::PureCoT,
-    };
-    let prof = match curriculum.trim().to_ascii_lowercase().as_str() {
-        "pretrain" => CurriculumProfile::Pretrain,
-        "hard" => CurriculumProfile::Hard,
-        _ => CurriculumProfile::Balanced,
-    };
+    let tmode = parse_trace_mode(trace_mode);
+    let prof = parse_curriculum(curriculum);
     let comp = match compress.trim().to_ascii_lowercase().as_str() {
         "none" => Compression::None,
         _ => Compression::Zstd,
@@ -467,6 +507,23 @@ fn parse_weighted_csv(csv: &str) -> Vec<(String, u32)> {
         .collect()
 }
 
+fn parse_trace_mode(s: &str) -> TraceMode {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "tir" => TraceMode::Tir,
+        "mixed" => TraceMode::Mixed,
+        _ => TraceMode::PureCoT,
+    }
+}
+
+fn parse_curriculum(s: &str) -> CurriculumProfile {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "easy" => CurriculumProfile::Easy,
+        "pretrain" => CurriculumProfile::Pretrain,
+        "hard" => CurriculumProfile::Hard,
+        _ => CurriculumProfile::Balanced,
+    }
+}
+
 fn prm_err_name(k: PrmErrorKind) -> &'static str {
     match k {
         PrmErrorKind::None => "None",
@@ -477,6 +534,8 @@ fn prm_err_name(k: PrmErrorKind) -> &'static str {
         PrmErrorKind::ExtraneousRoot => "ExtraneousRoot",
         PrmErrorKind::ParseFailure => "ParseFailure",
         PrmErrorKind::NoProgress => "NoProgress",
+        PrmErrorKind::OffTask => "OffTask",
+        PrmErrorKind::AnswerMismatch => "AnswerMismatch",
     }
 }
 

@@ -6,7 +6,7 @@ use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::is_equiv_expr;
 
 use crate::config::{DifficultyVec, SyntheticSample, TraceMode, TraceStyle};
-use crate::format_helpers::{build_sample, fmt_linear, fmt_quad, pick_var};
+use crate::format_helpers::{build_sample, fmt_linear, fmt_quad, pick_var, should_emit_tir};
 use crate::rng::SplitMix64;
 
 pub fn gen_math_calculus(
@@ -117,7 +117,7 @@ pub fn gen_diff_dense(
     let expr = parse_expr(&expr_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
     let deriv = diff(&mut arena, expr, sym, &mut budget).ok()?;
     let ans = format_expr(&arena, deriv, FormatKind::Plain);
-    let use_tir = trace_mode == TraceMode::Tir && diff_cfg.include_tir && rng.chance(25);
+    let use_tir = diff_cfg.include_tir && should_emit_tir(trace_mode, 25, rng);
     let (style, steps) = if use_tir {
         (TraceStyle::Tir, format!("<c>diff({expr_s}, {v})</c><r>{ans}</r>\n{trace_body}"))
     } else {
@@ -183,7 +183,7 @@ pub fn gen_integrate_dense(
     } else {
         format!("Method ({}):\n{}", res.method, res.steps.join("\n"))
     };
-    let use_tir = trace_mode == TraceMode::Tir && diff_cfg.include_tir && rng.chance(25);
+    let use_tir = diff_cfg.include_tir && should_emit_tir(trace_mode, 25, rng);
     let (style, steps) = if use_tir {
         (
             TraceStyle::Tir,

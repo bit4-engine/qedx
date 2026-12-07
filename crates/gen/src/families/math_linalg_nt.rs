@@ -8,7 +8,7 @@ use qedx_core::{
 use qedx_parse::{FormatKind, format_expr};
 
 use crate::config::{DifficultyVec, SyntheticSample, TraceMode, TraceStyle};
-use crate::format_helpers::{build_sample, fmt_quad, fmt_shift};
+use crate::format_helpers::{build_sample, fmt_quad, fmt_shift, should_emit_tir};
 use crate::rng::SplitMix64;
 
 pub fn gen_math_linalg_nt(
@@ -189,7 +189,7 @@ pub fn gen_matrix_rref_solve(
         let rref = mat.rref(&mut budget).ok()?;
         let ans = fmt_matrix(&rref.matrix);
         let ops_with_checkpoints = format_rref_with_checkpoints(&mat, &rref.ops, &mut budget)?;
-        let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+        let use_tir = should_emit_tir(trace_mode, 25, rng);
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
@@ -446,7 +446,7 @@ pub fn gen_nt_crt_xgcd_dioph(
                 return None;
             }
             let ans = format!("{} (mod {})", sol.remainder, sol.modulus);
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(20);
+            let use_tir = should_emit_tir(trace_mode, 20, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,

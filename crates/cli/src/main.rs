@@ -29,7 +29,7 @@ use qedx_phys::{
     relativistic_kinematics, solve_harmonic_oscillator, solve_physics, solve_rc_charging,
 };
 use qedx_units::{DimVec, Unit, convert_rat, lookup_unit};
-use qedx_verify::{QtyTolerance, is_equiv_qty_str, is_equiv_str, score_math_steps};
+use qedx_verify::{QtyTolerance, is_equiv_qty_str, is_equiv_str, score_math_steps_grounded};
 use qedx_wasm::TirSession;
 use qedx_wasm::matrix_api::{
     format_matrix_plain, format_vec_plain, parse_exact_matrix, parse_rat_vector,
@@ -72,8 +72,8 @@ fn print_usage() {
          \tqedx-cli ode2 <a> <b> <c> <y0> <dy0> [--const <k> | --exp <k,rate>]\n\
          \tqedx-cli dimcheck \"<lhs = rhs>\" --dims \"F=force,m=mass,a=accel\"\n\
          \tqedx-cli equiv \"<lhs>\" \"<rhs>\" [--qty] [--rel-tol <f64>]\n\
-         \tqedx-cli prm \"<step1> || <step2> || ...\"\n\
-         \tqedx-cli gen --count <N> [--seed <u64>] [--shard <u32>] [--domain math|phys|chem|mixed] [--format textbook|chatml|jsonl] [--no-tir|--tir] [--curriculum pretrain|balanced|hard] [--out-dir <dir> --target-tokens <T> --shard-tokens <S> --compress zstd|none]\n\
+         \tqedx-cli prm \"<step1> || <step2> || ...\" [--problem \"<prompt>\"] [--reference \"<ans>\"]\n\
+         \tqedx-cli gen --count <N> [--seed <u64>] [--shard <u32>] [--domain math|phys|chem|mixed] [--format textbook|chatml|jsonl] [--no-tir|--tir|--mixed-tir] [--curriculum easy|pretrain|balanced|hard] [--out-dir <dir> --target-tokens <T> --shard-tokens <S> --compress zstd|none]\n\
          \tqedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error] [--prose-steps extract|strict|skip] [--max-records <N>]\n\
          \tqedx-cli tir \"<cmd1>; <cmd2>\""
     );
@@ -645,17 +645,35 @@ fn run_equiv(args: &[String]) {
 
 fn run_prm(args: &[String]) {
     if args.is_empty() {
-        eprintln!("Usage: qedx-cli prm \"<step1> || <step2> || ...\"");
+        eprintln!("Usage: qedx-cli prm \"<step1> || <step2> || ...\" [--problem \"<p>\"] [--reference \"<r>\"]");
         process::exit(2);
     }
-    let joined = args.join(" ");
+    let mut step_args: Vec<&str> = Vec::new();
+    let mut problem: Option<&str> = None;
+    let mut reference: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--problem" => {
+                i += 1;
+                problem = args.get(i).map(String::as_str);
+            }
+            "--reference" => {
+                i += 1;
+                reference = args.get(i).map(String::as_str);
+            }
+            s => step_args.push(s),
+        }
+        i += 1;
+    }
+    let joined = step_args.join(" ");
     let steps: Vec<&str> = joined
         .split("||")
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
     let mut budget = Budget::default_native();
-    let report = score_math_steps(&steps, &mut budget);
+    let report = score_math_steps_grounded(&steps, problem, reference, &mut budget);
     println!("overall_score: {:.4}", report.overall_score);
     println!("first_error_step: {:?}", report.first_error_step);
     for s in &report.step_scores {
@@ -742,14 +760,16 @@ fn run_gen(args: &[String]) {
             }
             "--no-tir" => trace_mode = TraceMode::PureCoT,
             "--tir" => trace_mode = TraceMode::Tir,
+            "--mixed-tir" => trace_mode = TraceMode::Mixed,
             "--curriculum" => {
                 i += 1;
                 curriculum = match args.get(i).map(String::as_str) {
+                    Some("easy") => CurriculumProfile::Easy,
                     Some("pretrain") => CurriculumProfile::Pretrain,
                     Some("balanced") => CurriculumProfile::Balanced,
                     Some("hard") => CurriculumProfile::Hard,
                     _ => {
-                        eprintln!("--curriculum must be pretrain, balanced, or hard");
+                        eprintln!("--curriculum must be easy, pretrain, balanced, or hard");
                         process::exit(2);
                     }
                 };

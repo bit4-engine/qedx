@@ -9,7 +9,9 @@ use qedx_core::{
 };
 use qedx_parse::{ParseMode, parse_expr};
 
-use crate::equiv::{is_equiv_expr, strip_answer_wrappers};
+use crate::equiv::{
+    QtyTolerance, is_equiv_expr, is_equiv_qty_str, is_equiv_str, strip_answer_wrappers,
+};
 use crate::eval::{ExactEvalVal, PROBE_VALUES, eval_exact_rat, eval_f64_strict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub enum PrmErrorKind {
     ExtraneousRoot,
     ParseFailure,
     NoProgress,
+    OffTask,
+    AnswerMismatch,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +91,206 @@ pub fn score_math_steps(steps: &[&str], budget: &mut Budget) -> PrmReport {
         first_error_step,
         overall_score,
     }
+}
+
+/// Problem- and reference-grounded 3-axis PRM scorer preventing off-task reward hacking
+/// (e.g., grading unrelated `x = 1 + 1 -> x = 2` on a differential equation prompt as `1.0`).
+pub fn score_math_steps_grounded(
+    steps: &[&str],
+    problem: Option<&str>,
+    reference: Option<&str>,
+    budget: &mut Budget,
+) -> PrmReport {
+    let mut report = score_math_steps(steps, budget);
+    if steps.len() < 2 || report.step_scores.is_empty() {
+        return report;
+    }
+
+    // 1. Problem-grounding check
+    if let Some(prob) = problem
+        && is_off_task_steps(prob, steps)
+    {
+        if let Some(first) = report.step_scores.first_mut() {
+            first.soundness = 0.0;
+            first.progress = 0.0;
+            first.bridgeability = 0.0;
+            first.error_kind = PrmErrorKind::OffTask;
+            first.note = String::from("steps are unrelated to the given problem");
+        }
+        report.first_error_step = Some(0);
+        report.overall_score = 0.0;
+        return report;
+    }
+
+    // 2. Reference-grounding check on final step
+    if let Some(ref_raw) = reference {
+        let ref_clean = strip_answer_wrappers(ref_raw).trim();
+        let last_step = steps.last().copied().unwrap_or("");
+        let last_clean = strip_answer_wrappers(last_step).trim();
+        let matches_ref = !ref_clean.is_empty()
+            && check_step_matches_reference(last_clean, ref_clean, budget);
+        if !matches_ref {
+            let last_idx = report.step_scores.len().saturating_sub(1);
+            if report.first_error_step.is_none() {
+                if let Some(last) = report.step_scores.get_mut(last_idx) {
+                    last.soundness = 0.0;
+                    last.error_kind = PrmErrorKind::AnswerMismatch;
+                    last.note = String::from("final step does not match reference answer");
+                }
+                report.first_error_step = Some(last_idx);
+            }
+            report.overall_score = if report.first_error_step == Some(0) {
+                0.0
+            } else {
+                report.overall_score.min(0.15)
+            };
+        }
+    }
+
+    report
+}
+
+fn check_step_matches_reference(step_clean: &str, ref_clean: &str, budget: &mut Budget) -> bool {
+    if is_equiv_str(step_clean, ref_clean, budget).equivalent {
+        return true;
+    }
+    let ref_has_unit = ref_clean
+        .rsplit_once(char::is_whitespace)
+        .is_some_and(|(v, u)| v.bytes().any(|b| b.is_ascii_digit()) && u.bytes().any(|b| b.is_ascii_alphabetic()) && !ref_clean.contains('='));
+    if ref_has_unit {
+        let tol = QtyTolerance {
+            rel_tol: 1e-4,
+            abs_tol: 1e-6,
+            check_sig_figs: false,
+        };
+        if is_equiv_qty_str(step_clean, ref_clean, tol, budget).equivalent {
+            return true;
+        }
+    }
+    if !ref_clean.contains('=')
+        && let Some((_, rhs)) = step_clean.rsplit_once('=')
+    {
+        let rhs_t = rhs.trim();
+        if !rhs_t.is_empty() && is_equiv_str(rhs_t, ref_clean, budget).equivalent {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_off_task_steps(problem: &str, steps: &[&str]) -> bool {
+    let prob_vars = extract_math_vars(problem);
+    let prob_funcs = extract_math_funcs(problem);
+    let prob_nums = extract_nontrivial_nums(problem);
+    let prob_big_nums: Vec<&String> = prob_nums.iter().filter(|s| s.as_str() != "2").collect();
+
+    if prob_vars.is_empty() && prob_funcs.is_empty() && prob_nums.is_empty() {
+        return false;
+    }
+
+    let step0 = steps.first().copied().unwrap_or("");
+    let step0_vars = extract_math_vars(step0);
+    let step0_funcs = extract_math_funcs(step0);
+    let step0_nums = extract_nontrivial_nums(step0);
+
+    let mut all_steps = String::new();
+    for (i, s) in steps.iter().enumerate() {
+        if i > 0 {
+            all_steps.push('\n');
+        }
+        all_steps.push_str(s);
+    }
+    let all_vars = extract_math_vars(&all_steps);
+    let all_funcs = extract_math_funcs(&all_steps);
+
+    let vars_overlap = prob_vars.iter().any(|v| all_vars.contains(v));
+    let funcs_overlap = prob_funcs.iter().any(|f| all_funcs.contains(f) || step0_funcs.contains(f));
+    let step0_nums_overlap = prob_nums.iter().any(|n| step0_nums.contains(n));
+
+    if !prob_vars.is_empty() && !vars_overlap && !funcs_overlap && !step0_nums_overlap {
+        return true;
+    }
+    if !prob_big_nums.is_empty() && !step0_nums_overlap && !funcs_overlap && step0_vars != prob_vars {
+        return true;
+    }
+    if !prob_big_nums.is_empty() && !step0_nums_overlap && !funcs_overlap {
+        // Also ensure big problem numbers (>= 3) weren't completely ignored on step 0
+        let all_nums = extract_nontrivial_nums(&all_steps);
+        let any_big_in_all = prob_big_nums.iter().any(|n| all_nums.contains(*n));
+        if !any_big_in_all {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_nontrivial_nums(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            let tok = &text[start..i];
+            let trimmed = tok.trim_end_matches('.');
+            if trimmed != "0" && trimmed != "1" && !trimmed.is_empty() {
+                let s = String::from(trimmed);
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn extract_math_vars(text: &str) -> Vec<u8> {
+    const CANDIDATES: [u8; 10] = *b"xytunkwzsr";
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    for (i, &b) in bytes.iter().enumerate() {
+        if !CANDIDATES.contains(&b) {
+            continue;
+        }
+        let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
+        let next = bytes.get(i + 1).copied();
+        let prev_alpha = prev.is_some_and(|c| c.is_ascii_alphabetic());
+        let next_alpha = next.is_some_and(|c| c.is_ascii_alphabetic());
+        if prev_alpha || next_alpha {
+            continue;
+        }
+        // Must touch math punctuation or standalone single-letter variable context (excluding plain English prose 'a'/'i')
+        let near_math = matches!(prev, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b'(' | b'=' | b'\'' | b' '))
+            && matches!(next, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b')' | b'=' | b'\'' | b',' | b' ') | None);
+        let is_math_context = prev.is_none()
+            || matches!(prev, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b'(' | b'='))
+            || matches!(next, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b')' | b'=' | b'\''))
+            || near_math;
+        if is_math_context && !out.contains(&b) {
+            out.push(b);
+        }
+    }
+    out
+}
+
+fn extract_math_funcs(text: &str) -> Vec<&'static str> {
+    const FUNCS: [&str; 12] = [
+        "sin", "cos", "tan", "sec", "csc", "cot", "sinh", "cosh", "tanh", "exp", "ln", "sqrt",
+    ];
+    let lower = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    for &f in &FUNCS {
+        if lower.contains(f) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 fn score_single_transition(

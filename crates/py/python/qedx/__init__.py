@@ -54,6 +54,9 @@ _LIB.qedx_is_equiv_qty.restype = ctypes.c_int
 _LIB.qedx_score_prm_json.argtypes = [ctypes.c_char_p]
 _LIB.qedx_score_prm_json.restype = ctypes.c_void_p
 
+_LIB.qedx_score_prm_grounded_json.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_score_prm_grounded_json.restype = ctypes.c_void_p
+
 _LIB.qedx_balance_reaction.argtypes = [ctypes.c_char_p]
 _LIB.qedx_balance_reaction.restype = ctypes.c_void_p
 
@@ -64,6 +67,16 @@ _LIB.qedx_generate_jsonl.argtypes = [
     ctypes.c_char_p,
 ]
 _LIB.qedx_generate_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_generate_jsonl_with.argtypes = [
+    ctypes.c_uint64,
+    ctypes.c_uint32,
+    ctypes.c_size_t,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_jsonl_with.restype = ctypes.c_void_p
 
 _LIB.qedx_mine_hard_jsonl.argtypes = [
     ctypes.c_uint64,
@@ -187,9 +200,22 @@ def is_equiv_qty(
     return rc == 1
 
 
-def score_prm(steps: list[str]) -> dict[str, Any]:
+def score_prm(
+    steps: list[str],
+    problem: str | None = None,
+    reference: str | None = None,
+) -> dict[str, Any]:
     joined = " || ".join(steps)
-    raw_json = _take_c_str(_LIB.qedx_score_prm_json(joined.encode("utf-8")))
+    if problem is None and reference is None:
+        raw_json = _take_c_str(_LIB.qedx_score_prm_json(joined.encode("utf-8")))
+    else:
+        raw_json = _take_c_str(
+            _LIB.qedx_score_prm_grounded_json(
+                joined.encode("utf-8"),
+                problem.encode("utf-8") if problem is not None else None,
+                reference.encode("utf-8") if reference is not None else None,
+            )
+        )
     return json.loads(raw_json)
 
 
@@ -205,9 +231,18 @@ def generate_samples(
     seed: int = 42,
     shard_id: int = 0,
     domain: str = "mixed",
+    curriculum: str = "balanced",
+    trace_mode: str = "pure_cot",
 ) -> list[dict[str, Any]]:
     raw = _take_c_str(
-        _LIB.qedx_generate_jsonl(seed, shard_id, count, domain.encode("utf-8"))
+        _LIB.qedx_generate_jsonl_with(
+            seed,
+            shard_id,
+            count,
+            domain.encode("utf-8"),
+            curriculum.encode("utf-8"),
+            trace_mode.encode("utf-8"),
+        )
     )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
 

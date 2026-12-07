@@ -8,7 +8,7 @@ use qedx_verify::is_equiv_str;
 
 use crate::config::{DifficultyVec, SyntheticSample, TraceMode, TraceStyle};
 use crate::format_helpers::{
-    build_sample, fmt_cubic, fmt_linear, fmt_quad, fmt_shift, pick_var,
+    build_sample, fmt_cubic, fmt_linear, fmt_quad, fmt_shift, pick_var, should_emit_tir,
 };
 use crate::rng::SplitMix64;
 
@@ -183,7 +183,7 @@ pub fn gen_partial_fractions(
         return None;
     }
 
-    let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+    let use_tir = should_emit_tir(trace_mode, 25, rng);
     let (style, steps) = if use_tir {
         (
             TraceStyle::Tir,
@@ -304,18 +304,28 @@ pub fn gen_linear_quadratic_cubic(
             .map(|&id| format_expr(&arena, id, FormatKind::Plain))
             .collect::<Vec<_>>()
             .join(", ");
-        let steps = res
-            .steps
-            .iter()
-            .map(|s| format!("[{}] {}", s.rule, s.description))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let use_tir = should_emit_tir(trace_mode, 25, rng);
+        let (style, steps) = if use_tir {
+            (
+                TraceStyle::Tir,
+                format!("<c>solve({eq_s}, {v})</c><r>{v} in {{{ans}}}</r>"),
+            )
+        } else {
+            (
+                TraceStyle::DirectCoT,
+                res.steps
+                    .iter()
+                    .map(|s| format!("[{}] {}", s.rule, s.description))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        };
         Some(build_sample(
             id,
             "math",
             "linear_quadratic_cubic",
             tier.max(3),
-            TraceStyle::DirectCoT,
+            style,
             2,
             vec![String::from("cubic"), String::from("RationalRootTheorem")],
             format!("Find all real roots of {eq_s}."),
@@ -352,7 +362,7 @@ pub fn gen_linear_quadratic_cubic(
             .collect::<Vec<_>>()
             .join(", ");
 
-        let use_tir = trace_mode == TraceMode::Tir && diff.include_tir && rng.chance(25);
+        let use_tir = diff.include_tir && should_emit_tir(trace_mode, 25, rng);
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
@@ -433,7 +443,7 @@ pub fn gen_complex_quadratic(
     }
     let disc = b * b - 4 * c;
     let two_imag = format!("{}*i", 2 * beta);
-    let use_tir = trace_mode == TraceMode::Tir && rng.chance(25);
+    let use_tir = should_emit_tir(trace_mode, 25, rng);
     let (style, steps) = if use_tir {
         (
             TraceStyle::Tir,

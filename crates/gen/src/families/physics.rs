@@ -12,7 +12,7 @@ use qedx_units::{convert_rat, lookup_unit};
 use qedx_verify::{QtyTolerance, is_equiv_qty_str, is_equiv_str};
 
 use crate::config::{DifficultyVec, SyntheticSample, TraceMode, TraceStyle};
-use crate::format_helpers::{build_sample, fmt_rat_with_decimal};
+use crate::format_helpers::{build_sample, fmt_rat_with_decimal, should_emit_tir};
 use crate::rng::SplitMix64;
 
 pub fn gen_physics(
@@ -91,7 +91,7 @@ pub fn gen_phys_modern_vec(
             let force = lorentz_force(&q_rat, &e_vec, &v_vec, &b_vec, &mut budget).ok()?;
 
             let ans = format!("[{}, {}, {}] N", force.x, force.y, force.z);
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let use_tir = should_emit_tir(trace_mode, 30, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -215,7 +215,7 @@ pub fn gen_phys_modern_vec(
             let beta = (beta_pct as f64) / 100.0;
             let res = relativistic_kinematics(mass_kg, beta).ok()?;
             let ans = format!("gamma = {:.6}, K = {:.4e} J", res.gamma, res.kinetic_energy_j);
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let use_tir = should_emit_tir(trace_mode, 30, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -300,7 +300,7 @@ pub fn gen_phys_modern_vec(
             let b = bohr_hydrogen_transition(n_init, n_final).ok()?;
             let kind = if b.is_emission { "emission" } else { "absorption" };
             let ans = format!("dE = {:.4} eV, lambda = {:.2} nm", b.delta_e_ev, b.wavelength_nm);
-            let use_tir = trace_mode == TraceMode::Tir && rng.chance(30);
+            let use_tir = should_emit_tir(trace_mode, 30, rng);
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
@@ -783,7 +783,7 @@ pub fn gen_phys_units_dense(
                 let ms = convert_rat(&ExactRat::from_i64(kmh), &u_from, &u_to, &mut budget).ok()?;
                 let ms_disp = fmt_rat_with_decimal(&ms);
                 let ans = format!("{ms_disp} m/s");
-                let use_tir = trace_mode == TraceMode::Tir && diff_cfg.include_tir && rng.chance(25);
+                let use_tir = diff_cfg.include_tir && should_emit_tir(trace_mode, 25, rng);
                 let (style, steps) = if use_tir {
                     (TraceStyle::Tir, format!("<c>convert({kmh}, km/h, m/s)</c><r>{ans}</r>"))
                 } else {

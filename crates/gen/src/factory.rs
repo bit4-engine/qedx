@@ -3,7 +3,8 @@ use rayon::prelude::*;
 use crate::config::{
     CurriculumProfile, Domain, FailureTelemetry, GenConfig, SyntheticSample, TraceMode,
 };
-use crate::families::{generate_for_tag_v2, generate_one_v2};
+use crate::families::{generate_for_family_exact, generate_for_tag_v2, generate_one_v2};
+use crate::format_helpers::sample_matches_trace_mode;
 use crate::quota::QuotaTracker;
 use crate::rng::SplitMix64;
 
@@ -27,7 +28,7 @@ pub fn generate_batch_with(
         .into_par_iter()
         .map(|i| {
             let id = i as u64;
-            for salt in 0u64..16 {
+            for salt in 0u64..24 {
                 let mut rng = SplitMix64::from_coords(
                     config.seed.wrapping_add(salt.wrapping_mul(0x517c_c1b7_2722_0a95)),
                     config.shard_id,
@@ -41,13 +42,19 @@ pub fn generate_batch_with(
                     curriculum,
                     &mut rng,
                 ) && sample.verified
+                    && sample_matches_trace_mode(&sample, trace_mode)
                 {
                     return sample;
                 }
             }
             let mut rng = SplitMix64::from_coords(config.seed, config.shard_id, id ^ 0xface);
-            generate_for_tag_v2(id, "quadratic", &config.difficulty, trace_mode, &mut rng)
-                .expect("quadratic fallback always succeeds")
+            if trace_mode == TraceMode::Tir {
+                generate_for_family_exact(id, "diff_dense", config.difficulty.depth, &config.difficulty, TraceMode::Tir, &mut rng)
+                    .expect("diff_dense TIR fallback succeeds")
+            } else {
+                generate_for_tag_v2(id, "quadratic", &config.difficulty, trace_mode, &mut rng)
+                    .expect("quadratic fallback always succeeds")
+            }
         })
         .collect();
 
@@ -68,6 +75,7 @@ pub fn generate_batch_with(
                 curriculum,
                 &mut rng,
             ) && alt.verified
+                && sample_matches_trace_mode(&alt, trace_mode)
             {
                 let _ = tracker.try_accept(&alt);
                 out.push(alt);

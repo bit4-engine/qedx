@@ -2,6 +2,7 @@ use qedx_core::Budget;
 use qedx_verify::{
     EquivMode, PrmErrorKind, QtyTolerance, is_equiv_qty_str, is_equiv_str,
     is_equiv_str_with_options, score_chem_reaction_step, score_math_steps,
+    score_math_steps_grounded,
 };
 
 #[test]
@@ -111,4 +112,33 @@ fn prm_detects_first_error_step_extraneous_roots_and_chem_conservation() {
     let chem_bad = score_chem_reaction_step("H2 + O2 -> H2O", &mut budget);
     assert_eq!(chem_bad.soundness, 0.0);
     assert_eq!(chem_bad.error_kind, PrmErrorKind::ConservationViolation);
+
+    // BUG Q2 regression: grounded PRM rejects off-task reward hacking ("x = 1 + 1 -> x = 2" on 4th-order ODE)
+    let hacked = score_math_steps_grounded(
+        &["x = 1 + 1", "x = 2"],
+        Some("Solve the ODE y'''' - 16*y = 0"),
+        Some("c1*exp(2*t) + c2*exp(-2*t) + c3*cos(2*t) + c4*sin(2*t)"),
+        &mut budget,
+    );
+    assert_eq!(hacked.overall_score, 0.0);
+    assert_eq!(hacked.first_error_step, Some(0));
+    assert_eq!(hacked.step_scores[0].error_kind, PrmErrorKind::OffTask);
+
+    let on_task_wrong_end = score_math_steps_grounded(
+        &["2*x + 4 = 10", "2*x = 6"],
+        Some("Solve 2*x + 4 = 10 for x"),
+        Some("3"),
+        &mut budget,
+    );
+    assert!(on_task_wrong_end.overall_score <= 0.15);
+    assert_eq!(on_task_wrong_end.step_scores[0].error_kind, PrmErrorKind::AnswerMismatch);
+
+    let grounded_ok = score_math_steps_grounded(
+        &["2*x + 4 = 10", "2*x = 6", "x = 3"],
+        Some("Solve 2*x + 4 = 10 for x"),
+        Some("3"),
+        &mut budget,
+    );
+    assert!(grounded_ok.overall_score > 0.85, "grounded_ok={grounded_ok:?}");
+    assert_eq!(grounded_ok.first_error_step, None);
 }

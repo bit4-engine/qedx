@@ -358,3 +358,53 @@ fn generate_drill_zero_copy_and_family_consistency() {
         }
     }
 }
+
+#[test]
+fn tir_mode_is_100_percent_tool_calls_and_easy_curriculum_excludes_competition() {
+    let cfg = GenConfig {
+        seed: 42,
+        shard_id: 0,
+        count: 200,
+        domain: Domain::Mixed,
+        difficulty: DifficultyVec {
+            depth: 4,
+            include_tir: true,
+            ..DifficultyVec::default()
+        },
+    };
+
+    // BUG Q1: TraceMode::Tir MUST emit <c>...</c> on 100% of samples across Mixed/Hard
+    let tir_batch = generate_batch_with(&cfg, TraceMode::Tir, CurriculumProfile::Hard);
+    assert_eq!(tir_batch.len(), 200);
+    let with_c = tir_batch.iter().filter(|s| s.response.contains("<c>")).count();
+    assert_eq!(with_c, 200, "expected 200/200 TIR samples with <c>, got {with_c}");
+
+    // PureCoT emits 0% <c>
+    let pure_batch = generate_batch_with(&cfg, TraceMode::PureCoT, CurriculumProfile::Balanced);
+    assert_eq!(
+        pure_batch.iter().filter(|s| s.response.contains("<c>")).count(),
+        0
+    );
+
+    // Mixed emits both TIR and non-TIR traces
+    let mixed_batch = generate_batch_with(&cfg, TraceMode::Mixed, CurriculumProfile::Balanced);
+    let mixed_c = mixed_batch.iter().filter(|s| s.response.contains("<c>")).count();
+    assert!(
+        mixed_c > 10 && mixed_c < 180,
+        "expected balanced mixed TIR ratio, got {mixed_c}/200"
+    );
+
+    // BUG Q3: Easy curriculum excludes competition and Tier 4-5 problems
+    let easy_batch = generate_batch_with(&cfg, TraceMode::Tir, CurriculumProfile::Easy);
+    assert_eq!(easy_batch.len(), 200);
+    assert_eq!(
+        easy_batch.iter().filter(|s| s.response.contains("<c>")).count(),
+        200,
+        "Easy + Tir should also emit 100% <c>"
+    );
+    for s in &easy_batch {
+        assert!(!s.family.starts_with("comp_"), "Easy emitted competition family {}", s.family);
+        assert_ne!(s.family, "chem_ph_buffer_ksp");
+        assert!(s.difficulty_tier <= 3, "Easy emitted high tier {}", s.difficulty_tier);
+    }
+}
