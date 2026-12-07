@@ -333,11 +333,18 @@ pub fn is_equiv_str_with_options(
     }
 
     // 8. Standard symbolic + Schwartz-Zippel equivalence
+    let a_expr_s = normalize_percent_str(a_clean, budget).unwrap_or_else(|| normalize_inf_tokens(a_clean));
+    let b_expr_s = normalize_percent_str(b_clean, budget).unwrap_or_else(|| normalize_inf_tokens(b_clean));
     let mut arena = ExprArena::new();
-    let ea = parse_expr(&normalize_inf_tokens(a_clean), ParseMode::Lenient, &mut arena, budget);
-    let eb = parse_expr(&normalize_inf_tokens(b_clean), ParseMode::Lenient, &mut arena, budget);
+    let ea = parse_expr(&a_expr_s, ParseMode::Lenient, &mut arena, budget);
+    let eb = parse_expr(&b_expr_s, ParseMode::Lenient, &mut arena, budget);
     match (ea, eb) {
-        (Ok(id_a), Ok(id_b)) => is_equiv_expr_with_options(&mut arena, id_a, id_b, mode, seed, budget),
+        (Ok(id_a), Ok(id_b)) => {
+            if let Some((ua, ub)) = unwrap_single_var_assignment(&arena, id_a, id_b) {
+                return is_equiv_expr_with_options(&mut arena, ua, ub, mode, seed, budget);
+            }
+            is_equiv_expr_with_options(&mut arena, id_a, id_b, mode, seed, budget)
+        }
         (Err(err_a), Err(_)) => {
             if let Some(res) = try_compare_structured_text_or_kv(a_clean, b_clean, mode, seed, budget) {
                 res
@@ -774,6 +781,52 @@ fn normalize_inf_tokens(s: &str) -> String {
     s.replace("\\infty", "inf")
         .replace("∞", "inf")
         .replace("+inf", "inf")
+}
+
+fn normalize_percent_str(s: &str, budget: &mut Budget) -> Option<String> {
+    let trimmed = s.trim();
+    let val = trimmed.strip_suffix('%')?.trim();
+    if val.is_empty() {
+        return None;
+    }
+    let mut arena = ExprArena::new();
+    let id = parse_expr(val, ParseMode::Lenient, &mut arena, budget).ok()?;
+    if !arena.free_vars(id).is_empty() {
+        return None;
+    }
+    Some(alloc::format!("({val})/100"))
+}
+
+fn unwrap_single_var_assignment(
+    arena: &ExprArena,
+    a: ExprId,
+    b: ExprId,
+) -> Option<(ExprId, ExprId)> {
+    match (arena.node(a), arena.node(b)) {
+        (ExprNode::Rel(qedx_core::RelOp::Eq, la, ra), other)
+            if !matches!(other, ExprNode::Rel(_, _, _)) =>
+        {
+            if let ExprNode::Var(sym) = arena.node(*la)
+                && !arena.free_vars(*ra).contains(sym)
+                && !arena.free_vars(b).contains(sym)
+            {
+                return Some((*ra, b));
+            }
+            None
+        }
+        (other, ExprNode::Rel(qedx_core::RelOp::Eq, lb, rb))
+            if !matches!(other, ExprNode::Rel(_, _, _)) =>
+        {
+            if let ExprNode::Var(sym) = arena.node(*lb)
+                && !arena.free_vars(*rb).contains(sym)
+                && !arena.free_vars(a).contains(sym)
+            {
+                return Some((a, *rb));
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 fn compare_structured_sets(

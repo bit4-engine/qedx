@@ -17,6 +17,7 @@ class RolloutItem:
     model_output: str
     steps: list[str] | None = None
     is_quantity: bool = False
+    problem: str | None = None
 
 
 @dataclass
@@ -40,8 +41,14 @@ class RLVRCurriculumLoop:
         else:
             outcome_ok = qedx.is_equiv(item.model_output, item.expected_answer)
 
-        prm_report = qedx.score_prm(item.steps) if item.steps else None
-        prm_ok = True if prm_report is None else prm_report["first_error_step"] is None
+        prm_report = (
+            qedx.score_prm(item.steps, problem=item.problem, reference=item.expected_answer)
+            if item.steps
+            else None
+        )
+        prm_ok = True if prm_report is None else (
+            prm_report["first_error_step"] is None and float(prm_report["overall_score"]) > 0.0
+        )
         reward = 1.0 if (outcome_ok and prm_ok) else (0.2 if outcome_ok else 0.0)
 
         if outcome_ok and prm_ok:
@@ -57,13 +64,30 @@ class RLVRCurriculumLoop:
             "prm_report": prm_report,
         }
 
-    def sample_hard_batch(self, count: int = 64, seed: int = 0, shard_id: int = 0) -> list[dict[str, Any]]:
+    def sample_hard_batch(
+        self,
+        count: int = 64,
+        seed: int = 0,
+        shard_id: int = 0,
+        domain: str = "mixed",
+        curriculum: str = "balanced",
+        trace_mode: str = "pure_cot",
+    ) -> list[dict[str, Any]]:
         if not self.failed_rules and not self.failed_domains:
-            return qedx.generate_samples(count=count, seed=seed, shard_id=shard_id, domain="mixed")
+            return qedx.generate_samples(
+                count=count,
+                seed=seed,
+                shard_id=shard_id,
+                domain=domain,
+                curriculum=curriculum,
+                trace_mode=trace_mode,
+            )
         return qedx.mine_hard_examples(
             failed_rules=dict(self.failed_rules),
             failed_domains=dict(self.failed_domains),
             count=count,
             seed=seed,
             shard_id=shard_id,
+            curriculum=curriculum,
+            trace_mode=trace_mode,
         )

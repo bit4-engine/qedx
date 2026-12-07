@@ -110,6 +110,9 @@ impl TirSession {
         if let Some(inner) = strip_call(trimmed, "convert") {
             return exec_convert(inner, &self.bindings, &mut budget);
         }
+        if let Some(inner) = strip_call(trimmed, "add") {
+            return exec_add_qty(inner, &self.bindings, &mut budget);
+        }
         if let Some(inner) = strip_call(trimmed, "equiv") {
             return exec_equiv(inner, &self.bindings, &mut budget);
         }
@@ -520,6 +523,73 @@ fn exec_convert(inner: &str, bindings: &[(String, String)], budget: &mut Budget)
     match convert_rat(&val, &from, &to, budget) {
         Ok(out) => ok_tag(&format!("{out} {}", to.symbol)),
         Err(err) => err_from_unit(&err),
+    }
+}
+
+fn split_qty_arg(arg: &str) -> Option<(&str, &str)> {
+    let trimmed = arg.trim();
+    let (val_s, unit_s) = trimmed.rsplit_once(char::is_whitespace)?;
+    let val_t = val_s.trim();
+    let unit_t = unit_s.trim();
+    if val_t.is_empty() || unit_t.is_empty() {
+        return None;
+    }
+    Some((val_t, unit_t))
+}
+
+fn exec_add_qty(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag(
+            "InvalidArgs",
+            "add expects add(<val1> <unit1>, <val2> <unit2>)",
+        );
+    }
+    let Some((v1_raw, u1_raw)) = split_qty_arg(args[0]) else {
+        return err_tag("InvalidArgs", "add first argument must be '<value> <unit>'");
+    };
+    let Some((v2_raw, u2_raw)) = split_qty_arg(args[1]) else {
+        return err_tag("InvalidArgs", "add second argument must be '<value> <unit>'");
+    };
+
+    let v1_s = bindings
+        .iter()
+        .find(|(k, _)| k == v1_raw)
+        .map_or(v1_raw, |(_, v)| v.as_str());
+    let v2_s = bindings
+        .iter()
+        .find(|(k, _)| k == v2_raw)
+        .map_or(v2_raw, |(_, v)| v.as_str());
+
+    let v1 = match parse_rat_or_decimal(v1_s, budget) {
+        Ok(v) => v,
+        Err(err) => return err_from_qedx(&err),
+    };
+    let v2 = match parse_rat_or_decimal(v2_s, budget) {
+        Ok(v) => v,
+        Err(err) => return err_from_qedx(&err),
+    };
+    let u1 = match lookup_unit(u1_raw, budget) {
+        Ok(u) => u,
+        Err(err) => return err_from_unit(&err),
+    };
+    let u2 = match lookup_unit(u2_raw, budget) {
+        Ok(u) => u,
+        Err(err) => return err_from_unit(&err),
+    };
+    if u1.dim != u2.dim {
+        return err_tag(
+            "UnitMismatch",
+            &format!("cannot combine {} with {}", u1.dim, u2.dim),
+        );
+    }
+    let v2_conv = match convert_rat(&v2, &u2, &u1, budget) {
+        Ok(v) => v,
+        Err(err) => return err_from_unit(&err),
+    };
+    match v1.add(&v2_conv, budget) {
+        Ok(sum) => ok_tag(&format!("{sum} {}", u1.symbol)),
+        Err(err) => err_from_qedx(&err),
     }
 }
 

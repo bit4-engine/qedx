@@ -3,7 +3,9 @@ use rayon::prelude::*;
 use crate::config::{
     CurriculumProfile, Domain, FailureTelemetry, GenConfig, SyntheticSample, TraceMode,
 };
-use crate::families::{generate_for_family_exact, generate_for_tag_v2, generate_one_v2};
+use crate::families::{
+    fallback_sample, generate_for_tag_v2, generate_one_v2, sample_matches_domain,
+};
 use crate::format_helpers::sample_matches_trace_mode;
 use crate::quota::QuotaTracker;
 use crate::rng::SplitMix64;
@@ -48,13 +50,7 @@ pub fn generate_batch_with(
                 }
             }
             let mut rng = SplitMix64::from_coords(config.seed, config.shard_id, id ^ 0xface);
-            if trace_mode == TraceMode::Tir {
-                generate_for_family_exact(id, "diff_dense", config.difficulty.depth, &config.difficulty, TraceMode::Tir, &mut rng)
-                    .expect("diff_dense TIR fallback succeeds")
-            } else {
-                generate_for_tag_v2(id, "quadratic", &config.difficulty, trace_mode, &mut rng)
-                    .expect("quadratic fallback always succeeds")
-            }
+            fallback_sample(id, config.domain, &config.difficulty, trace_mode, &mut rng)
         })
         .collect();
 
@@ -76,6 +72,7 @@ pub fn generate_batch_with(
                 &mut rng,
             ) && alt.verified
                 && sample_matches_trace_mode(&alt, trace_mode)
+                && sample_matches_domain(&alt, config.domain)
             {
                 let _ = tracker.try_accept(&alt);
                 out.push(alt);
@@ -166,18 +163,20 @@ pub fn mine_hard_examples_with(
                 if let Some(s) = sample
                     && s.verified
                     && sample_matches_trace_mode(&s, trace_mode)
+                    && (!weighted_tags.is_empty()
+                        || !weighted_domains.is_empty()
+                        || sample_matches_domain(&s, base_config.domain))
                 {
                     return s;
                 }
             }
             let mut rng = SplitMix64::from_coords(base_config.seed, base_config.shard_id, id ^ 0xbeef);
-            if trace_mode == TraceMode::Tir {
-                generate_for_family_exact(id, "diff_dense", eff_diff.depth, &eff_diff, TraceMode::Tir, &mut rng)
-                    .expect("diff_dense TIR fallback succeeds")
+            let fb_dom = if !weighted_domains.is_empty() {
+                *rng.choose(&weighted_domains)
             } else {
-                generate_for_tag_v2(id, "quadratic", &eff_diff, trace_mode, &mut rng)
-                    .expect("quadratic fallback always succeeds")
-            }
+                base_config.domain
+            };
+            fallback_sample(id, fb_dom, &eff_diff, trace_mode, &mut rng)
         })
         .collect()
 }

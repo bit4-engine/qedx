@@ -338,4 +338,9 @@ fn v05_wasm_tir_and_json_endpoints() {
     assert_eq!(sess.exec("<c>perm(13, 5) * perm(10, 3)</c>"), "<r>111196800</r>");
     assert_eq!(sess.exec("<c>3*catalan(4) + 2*catalan(3)</c>"), "<r>52</r>");
     assert_eq!(sess.exec("<c>factorial(5) + comb(6, 2)</c>"), "<r>135</r>");
+
+    // BUG Q9: add(qty1, qty2) executes unit addition and dimensional mismatch cleanly
+    assert_eq!(sess.exec("<c>add(500 m, 1 km)</c>"), "<r>1500 m</r>");
+    let add_err = sess.exec("<c>add(108 km/h, 19 s)</c>");
+    assert!(add_err.starts_with("<err code=\"UnitMismatch\">cannot combine "), "add_err={add_err}");
 }

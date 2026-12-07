@@ -154,6 +154,77 @@ fn generate_one_tir_v2(
     }
 }
 
+pub fn sample_matches_domain(sample: &SyntheticSample, domain: Domain) -> bool {
+    match domain {
+        Domain::Mixed => true,
+        Domain::Math => sample.domain == "math",
+        Domain::Physics => sample.domain == "physics",
+        Domain::Chemistry => sample.domain == "chemistry",
+    }
+}
+
+pub fn fallback_sample(
+    id: u64,
+    domain: Domain,
+    diff: &DifficultyVec,
+    trace_mode: TraceMode,
+    rng: &mut SplitMix64,
+) -> SyntheticSample {
+    let eff_diff = DifficultyVec {
+        include_tir: !matches!(trace_mode, TraceMode::PureCoT),
+        ..*diff
+    };
+    match domain {
+        Domain::Physics => {
+            for attempt in 0..64 {
+                let s = if attempt % 2 == 0 {
+                    physics::gen_phys_units_dense(id, 1, &eff_diff, trace_mode, rng)
+                } else {
+                    physics::gen_phys_modern_vec(id, 2, trace_mode, rng)
+                };
+                if let Some(sample) = s
+                    && sample.verified
+                    && sample_matches_trace_mode(&sample, trace_mode)
+                    && sample.domain == "physics"
+                {
+                    return sample;
+                }
+            }
+            physics::gen_phys_units_dense(id, 1, &eff_diff, trace_mode, rng)
+                .expect("physics fallback succeeds")
+        }
+        Domain::Chemistry => {
+            for _ in 0..64 {
+                if let Some(sample) = chemistry::gen_chem_balance_dense(id, 1, trace_mode, rng)
+                    && sample.verified
+                    && sample_matches_trace_mode(&sample, trace_mode)
+                    && sample.domain == "chemistry"
+                {
+                    return sample;
+                }
+            }
+            chemistry::gen_chem_balance_dense(id, 1, trace_mode, rng)
+                .expect("chemistry fallback succeeds")
+        }
+        Domain::Math | Domain::Mixed => {
+            if trace_mode == TraceMode::Tir {
+                generate_for_family_exact(
+                    id,
+                    "diff_dense",
+                    eff_diff.depth,
+                    &eff_diff,
+                    TraceMode::Tir,
+                    rng,
+                )
+                .expect("diff_dense TIR fallback succeeds")
+            } else {
+                generate_for_tag_v2(id, "quadratic", &eff_diff, trace_mode, rng)
+                    .expect("quadratic fallback always succeeds")
+            }
+        }
+    }
+}
+
 pub fn generate_one_v2(
     id: u64,
     domain: Domain,
@@ -204,7 +275,7 @@ pub fn generate_one_v2(
         }
     };
 
-    candidate.filter(|s| sample_matches_trace_mode(s, trace_mode))
+    candidate.filter(|s| sample_matches_trace_mode(s, trace_mode) && sample_matches_domain(s, domain))
 }
 
 pub fn generate_for_tag_v2(
@@ -337,10 +408,10 @@ pub fn generate_for_family_exact(
         "chem_advanced_v06" => chemistry::gen_chem_advanced_v06(id, tier, trace_mode, rng),
 
         // Cross-domain & adversarial families
-        "cross_chem_to_gas"
-        | "cross_chem_to_thermo"
-        | "cross_phys_to_complex"
-        | "cross_unit_phys_calc" => cross_domain::gen_cross_domain(id, tier, rng),
+        "cross_chem_to_gas" => cross_domain::gen_cross_chem_to_gas(id, tier, rng),
+        "cross_chem_to_thermo" => cross_domain::gen_cross_chem_to_thermo(id, tier, rng),
+        "cross_phys_to_complex" => cross_domain::gen_cross_phys_to_complex(id, tier, rng),
+        "cross_unit_phys_calc" => cross_domain::gen_cross_unit_phys_calc(id, tier, rng),
         "adv_distractor" => adversarial::gen_adv_distractor(id, tier, rng),
         "adv_unsolvable_mismatch" => adversarial::gen_adv_unsolvable_mismatch(id, tier, rng),
         "adv_backtrack" => adversarial::gen_adv_backtrack(id, tier, rng),

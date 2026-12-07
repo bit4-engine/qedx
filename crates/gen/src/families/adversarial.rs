@@ -448,15 +448,17 @@ pub fn gen_adv_tir_recovery(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<S
     let mut budget = Budget::default_native();
     let km_h = lookup_unit("km/h", &mut budget).ok()?;
     let m_s = lookup_unit("m/s", &mut budget).ok()?;
+    let s_unit = lookup_unit("s", &mut budget).ok()?;
     let speed_ms = convert_rat(&ExactRat::from_i64(speed_kmh), &km_h, &m_s, &mut budget).ok()?;
     let dist_m = speed_ms.mul(&ExactRat::from_i64(time_s), &mut budget).ok()?;
     let ans = format!("{dist_m} m");
 
     let steps = format!(
-        "<c>add({speed_kmh} km/h, {time_s} s)</c><err code=\"UnitMismatch\">cannot combine L·T^-1 with T</err>\n\
+        "<c>add({speed_kmh} km/h, {time_s} s)</c><err code=\"UnitMismatch\">cannot combine {} with {}</err>\n\
          Convert km/h to m/s first:\n\
          <c>convert({speed_kmh}, km/h, m/s)</c><r>{speed_ms} m/s</r>\n\
-         <c>{speed_ms} * {time_s}</c><r>{dist_m}</r>"
+         <c>{speed_ms} * {time_s}</c><r>{dist_m}</r>",
+        km_h.dim, s_unit.dim
     );
     Some(build_sample(
         id,

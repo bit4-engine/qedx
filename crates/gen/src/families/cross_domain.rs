@@ -26,7 +26,7 @@ pub fn gen_cross_domain(
     }
 }
 
-fn gen_cross_chem_to_gas(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
+pub(crate) fn gen_cross_chem_to_gas(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     // Chem stoich (n_H2, n_O2 or Al + HCl -> H2 gas) -> PV = nRT
     let mut budget = Budget::default_native();
     let bal = balance_reaction("Al + HCl -> AlCl3 + H2", &mut budget).ok()?;
@@ -96,7 +96,7 @@ fn gen_cross_chem_to_gas(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synt
     ))
 }
 
-fn gen_cross_chem_to_thermo(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
+pub(crate) fn gen_cross_chem_to_thermo(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
     let bal = balance_reaction("CH4 + O2 -> CO2 + H2O", &mut budget).ok()?;
     let n_ch4 = rng.range_i64(1, 30);
@@ -147,7 +147,7 @@ fn gen_cross_chem_to_thermo(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<S
     ))
 }
 
-fn gen_cross_phys_to_complex(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
+pub(crate) fn gen_cross_phys_to_complex(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
     let r_i = rng.range_i64(1, 80);
     let l_i = rng.range_i64(1, 40);
@@ -198,7 +198,7 @@ fn gen_cross_phys_to_complex(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<
     ))
 }
 
-fn gen_cross_unit_phys_calc(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
+pub(crate) fn gen_cross_unit_phys_calc(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<SyntheticSample> {
     let mut arena = ExprArena::new();
     let mut budget = Budget::default_native();
     let t = arena.intern_sym("t");

@@ -407,4 +407,37 @@ fn tir_mode_is_100_percent_tool_calls_and_easy_curriculum_excludes_competition()
         assert_ne!(s.family, "chem_ph_buffer_ksp");
         assert!(s.difficulty_tier <= 3, "Easy emitted high tier {}", s.difficulty_tier);
     }
+
+    // BUG Q12 & Q13: strict single-domain isolation & exact cross-domain drill dispatch
+    for (dom, expected) in [
+        (Domain::Math, "math"),
+        (Domain::Physics, "physics"),
+        (Domain::Chemistry, "chemistry"),
+    ] {
+        for tm in [TraceMode::PureCoT, TraceMode::Tir, TraceMode::Mixed] {
+            let dcfg = GenConfig {
+                seed: 77,
+                shard_id: 0,
+                count: 60,
+                domain: dom,
+                difficulty: DifficultyVec {
+                    depth: 2,
+                    include_tir: tm != TraceMode::PureCoT,
+                    ..DifficultyVec::default()
+                },
+            };
+            let batch = generate_batch_with(&dcfg, tm, CurriculumProfile::Balanced);
+            assert_eq!(batch.len(), 60);
+            for s in &batch {
+                assert_eq!(s.domain, expected, "domain leak for {expected} ({tm:?}): got {}", s.family);
+            }
+        }
+    }
+
+    let c1 = qedx_gen::generate_drill("cross_chem_to_thermo", 2, 5, 55, &[]);
+    assert_eq!(c1.len(), 5);
+    assert!(c1.iter().all(|s| s.family == "cross_chem_to_thermo"));
+    let c2 = qedx_gen::generate_drill("cross_phys_to_complex", 2, 5, 55, &[]);
+    assert_eq!(c2.len(), 5);
+    assert!(c2.iter().all(|s| s.family == "cross_phys_to_complex"));
 }

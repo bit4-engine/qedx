@@ -194,4 +194,14 @@ fn bug_q4_and_q6_structured_equiv_and_multi_root_prm() {
     );
     assert_eq!(multi_bad.first_error_step, Some(1));
     assert_eq!(multi_bad.step_scores[1].error_kind, PrmErrorKind::ExtraneousRoot);
+
+    // BUG Q11: single-root assignment & percentage equivalences
+    assert!(is_equiv_str("x = 3", "3", &mut budget).equivalent);
+    assert!(is_equiv_str("3", "x = 3", &mut budget).equivalent);
+    assert!(!is_equiv_str("x = 3", "4", &mut budget).equivalent);
+    assert!(!is_equiv_str("x = 3", "x", &mut budget).equivalent);
+    assert!(!is_equiv_str("x = 2", "x = 3", &mut budget).equivalent);
+    assert!(is_equiv_str("25%", "0.25", &mut budget).equivalent);
+    assert!(is_equiv_str("25 %", "1/4", &mut budget).equivalent);
+    assert!(!is_equiv_str("25%", "0.26", &mut budget).equivalent);
 }
