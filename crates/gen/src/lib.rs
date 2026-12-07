@@ -7,6 +7,7 @@
 //! - Layer-B verification & PRM filter pipeline (`filter_dataset`) for external datasets
 
 pub mod config;
+pub mod drill;
 pub mod factory;
 pub mod families;
 pub mod filter;
@@ -20,7 +21,9 @@ pub use config::{
     GenConfig, OutputFormat, StreamGenConfig, SyntheticSample, TraceMode, TraceStyle,
     estimate_tokens,
 };
+pub use drill::generate_drill;
 pub use factory::{generate_batch, generate_batch_with, mine_hard_examples};
 pub use filter::{FilterConfig, FilterReport, ProseStepsMode, extract_math_from_step, filter_dataset};
 pub use qedx_core::StepGraph;
+pub use quota::prompt_fingerprint;
 pub use streaming::{StreamManifest, generate_stream};

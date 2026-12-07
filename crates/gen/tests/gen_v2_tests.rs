@@ -321,3 +321,40 @@ fn v07_high_entropy_no_early_dedup_ceiling() {
     check_family("v07_stats_linreg", gen_v07_stats_linreg, 1003);
     check_family("v07_rational_gcd_radical", gen_v07_rational_gcd_radical, 1004);
 }
+
+#[test]
+fn generate_drill_zero_copy_and_family_consistency() {
+    use qedx_gen::{generate_drill, prompt_fingerprint};
+
+    for (family, tier, k) in [
+        ("partial_fractions", 3u8, 6usize),
+        ("v07_combinatorics", 3, 10),
+        ("v07_limits_critical2d", 4, 6),
+        ("diff_dense", 2, 6),
+        ("phys_units_dense", 2, 6),
+        ("chem_balance_dense", 3, 6),
+    ] {
+        let wave1 = generate_drill(family, tier, k, 4242, &[]);
+        assert_eq!(wave1.len(), k, "{family}: unexpected wave1 count");
+
+        let mut wave1_fps = Vec::with_capacity(k);
+        for s in &wave1 {
+            assert!(s.verified);
+            assert_eq!(s.family, family, "drill drifted out of family {family}");
+            assert!(!s.response.contains("<c>"));
+            assert!(!s.response.contains("<r>"));
+            let fp = prompt_fingerprint(&s.prompt);
+            assert!(!wave1_fps.contains(&fp), "duplicate inside wave1 for {family}");
+            wave1_fps.push(fp);
+        }
+
+        let wave2 = generate_drill(family, tier, k, 4242, &wave1_fps);
+        assert_eq!(wave2.len(), k, "{family}: unexpected wave2 count");
+        for s in &wave2 {
+            assert!(s.verified);
+            assert_eq!(s.family, family);
+            let fp = prompt_fingerprint(&s.prompt);
+            assert!(!wave1_fps.contains(&fp), "wave2 repeated excluded prompt in {family}");
+        }
+    }
+}

@@ -375,6 +375,73 @@ pub unsafe extern "C" fn qedx_matrix_op_json(
 }
 
 /// # Safety
+/// All non-NULL string pointers must be valid NUL-terminated UTF-8 C strings (`steps_joined` uses `" || "`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_diagnose_and_coach_json(
+    problem: *const c_char,
+    reference: *const c_char,
+    model_answer: *const c_char,
+    steps_joined: *const c_char,
+    family: *const c_char,
+    domain: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let prob = unsafe { cstr_to_str(problem) }.unwrap_or("");
+        let Some(ref_s) = (unsafe { cstr_to_str(reference) }) else {
+            return into_c_ptr(String::from("{\"error\":\"invalid_reference\"}"));
+        };
+        let model_s = unsafe { cstr_to_str(model_answer) }.unwrap_or("");
+        let steps_raw = unsafe { cstr_to_str(steps_joined) }.unwrap_or("");
+        let steps: Vec<&str> = steps_raw
+            .split("||")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let fam = unsafe { cstr_to_str(family) }.unwrap_or("");
+        let dom = unsafe { cstr_to_str(domain) }.unwrap_or("");
+        into_c_ptr(api::diagnose_and_coach_json(
+            prob, ref_s, model_s, &steps, fam, dom,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"error\":\"panic\"}")))
+}
+
+/// # Safety
+/// `family_or_rule` and `exclude_fps_csv` must be valid NUL-terminated UTF-8 C strings (nullable).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_drill_jsonl(
+    family_or_rule: *const c_char,
+    difficulty_tier: u8,
+    count: usize,
+    seed: u64,
+    exclude_fps_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let fam = unsafe { cstr_to_str(family_or_rule) }.unwrap_or("AlgebraicMismatch");
+        let exc = unsafe { cstr_to_str(exclude_fps_csv) }.unwrap_or("");
+        into_c_ptr(api::generate_drill_jsonl(
+            fam,
+            difficulty_tier,
+            count,
+            seed,
+            exc,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `prompt` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_prompt_fingerprint(prompt: *const c_char) -> u64 {
+    catch_unwind(|| {
+        let s = unsafe { cstr_to_str(prompt) }.unwrap_or("");
+        api::prompt_fingerprint_u64(s)
+    })
+    .unwrap_or(0)
+}
+
+/// # Safety
 /// `ptr` must have been allocated by `qedx_*` and not previously freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_free_str(ptr: *mut c_char) {

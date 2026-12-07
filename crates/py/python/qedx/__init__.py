@@ -101,6 +101,28 @@ _LIB.qedx_linreg_json.restype = ctypes.c_void_p
 _LIB.qedx_matrix_op_json.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
 _LIB.qedx_matrix_op_json.restype = ctypes.c_void_p
 
+_LIB.qedx_diagnose_and_coach_json.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_diagnose_and_coach_json.restype = ctypes.c_void_p
+
+_LIB.qedx_generate_drill_jsonl.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_uint8,
+    ctypes.c_size_t,
+    ctypes.c_uint64,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_drill_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_prompt_fingerprint.argtypes = [ctypes.c_char_p]
+_LIB.qedx_prompt_fingerprint.restype = ctypes.c_uint64
+
 _LIB.qedx_generate_stream_json.argtypes = [
     ctypes.c_char_p,
     ctypes.c_uint64,
@@ -405,3 +427,52 @@ def matrix_op(op: str, matrix_a: str, extra_b: str = "") -> dict[str, Any]:
     if not res.get("ok", False):
         raise ValueError(res.get("error", "matrix_op failed"))
     return res
+
+
+def diagnose_and_coach(
+    problem_prompt: str,
+    reference_answer: str,
+    model_answer: str,
+    steps: list[str] | None = None,
+    family: str = "",
+    domain: str = "",
+) -> dict[str, Any]:
+    joined = " || ".join(steps or [])
+    raw = _take_c_str(
+        _LIB.qedx_diagnose_and_coach_json(
+            problem_prompt.encode("utf-8"),
+            reference_answer.encode("utf-8"),
+            model_answer.encode("utf-8"),
+            joined.encode("utf-8"),
+            family.encode("utf-8"),
+            domain.encode("utf-8"),
+        )
+    )
+    return json.loads(raw)
+
+
+def generate_drill(
+    family_or_rule: str,
+    difficulty_tier: int = 2,
+    count: int = 6,
+    seed: int = 42,
+    exclude_prompt_fps: list[int] | set[int] | None = None,
+) -> list[dict[str, Any]]:
+    csv = ",".join(str(int(fp)) for fp in (exclude_prompt_fps or []))
+    raw = _take_c_str(
+        _LIB.qedx_generate_drill_jsonl(
+            family_or_rule.encode("utf-8"),
+            int(difficulty_tier),
+            int(count),
+            int(seed),
+            csv.encode("utf-8"),
+        )
+    )
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def prompt_fingerprint(prompt: str) -> int:
+    return int(_LIB.qedx_prompt_fingerprint(prompt.encode("utf-8")))
+
+
+from .mastery import MasteryExamSession  # noqa: E402, F401

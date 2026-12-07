@@ -365,3 +365,21 @@ Structured errors are returned cleanly inside `<err code="...">...</err>` (never
 | **2. Open STEM Mix** | `qedx-cli filter` (Layer B) | `--min-prm 0.85 --reject-first-error` | Natural-language diversity vetted against `qedx-verify` (zero unverified derivations) |
 | **3. SFT / Tool Organ** | `qedx-cli gen` (Layer A) | `--format chatml --tir --curriculum hard` | Teach ChatML format, `<c>...</c>` TIR invocation, and `<err>` recovery |
 | **4. RLVR + PRM Loop** | `qedx` Python C-ABI | `is_equiv`, `is_equiv_qty`, `score_prm`, `mine_hard_examples` | Sub-millisecond outcome + step-level advantage estimation + adaptive hard-example mining |
+| **5. Mastery Exam & Distillation** | `qedx.MasteryExamSession` | `drill_count=6`, `max_remediation_rounds=2` | Zero-leak deterministic coaching (`<= 35` words) + targeted zero-copy drills + single-turn context distillation |
+
+---
+
+## 6. Diagnostic Tutor, Mastery Exam & Context Distillation (Shared `lexq`/`qedx` Contract)
+
+For Bit4 RLVR/GRPO loops where zero-`<think>` `0-KV` models need targeted error remediation without relying on an LLM teacher or leaking answers:
+
+- **`qedx.diagnose_and_coach(problem_prompt, reference_answer, model_answer, steps=None, family="", domain="") -> dict`**:
+  Deterministic `#![no_std]` Rust coach combining `is_equiv` / `is_equiv_qty` + 3-axis PRM `first_error_step`. Returns `{"needs_coaching", "error_kind", "first_error_step", "diagnosis", "rule_tip", "coach_prompt", "answer_leaked"}`. Enforces `answer_leaked == False`, zero `<think>` / `\boxed{}`, and `coach_prompt <= 35` words.
+- **`qedx.generate_drill(family_or_rule, difficulty_tier=2, count=6, seed=42, exclude_prompt_fps=None) -> list[dict]`**:
+  Generates `K ∈ 5..=10` (`PureCoT`, verified, zero-copy) untutored problems in the exact failed `(family/rule, difficulty_tier)` while excluding all 64-bit `prompt_fingerprint(...)` hashes already seen.
+- **`qedx.MasteryExamSession(problem, drill_count=6, max_remediation_rounds=2, seed=2026)`**:
+  Unified `lexq`-compatible state machine & Context Distillation buffer:
+  1. **Round 1 pass (untutored):** `+1.00` (`DONE` — strictly highest reward).
+  2. **Round 1 fail:** `-0.25` → deterministic `coach_prompt` → Round 2 pass: `+0.75` (Round 2 of remediation: `+0.50`) or fail: `-0.50` (`DONE`).
+  3. **Drill wave (`K ∈ 5..=10`):** Pass gives `+min(0.05, 0.35 / K)` (session drill bonus capped at `+0.35`, keeping any coached trajectory strictly `<= +0.85 < +1.00`); fail gives `-0.10` and opens remediation round 2 on that failed drill up to `max_remediation_rounds = 2`.
+  4. **Context Distillation (`session.distill_records`):** Strips wrong attempts and coach messages, saving clean single-turn `(prompt, response)` pairs from coached recoveries and passed drills.

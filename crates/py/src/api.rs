@@ -6,10 +6,13 @@ use qedx_core::{
 use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
     GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
-    generate_batch, generate_stream, mine_hard_examples,
+    generate_batch, generate_drill, generate_stream, mine_hard_examples, prompt_fingerprint,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
-use qedx_verify::{PrmErrorKind, QtyTolerance, is_equiv_qty_str, is_equiv_str, score_math_steps};
+use qedx_verify::{
+    CoachInput, PrmErrorKind, QtyTolerance, diagnose_and_coach, is_equiv_qty_str, is_equiv_str,
+    score_math_steps,
+};
 use qedx_wasm::TirSession;
 
 pub fn is_equiv(lhs: &str, rhs: &str) -> bool {
@@ -376,6 +379,72 @@ pub fn linreg_json(xs_csv: &str, ys_csv: &str) -> String {
 
 pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
     qedx_wasm::matrix_api::matrix_op_json(op, matrix_a, extra_b)
+}
+
+pub fn diagnose_and_coach_json(
+    problem: &str,
+    reference: &str,
+    model_answer: &str,
+    steps: &[&str],
+    family: &str,
+    domain: &str,
+) -> String {
+    let mut budget = Budget::default_native();
+    let fam_opt = if family.trim().is_empty() {
+        None
+    } else {
+        Some(family.trim())
+    };
+    let dom_opt = if domain.trim().is_empty() {
+        None
+    } else {
+        Some(domain.trim())
+    };
+    let report = diagnose_and_coach(
+        &CoachInput {
+            problem_prompt: problem,
+            reference_answer: reference,
+            model_answer,
+            steps,
+            family: fam_opt,
+            domain: dom_opt,
+        },
+        &mut budget,
+    );
+    report.to_json()
+}
+
+pub fn generate_drill_jsonl(
+    family_or_rule: &str,
+    difficulty_tier: u8,
+    count: usize,
+    seed: u64,
+    exclude_fps_csv: &str,
+) -> String {
+    let mut exclude = Vec::new();
+    for tok in exclude_fps_csv
+        .split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+            if let Ok(v) = u64::from_str_radix(hex, 16) {
+                exclude.push(v);
+            }
+        } else if let Ok(v) = tok.parse::<u64>() {
+            exclude.push(v);
+        }
+    }
+    let samples = generate_drill(family_or_rule, difficulty_tier, count, seed, &exclude);
+    samples
+        .iter()
+        .map(|s| s.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn prompt_fingerprint_u64(prompt: &str) -> u64 {
+    prompt_fingerprint(prompt)
 }
 
 fn parse_domain(s: &str) -> Domain {
