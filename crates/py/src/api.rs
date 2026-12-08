@@ -3,7 +3,7 @@ use qedx_core::{
     Budget, EquationSolution, ExprArena, ExprNode, LimitPoint, LimitValue, QuadMethod, RelOp,
     diff, eval_expr_ball, gradient, integrate, limit, linear_regression, solve_equation, summarize,
 };
-use qedx_tcb::{check_antiderivative_str, check_poly_identity_str};
+use qedx_tcb::{check_antiderivative_str, check_derivative_str, check_poly_identity_str};
 use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
     GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
@@ -15,7 +15,7 @@ use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
     CoachInput, EquivMode, PrmErrorKind, PrmReport, QtyTolerance, diagnose_and_coach,
     is_equiv_qty_str, is_equiv_str, is_equiv_str_with_options, score_math_steps,
-    score_math_steps_grounded,
+    score_math_steps_grounded, score_proof_chain_tcb,
 };
 use qedx_wasm::TirSession;
 
@@ -680,8 +680,24 @@ pub fn tcb_check_poly_eq(lhs: &str, rhs: &str) -> bool {
     check_poly_identity_str(lhs, rhs).is_ok()
 }
 
+pub fn tcb_check_deriv(expr: &str, var: &str, claimed: &str) -> bool {
+    check_derivative_str(expr, var, claimed).is_ok()
+}
+
 pub fn tcb_check_antideriv(integrand: &str, var: &str, claimed: &str) -> bool {
     check_antiderivative_str(integrand, var, claimed).is_ok()
+}
+
+pub fn score_proof_chain_tcb_json(steps: &[&str]) -> String {
+    let rep = score_proof_chain_tcb(steps);
+    format!(
+        "{{\"steps_checked\":{},\"steps_verified\":{},\"soundness\":{},\"any_tampered\":{},\"summary\":\"{}\"}}",
+        rep.steps_checked,
+        rep.steps_verified,
+        rep.soundness,
+        rep.any_tampered,
+        json_escape(&rep.summary)
+    )
 }
 
 pub fn eval_ball_json(expr_s: &str) -> String {

@@ -37,6 +37,13 @@ pub fn residue_at_pole(
         return residue_rational_at(arena, &numer, &denom, &z0_rat, z, budget);
     }
 
+    // Path 1b: Try exact Gaussian rational complex poles z0 = a + b*i for P(z)/Q(z)
+    if let Some((re0, im0)) = extract_gaussian_rat(arena, z0_s, budget)
+        && let Ok((numer, denom)) = extract_rat_polys(arena, expr, z, budget)
+    {
+        return residue_gaussian_at(arena, &numer, &denom, (re0, im0), budget);
+    }
+
     // Path 2: For z0 == 0, check Laurent expansion via shifted Maclaurin series `taylor_series(z^m * f(z), 0)`
     if matches!(arena.node(z0_s), ExprNode::Rat(r) if r.is_zero()) {
         let vz = arena.sym_var(z, budget)?;
@@ -157,6 +164,205 @@ fn residue_rational_at(
     Ok(simplify_identities(arena, res, budget)?.final_expr)
 }
 
+type Qi = (ExactRat, ExactRat);
+
+fn qi_zero() -> Qi {
+    (ExactRat::zero(), ExactRat::zero())
+}
+
+fn qi_is_zero(a: &Qi) -> bool {
+    a.0.is_zero() && a.1.is_zero()
+}
+
+fn qi_add(a: &Qi, b: &Qi, budget: &mut Budget) -> QedxResult<Qi> {
+    Ok((a.0.add(&b.0, budget)?, a.1.add(&b.1, budget)?))
+}
+
+fn qi_sub(a: &Qi, b: &Qi, budget: &mut Budget) -> QedxResult<Qi> {
+    Ok((a.0.sub(&b.0, budget)?, a.1.sub(&b.1, budget)?))
+}
+
+fn qi_mul(a: &Qi, b: &Qi, budget: &mut Budget) -> QedxResult<Qi> {
+    let re = a.0.mul(&b.0, budget)?.sub(&a.1.mul(&b.1, budget)?, budget)?;
+    let im = a.0.mul(&b.1, budget)?.add(&a.1.mul(&b.0, budget)?, budget)?;
+    Ok((re, im))
+}
+
+fn qi_div(a: &Qi, b: &Qi, budget: &mut Budget) -> QedxResult<Qi> {
+    let norm = b.0.mul(&b.0, budget)?.add(&b.1.mul(&b.1, budget)?, budget)?;
+    if norm.is_zero() {
+        return Err(QedxError::DivisionByZero);
+    }
+    let re_num = a.0.mul(&b.0, budget)?.add(&a.1.mul(&b.1, budget)?, budget)?;
+    let im_num = a.1.mul(&b.0, budget)?.sub(&a.0.mul(&b.1, budget)?, budget)?;
+    Ok((re_num.div(&norm, budget)?, im_num.div(&norm, budget)?))
+}
+
+fn extract_gaussian_rat(arena: &ExprArena, id: ExprId, budget: &mut Budget) -> Option<Qi> {
+    match arena.node(id) {
+        ExprNode::Rat(r) => Some((r.clone(), ExactRat::zero())),
+        ExprNode::Const(ConstKind::ImagI) => Some((ExactRat::zero(), ExactRat::one())),
+        ExprNode::Unary(UnaryOp::Neg, inner) => {
+            let (re, im) = extract_gaussian_rat(arena, *inner, budget)?;
+            Some((re.neg(budget).ok()?, im.neg(budget).ok()?))
+        }
+        ExprNode::Add(terms) => {
+            let mut acc = qi_zero();
+            for &t in terms {
+                let v = extract_gaussian_rat(arena, t, budget)?;
+                acc = qi_add(&acc, &v, budget).ok()?;
+            }
+            Some(acc)
+        }
+        ExprNode::Mul(factors) => {
+            let mut acc = (ExactRat::one(), ExactRat::zero());
+            for &f in factors {
+                let v = extract_gaussian_rat(arena, f, budget)?;
+                acc = qi_mul(&acc, &v, budget).ok()?;
+            }
+            Some(acc)
+        }
+        _ => None,
+    }
+}
+
+fn qi_poly_eval(poly: &[Qi], z: &Qi, budget: &mut Budget) -> QedxResult<Qi> {
+    let mut acc = qi_zero();
+    for c in poly.iter().rev() {
+        acc = qi_add(&qi_mul(&acc, z, budget)?, c, budget)?;
+    }
+    Ok(acc)
+}
+
+fn qi_poly_deriv(poly: &[Qi], budget: &mut Budget) -> QedxResult<Vec<Qi>> {
+    if poly.len() <= 1 {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(poly.len() - 1);
+    for (k, c) in poly.iter().enumerate().skip(1) {
+        let kf = (ExactRat::from_i64(k as i64), ExactRat::zero());
+        out.push(qi_mul(&kf, c, budget)?);
+    }
+    Ok(out)
+}
+
+fn qi_poly_mul(a: &[Qi], b: &[Qi], budget: &mut Budget) -> QedxResult<Vec<Qi>> {
+    if a.is_empty() || b.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = vec![qi_zero(); a.len() + b.len() - 1];
+    for (i, ca) in a.iter().enumerate() {
+        for (j, cb) in b.iter().enumerate() {
+            let p = qi_mul(ca, cb, budget)?;
+            out[i + j] = qi_add(&out[i + j], &p, budget)?;
+        }
+    }
+    while matches!(out.last(), Some(c) if qi_is_zero(c)) {
+        out.pop();
+    }
+    Ok(out)
+}
+
+fn qi_poly_sub(a: &[Qi], b: &[Qi], budget: &mut Budget) -> QedxResult<Vec<Qi>> {
+    let n = a.len().max(b.len());
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let va = a.get(i).cloned().unwrap_or_else(qi_zero);
+        let vb = b.get(i).cloned().unwrap_or_else(qi_zero);
+        out.push(qi_sub(&va, &vb, budget)?);
+    }
+    while matches!(out.last(), Some(c) if qi_is_zero(c)) {
+        out.pop();
+    }
+    Ok(out)
+}
+
+/// Synthetic division of `poly` (ascending coeffs in `Q[i]`) by `(z - z0)`.
+fn qi_poly_deflate(poly: &[Qi], z0: &Qi, budget: &mut Budget) -> QedxResult<(Vec<Qi>, Qi)> {
+    if poly.is_empty() {
+        return Ok((Vec::new(), qi_zero()));
+    }
+    let n = poly.len() - 1;
+    if n == 0 {
+        return Ok((Vec::new(), poly[0].clone()));
+    }
+    let mut quot = vec![qi_zero(); n];
+    let mut carry = poly[n].clone();
+    for k in (0..n).rev() {
+        quot[k] = carry.clone();
+        carry = qi_add(&poly[k], &qi_mul(&carry, z0, budget)?, budget)?;
+    }
+    while matches!(quot.last(), Some(c) if qi_is_zero(c)) {
+        quot.pop();
+    }
+    Ok((quot, carry))
+}
+
+fn residue_gaussian_at(
+    arena: &mut ExprArena,
+    numer: &UniPoly,
+    denom: &UniPoly,
+    z0: Qi,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    let p_qi: Vec<Qi> = numer
+        .coeffs
+        .iter()
+        .map(|c| (c.clone(), ExactRat::zero()))
+        .collect();
+    let mut q_qi: Vec<Qi> = denom
+        .coeffs
+        .iter()
+        .map(|c| (c.clone(), ExactRat::zero()))
+        .collect();
+
+    let mut mult = 0u32;
+    loop {
+        let (quot, rem) = qi_poly_deflate(&q_qi, &z0, budget)?;
+        if qi_is_zero(&rem) && !quot.is_empty() {
+            mult += 1;
+            q_qi = quot;
+        } else {
+            break;
+        }
+    }
+    if mult == 0 {
+        return arena.int(0, budget);
+    }
+    if mult > 4 {
+        return Err(QedxError::DomainError("complex pole order > 4 unsupported"));
+    }
+
+    // Differentiate (P / q_qi) `(mult - 1)` times via quotient rule over Q[i]
+    let mut cur_n = p_qi;
+    let mut cur_d = q_qi;
+    for _ in 0..(mult - 1) {
+        let dn = qi_poly_deriv(&cur_n, budget)?;
+        let dd = qi_poly_deriv(&cur_d, budget)?;
+        let t1 = qi_poly_mul(&dn, &cur_d, budget)?;
+        let t2 = qi_poly_mul(&cur_n, &dd, budget)?;
+        cur_n = qi_poly_sub(&t1, &t2, budget)?;
+        cur_d = qi_poly_mul(&cur_d, &cur_d, budget)?;
+    }
+
+    let n_val = qi_poly_eval(&cur_n, &z0, budget)?;
+    let d_val = qi_poly_eval(&cur_d, &z0, budget)?;
+    let fact = (ExactRat::from_int(factorial(mult - 1, budget)?), ExactRat::zero());
+    let denom_val = qi_mul(&d_val, &fact, budget)?;
+    let res_qi = qi_div(&n_val, &denom_val, budget)?;
+
+    let re_id = arena.rat(res_qi.0, budget)?;
+    let im_id = if res_qi.1.is_zero() {
+        return Ok(re_id);
+    } else {
+        let ic = arena.rat(res_qi.1, budget)?;
+        let sym_i = arena.sym_const(ConstKind::ImagI, budget)?;
+        arena.mul(vec![ic, sym_i], budget)?
+    };
+    let raw = arena.add(vec![re_id, im_id], budget)?;
+    Ok(simplify_identities(arena, raw, budget)?.final_expr)
+}
+
 /// Exact contour integral `∫_{-∞}^{∞} P(x)/Q(x) dx` via Cauchy residue theorem on upper half-plane.
 /// Requires `deg(Q) >= deg(P) + 2` and `Q(x) > 0` on `ℝ` factoring into irreducible quadratics over `ℚ`.
 pub fn contour_integral_real_axis(
@@ -180,6 +386,7 @@ pub fn contour_integral_real_axis(
     let (_, terms) = partial_fractions(numer, denom, budget)?;
     let pi = arena.sym_const(ConstKind::Pi, budget)?;
     let mut sum = Vec::new();
+    let mut odd_coeff_sum = ExactRat::zero();
 
     for term in terms {
         // Real linear pole violates R convergence
@@ -206,14 +413,12 @@ pub fn contour_integral_real_axis(
         let a_lin = term.numer.coeffs.get(1).cloned().unwrap_or_else(ExactRat::zero);
         let b_const = b0.add(&a_lin.mul(&m, budget)?, budget)?;
         // Shift u = x - m -> ∫ (A*u + B) / (u^2 + w_sq)^k du:
-        // Odd part A*u / (u^2 + w_sq)^k integrates to 0? Carefully: ONLY if we check residue sum or k=1!
-        // Actually for k=1: UHP root u_+ = i*w. Res((A*i*w + B)/(2*i*w)) * 2*pi*i = pi * (A*i*w + B) / w -> wait!
-        // A*u/(u^2 + w_sq) behaves like A/u at infinity, which is NOT L^1 alone, only cancels against other terms!
-        // Let's handle k=1 cleanly by including BOTH odd & symmetric parts carefully, and verify total imaginary part = 0!
-        if !a_lin.is_zero() && term.power == 1 {
-            return Err(QedxError::DomainError(
-                "coupled linear numerators across quadratic pairs: pass combined even/convergent integrand or factored form",
-            ));
+        // For k >= 2, A*u / (u^2 + w_sq)^k is strictly L^1 odd and integrates to 0.
+        // For k = 1, individual A_k * u / (u^2 + w_k^2) tails behave like A_k / x at inf;
+        // since deg(Q) >= deg(P) + 2, ∑ A_k == 0 identically (checked after the loop),
+        // and symmetric principal value of the combined logarithmic tail is 0!
+        if term.power == 1 {
+            odd_coeff_sum = odd_coeff_sum.add(&a_lin, budget)?;
         }
         if !b_const.is_zero() {
             // ∫_{-∞}^{∞} B / (u^2 + w^2)^k du = B * pi * C_k / w^{2k - 1}
@@ -235,11 +440,13 @@ pub fn contour_integral_real_axis(
         }
     }
 
-    // Also allow coupled linear numerators `sum_k A_k (x - m_k)/(...)` when total deg(P) <= deg(Q) - 2!
-    if sum.is_empty() && !numer.is_zero() {
+    if !odd_coeff_sum.is_zero() {
         return Err(QedxError::DomainError(
-            "asymmetric cross-term contour requires complex residue sum",
+            "improper integral has uncancelled 1/x asymptotic tail",
         ));
+    }
+    if sum.is_empty() {
+        return arena.int(0, budget);
     }
     let raw = arena.add(sum, budget)?;
     Ok(simplify(arena, raw, budget)?.final_expr)
@@ -303,5 +510,29 @@ mod tests {
         let diff = arena.sub(cint, expected, &mut budget).unwrap();
         let ds = simplify_identities(&mut arena, diff, &mut budget).unwrap().final_expr;
         assert_eq!(arena.node(ds), &ExprNode::Rat(ExactRat::zero()));
+
+        // Complex Gaussian pole: Res_{z=i} 1/(z^2 + 1) = -i/2
+        let one = arena.int(1, &mut budget).unwrap();
+        let two = arena.int(2, &mut budget).unwrap();
+        let z2 = arena.pow(vz, two, &mut budget).unwrap();
+        let z2p1 = arena.add(vec![z2, one], &mut budget).unwrap();
+        let rat_c = arena.div(one, z2p1, &mut budget).unwrap();
+        let sym_i = arena.sym_const(ConstKind::ImagI, &mut budget).unwrap();
+        let res_i = residue_at_pole(&mut arena, rat_c, z, sym_i, &mut budget).unwrap();
+        let half_neg = arena.rat(ExactRat::Small(-1, 2), &mut budget).unwrap();
+        let expected_neg_i_2 = arena.mul(vec![half_neg, sym_i], &mut budget).unwrap();
+        let d_ci = arena.sub(res_i, expected_neg_i_2, &mut budget).unwrap();
+        let d_cis = simplify_identities(&mut arena, d_ci, &mut budget).unwrap().final_expr;
+        assert_eq!(arena.node(d_cis), &ExprNode::Rat(ExactRat::zero()));
+
+        // Coupled odd+even contour integral: ∫ (x+1)/((x^2+1)(x^2+4)) dx = pi/6
+        let xp1 = UniPoly::from_coeffs(vec![ExactRat::one(), ExactRat::one()]);
+        let q14 = UniPoly::from_coeffs(vec![ExactRat::from_i64(4), ExactRat::zero(), ExactRat::from_i64(5), ExactRat::zero(), ExactRat::one()]);
+        let cpl = contour_integral_real_axis(&mut arena, &xp1, &q14, &mut budget).unwrap();
+        let sixth = arena.rat(ExactRat::Small(1, 6), &mut budget).unwrap();
+        let expected_cpl = arena.mul(vec![sixth, pi], &mut budget).unwrap();
+        let dcpl_sub = arena.sub(cpl, expected_cpl, &mut budget).unwrap();
+        let dcpl = simplify_identities(&mut arena, dcpl_sub, &mut budget).unwrap().final_expr;
+        assert_eq!(arena.node(dcpl), &ExprNode::Rat(ExactRat::zero()));
     }
 }

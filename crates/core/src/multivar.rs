@@ -5,6 +5,7 @@ use crate::ast::{ExprArena, ExprId, ExprNode, SymId};
 use crate::budget::Budget;
 use crate::calculus::{diff, gradient, hessian, is_free_of, substitute};
 use crate::error::{QedxError, QedxResult};
+use crate::groebner::{MonomialOrder, MultiPoly, groebner_basis};
 use crate::identities::simplify_identities;
 use crate::linalg::ExactMatrix;
 use crate::num::ExactRat;
@@ -236,6 +237,33 @@ pub fn lagrange_multipliers_2d(
         }
     }
 
+    // Strategy 3: General polynomial Gröbner elimination in Lex(x > y) (handles ellipses, hyperbolas, coupled quadratics)
+    if candidates.is_empty()
+        && let (Ok(mp_cross), Ok(mp_g)) = (
+            MultiPoly::from_expr(arena, cross_simp, &[x, y], MonomialOrder::Lex, budget),
+            MultiPoly::from_expr(arena, g, &[x, y], MonomialOrder::Lex, budget),
+        )
+        && let Ok(gb) = groebner_basis(&[mp_cross, mp_g], budget)
+    {
+        for b in &gb {
+            let b_expr = b.to_expr(arena, &[x, y], budget)?;
+            if is_free_of(arena, b_expr, x) && !is_free_of(arena, b_expr, y) {
+                let ys = extract_rational_roots(arena, b_expr, y, budget)?;
+                for yv in ys {
+                    let y_id = arena.rat(yv.clone(), budget)?;
+                    let g_sub = substitute(arena, g, y, y_id, budget)?;
+                    let xs = extract_rational_roots(arena, g_sub, x, budget)?;
+                    for xv in xs {
+                        let c_val = eval_at_rat(arena, cross_simp, &[(x, xv.clone()), (y, yv.clone())], budget)?;
+                        if c_val.is_zero() {
+                            candidates.push((xv, yv.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if candidates.is_empty() {
         return Err(QedxError::DomainError(
             "could not isolate rational Lagrange multiplier critical points",
@@ -283,7 +311,7 @@ fn cross_factors_cleanly(
                 if let Ok(xs) = extract_rational_roots(arena, g_sub, x, budget) {
                     for xv in xs {
                         if let Ok(yv) = eval_at_rat(arena, sol_y, &[(x, xv.clone())], budget) {
-                            candidates.push((xv, yv));
+                            candidates.push((xv, yv.clone()));
                             any = true;
                         }
                     }
@@ -293,7 +321,7 @@ fn cross_factors_cleanly(
                 if let Ok(ys) = extract_rational_roots(arena, g_sub, y, budget) {
                     for yv in ys {
                         if let Ok(xv) = eval_at_rat(arena, sol_x, &[(y, yv.clone())], budget) {
-                            candidates.push((xv, yv));
+                            candidates.push((xv, yv.clone()));
                             any = true;
                         }
                     }
@@ -426,5 +454,15 @@ mod tests {
                 ExactRat::from_i64(8)
             )
         );
+
+        // Ellipse Groebner elimination: x*y on x^2 + 4*y^2 - 8 = 0 -> extrema at (±2, ±1), f = ±2
+        let four_y2 = arena.mul(vec![four, y2], &mut budget).unwrap();
+        let eight = arena.int(8, &mut budget).unwrap();
+        let ell_sum = arena.add(vec![x2, four_y2], &mut budget).unwrap();
+        let g_ell = arena.sub(ell_sum, eight, &mut budget).unwrap();
+        let f_xy = arena.mul(vec![vx, vy], &mut budget).unwrap();
+        let ell_pts = lagrange_multipliers_2d(&mut arena, f_xy, g_ell, x, y, &mut budget).unwrap();
+        assert_eq!(ell_pts.len(), 4);
+        assert!(ell_pts.contains(&(ExactRat::from_i64(2), ExactRat::one(), ExactRat::from_i64(2))));
     }
 }

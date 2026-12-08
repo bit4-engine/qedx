@@ -166,21 +166,21 @@ const TD_TABLE: CharTable = CharTable {
     ],
 };
 
-// Classes: E(1), 8C3(8), 6C2'(6), 6C4(6), 3C2(3), i(1), 8S6(8), 6sd(6), 6S4(6), 3sh(3)
+// Classes: E(1), 8C3(8), 6C2(6), 6C4(6), 3C2'(3), i(1), 6S4(6), 8S6(8), 3sh(3), 6sd(6)
 const OH_TABLE: CharTable = CharTable {
     order: 48,
-    class_sizes: &[1, 8, 6, 6, 3, 1, 8, 6, 6, 3],
+    class_sizes: &[1, 8, 6, 6, 3, 1, 6, 8, 3, 6],
     irreps: &[
         ("A1g", &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
-        ("A2g", &[1, 1, -1, -1, 1, 1, 1, -1, -1, 1]),
-        ("Eg", &[2, -1, 0, 0, 2, 2, -1, 0, 0, 2]),
-        ("T1g", &[3, 0, -1, 1, -1, 3, 0, -1, 1, -1]),
-        ("T2g", &[3, 0, 1, -1, -1, 3, 0, 1, -1, -1]),
+        ("A2g", &[1, 1, -1, -1, 1, 1, -1, 1, 1, -1]),
+        ("Eg", &[2, -1, 0, 0, 2, 2, 0, -1, 2, 0]),
+        ("T1g", &[3, 0, -1, 1, -1, 3, 1, 0, -1, -1]),
+        ("T2g", &[3, 0, 1, -1, -1, 3, -1, 0, -1, 1]),
         ("A1u", &[1, 1, 1, 1, 1, -1, -1, -1, -1, -1]),
-        ("A2u", &[1, 1, -1, -1, 1, -1, -1, 1, 1, -1]),
-        ("Eu", &[2, -1, 0, 0, 2, -2, 1, 0, 0, -2]),
-        ("T1u", &[3, 0, -1, 1, -1, -3, 0, 1, -1, 1]),
-        ("T2u", &[3, 0, 1, -1, -1, -3, 0, -1, 1, 1]),
+        ("A2u", &[1, 1, -1, -1, 1, -1, 1, -1, -1, 1]),
+        ("Eu", &[2, -1, 0, 0, 2, -2, 0, 1, -2, 0]),
+        ("T1u", &[3, 0, -1, 1, -1, -3, -1, 0, 1, 1]),
+        ("T2u", &[3, 0, 1, -1, -1, -3, 1, 0, 1, -1]),
     ],
 };
 
@@ -338,5 +338,43 @@ mod tests {
 
         let k_eyr = eyring_rate_ball(298.15, 75.0).unwrap();
         assert!(k_eyr.mid > 0.4 && k_eyr.mid < 0.5);
+    }
+
+    #[test]
+    fn all_six_point_group_tables_satisfy_great_orthogonality() {
+        let all_tables = [
+            ("C2v", &C2V_TABLE),
+            ("C3v", &C3V_TABLE),
+            ("D2h", &D2H_TABLE),
+            ("D3h", &D3H_TABLE),
+            ("Td", &TD_TABLE),
+            ("Oh", &OH_TABLE),
+        ];
+        for (name, tbl) in all_tables {
+            let class_sum: i64 = tbl.class_sizes.iter().sum();
+            assert_eq!(class_sum, tbl.order, "{name} class sizes sum mismatch");
+            for (i, (li, ci)) in tbl.irreps.iter().enumerate() {
+                for (j, (lj, cj)) in tbl.irreps.iter().enumerate() {
+                    let dot: i64 = tbl
+                        .class_sizes
+                        .iter()
+                        .zip(ci.iter().zip(cj.iter()))
+                        .map(|(&g, (&a, &b))| g * a * b)
+                        .sum();
+                    let expected = if i == j { tbl.order } else { 0 };
+                    assert_eq!(dot, expected, "{name}: <{li}, {lj}> = {dot} != {expected}");
+                }
+            }
+        }
+        // Oh octahedral 6-sigma representation -> A1g + Eg + T1u
+        let oh = point_group_reduce("Oh", &[6, 0, 0, 2, 2, 0, 0, 0, 4, 2]).unwrap();
+        assert_eq!(
+            oh,
+            vec![
+                ("A1g", ExactRat::one()),
+                ("Eg", ExactRat::one()),
+                ("T1u", ExactRat::one()),
+            ]
+        );
     }
 }

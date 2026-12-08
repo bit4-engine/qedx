@@ -5,7 +5,9 @@ use qedx_core::{
     laplacian, matrix_exp_2x2, residue_at_pole, series_convergence, solve_pde_mode, sylow_counts,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
-use qedx_tcb::{check_antiderivative_str, check_poly_identity_str};
+use qedx_tcb::{
+    check_antiderivative_str, check_derivative_str, check_poly_identity_str, check_sos_str,
+};
 
 use crate::matrix_api::{format_matrix_plain, parse_exact_matrix};
 #[cfg(feature = "chem")]
@@ -32,7 +34,9 @@ pub(crate) fn try_exec_grad(
 ) -> Option<String> {
     let res = match fn_name {
         "tcb_poly_eq" => exec_tcb_poly_eq(inner),
+        "tcb_deriv" => exec_tcb_deriv(inner),
         "tcb_antideriv" => exec_tcb_antideriv(inner),
+        "tcb_sos" => exec_tcb_sos(inner),
         "eval_ball" => exec_eval_ball(inner, bindings, budget),
         "curl" => exec_curl(inner, bindings, budget),
         "laplacian" => exec_laplacian(inner, bindings, budget),
@@ -78,6 +82,34 @@ fn exec_tcb_poly_eq(inner: &str) -> String {
     }
     match check_poly_identity_str(args[0], args[1]) {
         Ok(rc) => ok_tag(&format!("valid ({}, {} step)", rc.kind, rc.steps_checked)),
+        Err(e) => err_tag("TcbVerificationFailed", &format!("{e}")),
+    }
+}
+
+fn exec_tcb_deriv(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "tcb_deriv expects tcb_deriv(expr, var, claimed)");
+    }
+    match check_derivative_str(args[0], args[1].trim(), args[2]) {
+        Ok(rc) => ok_tag(&format!("valid ({})", rc.kind)),
+        Err(e) => err_tag("TcbVerificationFailed", &format!("{e}")),
+    }
+}
+
+fn exec_tcb_sos(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() < 3 || !(args.len() - 1).is_multiple_of(2) {
+        return err_tag("InvalidArgs", "tcb_sos expects tcb_sos(poly, w1, q1[, w2, q2, ...])");
+    }
+    let pairs: Vec<(&str, &str)> = args[1..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[w, q]| (w, q))
+        .collect();
+    match check_sos_str(args[0], &pairs) {
+        Ok(rc) => ok_tag(&format!("valid ({}, {} terms)", rc.kind, rc.steps_checked)),
         Err(e) => err_tag("TcbVerificationFailed", &format!("{e}")),
     }
 }

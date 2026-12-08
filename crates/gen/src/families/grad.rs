@@ -224,8 +224,13 @@ pub fn gen_grad_transforms_pde(
 
     match rng.next_u64() % 4 {
         0 => {
-            let w = rng.range_i64(2, 9);
-            let f_s = format!("sin({w}*t)");
+            let a = rng.range_i64(1, 4);
+            let w = rng.range_i64(2, 8);
+            let f_s = match rng.next_u64() % 3 {
+                0 => format!("sin({w}*t)"),
+                1 => format!("exp(-{a}*t)*cos({w}*t)"),
+                _ => format!("t^2*exp({a}*t)"),
+            };
             let f_e = parse_expr(&f_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
             let lap = laplace_transform(&mut arena, f_e, st, ss, &mut budget).ok()?;
             let ans = format_expr(&arena, lap, FormatKind::Plain);
@@ -237,7 +242,7 @@ pub fn gen_grad_transforms_pde(
                 811,
                 vec![String::from("laplace_transform")],
                 format!("Compute the Laplace transform $\\mathcal{{L}}\\{{ {f_s} \\}}(s)$."),
-                format!("By the standard sine Laplace transform $\\mathcal{{L}}\\{{\\sin(\\omega t)\\}} = \\frac{{\\omega}}{{s^2 + \\omega^2}}$, with $\\omega = {w}$ we get `{ans}`."),
+                format!("Applying standard Laplace transform frequency-shift / power rules to ${f_s}$ gives `{ans}`."),
                 format!("laplace({f_s}, t, s)"),
                 ans.clone(),
                 ans,
@@ -246,9 +251,14 @@ pub fn gen_grad_transforms_pde(
             ))
         }
         1 => {
-            let w = rng.range_i64(2, 8);
+            let w = rng.range_i64(2, 6);
+            let a = rng.range_i64(1, 4);
+            let b1 = rng.range_i64(1, 4);
             let w2 = w * w;
-            let cap_f_s = format!("{w}/(s^2 + {w2})");
+            let p_c = 2 * a;
+            let q_c = a * a + w2;
+            let num_s = if b1 == 1 { format!("s + {a}") } else { format!("{b1}*s + {}", b1 * a + w) };
+            let cap_f_s = format!("({num_s})/(s^2 + {p_c}*s + {q_c})");
             let cap_f_e = parse_expr(&cap_f_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
             let inv = inv_laplace_transform(&mut arena, cap_f_e, ss, st, &mut budget).ok()?;
             let ans = format_expr(&arena, inv, FormatKind::Plain);
@@ -258,9 +268,9 @@ pub fn gen_grad_transforms_pde(
                 "grad_transforms_pde",
                 tier,
                 812,
-                vec![String::from("inv_laplace")],
-                format!("Find the inverse Laplace transform $\\mathcal{{L}}^{{-1}}\\left\\{{ \\frac{{{w}}}{{s^2 + {w2}}} \\right\\}}(t)$."),
-                format!("Match $\\frac{{\\omega}}{{s^2 + \\omega^2}}$ with $\\omega = {w}$ to invert cleanly to `{ans}`."),
+                vec![String::from("inv_laplace"), String::from("completing_square")],
+                format!("Find the inverse Laplace transform $\\mathcal{{L}}^{{-1}}\\left\\{{ \\frac{{{num_s}}}{{s^2 + {p_c}s + {q_c}}} \\right\\}}(t)$."),
+                format!("Complete the square $s^2 + {p_c}s + {q_c} = (s + {a})^2 + {w}^2$ and invert using damped sine/cosine terms to `{ans}`."),
                 format!("inv_laplace({cap_f_s}, s, t)"),
                 ans.clone(),
                 ans,
@@ -634,22 +644,35 @@ pub fn gen_grad_phys_theoretical(
             ))
         }
         3 => {
-            let a_mat_s = String::from("[[0, 1], [1, 0]]");
-            let b_mat_s = String::from("[[1, 0], [0, -1]]");
+            let a00 = rng.range_i64(-3, 4);
+            let a01 = rng.range_i64(1, 5);
+            let a10 = rng.range_i64(-4, 3);
+            let a11 = rng.range_i64(-3, 4);
+            let b00 = rng.range_i64(-3, 4);
+            let b01 = rng.range_i64(-4, 4);
+            let b10 = rng.range_i64(1, 5);
+            let b11 = rng.range_i64(-3, 4);
+            let a_mat_s = format!("[[{a00}, {a01}], [{a10}, {a11}]]");
+            let b_mat_s = format!("[[{b00}, {b01}], [{b10}, {b11}]]");
             let ma = ExactMatrix::new(
                 2,
                 2,
-                vec![ExactRat::zero(), ExactRat::one(), ExactRat::one(), ExactRat::zero()],
+                vec![
+                    ExactRat::from_i64(a00),
+                    ExactRat::from_i64(a01),
+                    ExactRat::from_i64(a10),
+                    ExactRat::from_i64(a11),
+                ],
             )
             .ok()?;
             let mb = ExactMatrix::new(
                 2,
                 2,
                 vec![
-                    ExactRat::one(),
-                    ExactRat::zero(),
-                    ExactRat::zero(),
-                    ExactRat::from_i64(-1),
+                    ExactRat::from_i64(b00),
+                    ExactRat::from_i64(b01),
+                    ExactRat::from_i64(b10),
+                    ExactRat::from_i64(b11),
                 ],
             )
             .ok()?;
@@ -661,9 +684,9 @@ pub fn gen_grad_phys_theoretical(
                 "grad_phys_theoretical",
                 tier,
                 834,
-                vec![String::from("quantum_commutator"), String::from("pauli_matrices")],
-                String::from("Evaluate the quantum spin commutator $[\\sigma_x, \\sigma_z] = \\sigma_x \\sigma_z - \\sigma_z \\sigma_x$."),
-                format!("Multiply $\\sigma_x \\sigma_z - \\sigma_z \\sigma_x$ explicitly to obtain `{ans}`."),
+                vec![String::from("quantum_commutator"), String::from("matrix_algebra")],
+                format!("Evaluate the matrix operator commutator $[A, B] = AB - BA$ for $A = {a_mat_s}$ and $B = {b_mat_s}$."),
+                format!("Compute $AB - BA$ directly to obtain `{ans}`."),
                 format!("commutator({a_mat_s}, {b_mat_s})"),
                 ans.clone(),
                 ans,
@@ -736,9 +759,11 @@ pub fn gen_grad_chem_quantum(
     let use_tir = should_emit_tir(trace_mode, 75, rng);
     match rng.next_u64() % 3 {
         0 => {
-            const RINGS: [usize; 3] = [4, 6, 8];
-            let n = RINGS[(rng.next_u64() as usize) % RINGS.len()];
-            let res = huckel_mo(n, true).ok()?;
+            const NS: [usize; 5] = [4, 5, 6, 8, 10];
+            let n = NS[(rng.next_u64() as usize) % NS.len()];
+            let cyclic = rng.chance(60);
+            let topo = if cyclic { "cyclic" } else { "linear" };
+            let res = huckel_mo(n, cyclic).ok()?;
             let ans = format!(
                 "E_pi={:.4} beta, deloc={:.4} beta, {}",
                 res.total_pi_beta, res.deloc_energy_beta, res.aromatic_class
@@ -750,9 +775,9 @@ pub fn gen_grad_chem_quantum(
                 tier,
                 841,
                 vec![String::from("huckel_mo"), String::from("quantum_chem")],
-                format!("Using Hückel Molecular Orbital theory for a neutral cyclic [{n}]-annulene, compute the total $\\pi$-electron energy, delocalization energy, and aromaticity classification."),
-                format!("Frost-circle eigenvalues $x_k = 2\\cos(2\\pi k/{n})$ filled with {n} $\\pi$-electrons yield `{ans}`."),
-                format!("huckel(cyclic, {n})"),
+                format!("Using Hückel Molecular Orbital theory for a neutral {topo} {n}-carbon conjugated system, compute the total $\\pi$-electron energy, delocalization energy, and aromaticity classification."),
+                format!("Fill the {topo} Hückel orbital eigenvalues with {n} $\\pi$-electrons to obtain `{ans}`."),
+                format!("huckel({topo}, {n})"),
                 ans.clone(),
                 ans,
                 use_tir,
@@ -760,16 +785,55 @@ pub fn gen_grad_chem_quantum(
             ))
         }
         1 => {
-            // Generate valid C2v reducible representation from exact positive irrep weights
-            let w_a1 = rng.range_i64(1, 4);
-            let w_a2 = rng.range_i64(0, 2);
-            let w_b1 = rng.range_i64(1, 3);
-            let w_b2 = rng.range_i64(1, 3);
-            let c0 = w_a1 + w_a2 + w_b1 + w_b2;
-            let c1 = w_a1 + w_a2 - w_b1 - w_b2;
-            let c2 = w_a1 - w_a2 + w_b1 - w_b2;
-            let c3 = w_a1 - w_a2 - w_b1 + w_b2;
-            let reduced = point_group_reduce("C2v", &[c0, c1, c2, c3]).ok()?;
+            // Rotate across C2v, C3v, and Oh point groups using valid irrep sums
+            let (grp, chars) = match rng.next_u64() % 3 {
+                0 => {
+                    let wa1 = rng.range_i64(1, 4);
+                    let wa2 = rng.range_i64(0, 2);
+                    let wb1 = rng.range_i64(1, 3);
+                    let wb2 = rng.range_i64(1, 3);
+                    (
+                        "C2v",
+                        vec![
+                            wa1 + wa2 + wb1 + wb2,
+                            wa1 + wa2 - wb1 - wb2,
+                            wa1 - wa2 + wb1 - wb2,
+                            wa1 - wa2 - wb1 + wb2,
+                        ],
+                    )
+                }
+                1 => {
+                    let wa1 = rng.range_i64(1, 4);
+                    let wa2 = rng.range_i64(0, 3);
+                    let we = rng.range_i64(1, 3);
+                    (
+                        "C3v",
+                        vec![wa1 + wa2 + 2 * we, wa1 + wa2 - we, wa1 - wa2],
+                    )
+                }
+                _ => {
+                    let wa1g = rng.range_i64(1, 3);
+                    let weg = rng.range_i64(1, 2);
+                    let wt1u = rng.range_i64(1, 2);
+                    // Classes: E, 8C3, 6C2, 6C4, 3C2', i, 6S4, 8S6, 3sh, 6sd
+                    (
+                        "Oh",
+                        vec![
+                            wa1g + 2 * weg + 3 * wt1u,
+                            wa1g - weg,
+                            wa1g - wt1u,
+                            wa1g + wt1u,
+                            wa1g + 2 * weg - wt1u,
+                            wa1g + 2 * weg - 3 * wt1u,
+                            wa1g - wt1u,
+                            wa1g - weg,
+                            wa1g + 2 * weg + wt1u,
+                            wa1g + wt1u,
+                        ],
+                    )
+                }
+            };
+            let reduced = point_group_reduce(grp, &chars).ok()?;
             let ans = reduced
                 .into_iter()
                 .map(|(ir, mult)| {
@@ -781,6 +845,7 @@ pub fn gen_grad_chem_quantum(
                 })
                 .collect::<Vec<_>>()
                 .join(" + ");
+            let char_csv = chars.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
             Some(finish_grad_sample(
                 id,
                 "chemistry",
@@ -788,9 +853,9 @@ pub fn gen_grad_chem_quantum(
                 tier,
                 842,
                 vec![String::from("point_group"), String::from("group_theory")],
-                format!("Reduce the $C_{{2v}}$ representation $\\Gamma = [{c0}, {c1}, {c2}, {c3}]$ (classes $E, C_2, \\sigma_v(xz), \\sigma_v'(yz)$) into irreducible representations."),
-                format!("Apply the Great Orthogonality Reduction formula $a_i = \\frac{{1}}{{4}} \\sum_R \\chi(R)\\chi_i(R)$ to get `{ans}`."),
-                format!("point_group(C2v, {c0}, {c1}, {c2}, {c3})"),
+                format!("Reduce the ${grp}$ representation $\\Gamma = [{char_csv}]$ into irreducible representations using the Great Orthogonality Theorem."),
+                format!("Project $\\Gamma$ onto each ${grp}$ irreducible character row to obtain `{ans}`."),
+                format!("point_group({grp}, {char_csv})"),
                 ans.clone(),
                 ans,
                 use_tir,

@@ -216,6 +216,23 @@ pub fn series_convergence(
         });
     }
 
+    // 3b. Bertrand logarithmic-power integral test: `c * n^(-a) * ln(n)^(-b)`
+    if let Some((a_exp, b_exp)) = extract_bertrand_exponents(arena, e, n, budget) {
+        let one = ExactRat::one();
+        if a_exp > one || (a_exp == one && b_exp > one) {
+            return Ok(ConvergenceReport {
+                verdict: ConvergenceVerdict::Convergent,
+                test_name: "bertrand_integral_test",
+                detail: format!("a = {a_exp}, b = {b_exp} (converges by Cauchy condensation / integral test)"),
+            });
+        }
+        return Ok(ConvergenceReport {
+            verdict: ConvergenceVerdict::Divergent,
+            test_name: "bertrand_integral_test",
+            detail: format!("a = {a_exp}, b = {b_exp} (diverges by Cauchy condensation / integral test)"),
+        });
+    }
+
     // 4. General symbolic limit for divergence test and ratio test
     let vn = arena.sym_var(n, budget)?;
     let one = arena.int(1, budget)?;
@@ -356,6 +373,40 @@ fn contains_factorial_var(arena: &ExprArena, id: ExprId, n: SymId) -> bool {
     }
 }
 
+/// Extract `(a, b)` for Bertrand terms `c * n^(-a) * ln(n)^(-b)` (returns exponents of decay in denominator).
+fn extract_bertrand_exponents(
+    arena: &ExprArena,
+    expr: ExprId,
+    n: SymId,
+    budget: &mut Budget,
+) -> Option<(ExactRat, ExactRat)> {
+    match arena.node(expr) {
+        ExprNode::Var(v) if *v == n => Some((ExactRat::from_i64(-1), ExactRat::zero())),
+        ExprNode::Unary(UnaryOp::Ln, arg) if arena.node(*arg) == &ExprNode::Var(n) => {
+            Some((ExactRat::zero(), ExactRat::from_i64(-1)))
+        }
+        ExprNode::Rat(_) => Some((ExactRat::zero(), ExactRat::zero())),
+        ExprNode::Pow(base, exp) => {
+            let ExprNode::Rat(k) = arena.node(*exp) else {
+                return None;
+            };
+            let (ia, ib) = extract_bertrand_exponents(arena, *base, n, budget)?;
+            Some((ia.mul(k, budget).ok()?, ib.mul(k, budget).ok()?))
+        }
+        ExprNode::Mul(factors) => {
+            let mut a_tot = ExactRat::zero();
+            let mut b_tot = ExactRat::zero();
+            for &f in factors {
+                let (fa, fb) = extract_bertrand_exponents(arena, f, n, budget)?;
+                a_tot = a_tot.add(&fa, budget).ok()?;
+                b_tot = b_tot.add(&fb, budget).ok()?;
+            }
+            Some((a_tot, b_tot))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +451,18 @@ mod tests {
         let inv_nfact = arena.div(one, nfact, &mut budget).unwrap();
         let r4 = series_convergence(&mut arena, inv_nfact, n, &mut budget).unwrap();
         assert_eq!(r4.verdict, ConvergenceVerdict::Convergent);
+
+        // Bertrand: 1/(n*ln(n)) Divergent, 1/(n*ln(n)^2) Convergent
+        let lnn = arena.unary(UnaryOp::Ln, vn, &mut budget).unwrap();
+        let d1 = arena.mul(vec![vn, lnn], &mut budget).unwrap();
+        let b1 = arena.div(one, d1, &mut budget).unwrap();
+        let rb1 = series_convergence(&mut arena, b1, n, &mut budget).unwrap();
+        assert_eq!(rb1.verdict, ConvergenceVerdict::Divergent);
+
+        let lnn2 = arena.pow(lnn, two, &mut budget).unwrap();
+        let d2 = arena.mul(vec![vn, lnn2], &mut budget).unwrap();
+        let b2 = arena.div(one, d2, &mut budget).unwrap();
+        let rb2 = series_convergence(&mut arena, b2, n, &mut budget).unwrap();
+        assert_eq!(rb2.verdict, ConvergenceVerdict::Convergent);
     }
 }

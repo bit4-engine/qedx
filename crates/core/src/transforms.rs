@@ -9,7 +9,7 @@ use crate::identities::simplify_identities;
 use crate::linalg::ExactMatrix;
 use crate::num::ExactRat;
 use crate::poly::{UniPoly, partial_fractions};
-use crate::simplify::simplify;
+use crate::simplify::{expand_expr, simplify};
 
 fn is_free(arena: &ExprArena, id: ExprId, var: SymId) -> bool {
     !arena.free_vars(id).contains(&var)
@@ -253,7 +253,8 @@ pub fn laplace_transform(
     s: SymId,
     budget: &mut Budget,
 ) -> QedxResult<ExprId> {
-    let e = simplify_identities(arena, expr, budget)?.final_expr;
+    let e_simp = simplify_identities(arena, expr, budget)?.final_expr;
+    let e = expand_expr(arena, e_simp, budget)?;
     let out = match arena.node(e).clone() {
         ExprNode::Add(terms) => {
             let mut sum = Vec::with_capacity(terms.len());
@@ -419,7 +420,7 @@ pub fn inv_laplace_transform(
                 let c = arena.unary(UnaryOp::Cos, wt, budget)?;
                 trig_parts.push(arena.mul(vec![b1_id, c], budget)?);
             }
-            let rem_const = b0.sub(&b1.mul(&alpha, budget)?, budget)?;
+            let rem_const = b0.add(&b1.mul(&alpha, budget)?, budget)?;
             if !rem_const.is_zero() {
                 let rc_id = arena.rat(rem_const, budget)?;
                 let sin_c = arena.div(rc_id, w_expr, budget)?;
@@ -663,6 +664,26 @@ mod tests {
 
         let inv = inv_laplace_transform(&mut arena, expected, s, t, &mut budget).unwrap();
         assert!(expr_zero_diff(&mut arena, inv, sin_3t, &mut budget));
+
+        // Damped quadratic: L^{-1}{(2s + 5)/(s^2 + 4s + 13)} = exp(-2t)*(2*cos(3t) + (1/3)*sin(3t))
+        let s_id = arena.sym_var(s, &mut budget).unwrap();
+        let t_id = arena.sym_var(t, &mut budget).unwrap();
+        let c2 = arena.int(2, &mut budget).unwrap();
+        let c5 = arena.int(5, &mut budget).unwrap();
+        let c4 = arena.int(4, &mut budget).unwrap();
+        let c13 = arena.int(13, &mut budget).unwrap();
+        let two_s = arena.mul(vec![c2, s_id], &mut budget).unwrap();
+        let num_d = arena.add(vec![two_s, c5], &mut budget).unwrap();
+        let s2_d = arena.pow(s_id, c2, &mut budget).unwrap();
+        let four_s = arena.mul(vec![c4, s_id], &mut budget).unwrap();
+        let den_d = arena.add(vec![s2_d, four_s, c13], &mut budget).unwrap();
+        let frac_d = arena.div(num_d, den_d, &mut budget).unwrap();
+        let inv_d = inv_laplace_transform(&mut arena, frac_d, s, t, &mut budget).unwrap();
+        let round_lap = laplace_transform(&mut arena, inv_d, t, s, &mut budget).unwrap();
+        let diff_rat = arena.sub(round_lap, frac_d, &mut budget).unwrap();
+        let (dn, _) = extract_rat_polys(&mut arena, diff_rat, s, &mut budget).unwrap();
+        assert!(dn.is_zero(), "expected Laplace roundtrip zero diff, got {dn:?}");
+        let _ = t_id;
     }
 
     #[test]

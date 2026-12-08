@@ -619,6 +619,43 @@ pub unsafe extern "C" fn qedx_tcb_check_poly_eq(lhs: *const c_char, rhs: *const 
 }
 
 /// # Safety
+/// `expr`, `var`, and `claimed` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_tcb_check_deriv(
+    expr: *const c_char,
+    var: *const c_char,
+    claimed: *const c_char,
+) -> i32 {
+    catch_unwind(|| {
+        let Some(e_s) = (unsafe { cstr_to_str(expr) }) else {
+            return -1;
+        };
+        let Some(v_s) = (unsafe { cstr_to_str(var) }) else {
+            return -1;
+        };
+        let Some(c_s) = (unsafe { cstr_to_str(claimed) }) else {
+            return -1;
+        };
+        i32::from(api::tcb_check_deriv(e_s, v_s, c_s))
+    })
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// `steps_joined` must be a valid NUL-terminated UTF-8 C string (`||`-separated steps).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_score_proof_chain_tcb_json(steps_joined: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(raw) = (unsafe { cstr_to_str(steps_joined) }) else {
+            return into_c_ptr(String::from("{\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let steps: Vec<&str> = raw.split("||").map(str::trim).filter(|s| !s.is_empty()).collect();
+        into_c_ptr(api::score_proof_chain_tcb_json(&steps))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"error\":\"panic\"}")))
+}
+
+/// # Safety
 /// `integrand`, `var`, and `claimed` must be valid NUL-terminated UTF-8 C strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_tcb_check_antideriv(

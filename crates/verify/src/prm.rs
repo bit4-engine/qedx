@@ -1051,7 +1051,9 @@ const KNOWN_TIR_FUNCS: &[&str] = &[
     "bohr",
     // v0.8.5 graduate & TCB/Ball verbs
     "tcb_poly_eq",
+    "tcb_deriv",
     "tcb_antideriv",
+    "tcb_sos",
     "eval_ball",
     "curl",
     "laplacian",

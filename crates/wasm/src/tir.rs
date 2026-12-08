@@ -2331,7 +2331,9 @@ mod grad_tests {
         let mut sess = TirSession::new();
         let cases = [
             "tcb_poly_eq((x + 1)^2, x^2 + 2*x + 1)",
+            "tcb_deriv(sin(x^2), x, 2*x*cos(x^2))",
             "tcb_antideriv(2*x, x, x^2)",
+            "tcb_sos(2*x^2 - 4*x + 5, 2, x - 1, 3, 1)",
             "eval_ball(sin(1)^2 + cos(1)^2 - 1)",
             "curl(-y, x, 0, x, y, z)",
             "laplacian(x^2 + y^2 + z^2, x, y, z)",

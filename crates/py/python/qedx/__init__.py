@@ -186,8 +186,14 @@ _LIB.qedx_prompt_fingerprint.restype = ctypes.c_uint64
 _LIB.qedx_tcb_check_poly_eq.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
 _LIB.qedx_tcb_check_poly_eq.restype = ctypes.c_int
 
+_LIB.qedx_tcb_check_deriv.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_tcb_check_deriv.restype = ctypes.c_int
+
 _LIB.qedx_tcb_check_antideriv.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
 _LIB.qedx_tcb_check_antideriv.restype = ctypes.c_int
+
+_LIB.qedx_score_proof_chain_tcb_json.argtypes = [ctypes.c_char_p]
+_LIB.qedx_score_proof_chain_tcb_json.restype = ctypes.c_void_p
 
 _LIB.qedx_eval_ball_json.argtypes = [ctypes.c_char_p]
 _LIB.qedx_eval_ball_json.restype = ctypes.c_void_p
@@ -561,6 +567,16 @@ def tcb_check_poly_eq(lhs: str, rhs: str) -> bool:
     return bool(rc)
 
 
+def tcb_check_deriv(expr: str, var: str, claimed: str) -> bool:
+    """Verify formal derivative d(expr)/d(var) == claimed in isolated qedx-tcb."""
+    rc = _LIB.qedx_tcb_check_deriv(
+        expr.encode("utf-8"), var.encode("utf-8"), claimed.encode("utf-8")
+    )
+    if rc < 0:
+        raise RuntimeError("qedx_tcb_check_deriv failed")
+    return bool(rc)
+
+
 def tcb_check_antideriv(integrand: str, var: str, claimed: str) -> bool:
     """Verify antiderivative d(claimed)/d(var) == integrand in isolated qedx-tcb."""
     rc = _LIB.qedx_tcb_check_antideriv(
@@ -569,6 +585,12 @@ def tcb_check_antideriv(integrand: str, var: str, claimed: str) -> bool:
     if rc < 0:
         raise RuntimeError("qedx_tcb_check_antideriv failed")
     return bool(rc)
+
+
+def score_proof_chain_tcb(steps: list[str]) -> dict[str, Any]:
+    """Strategy-agnostic TCB verification across equational, derivative, and antiderivative steps."""
+    joined = " || ".join(steps)
+    return json.loads(_take_c_str(_LIB.qedx_score_proof_chain_tcb_json(joined.encode("utf-8"))))
 
 
 def eval_ball(expr: str) -> dict[str, Any]:
