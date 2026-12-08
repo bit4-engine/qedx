@@ -56,6 +56,7 @@ const bibtex = `@software{bit4_qedx_2026,
         <a href={`${base}/studio`} class="hover:text-[var(--ink)] transition-colors font-semibold text-[var(--emerald)]">Studio</a>
         <a href="#architecture" class="hover:text-[var(--ink)] transition-colors">Architecture</a>
         <a href="#verification" class="hover:text-[var(--ink)] transition-colors">RLVR &amp; PRM</a>
+        <a href="#benchmarks" class="hover:text-[var(--ink)] transition-colors">Benchmarks</a>
         <a href="#quickstart" class="hover:text-[var(--ink)] transition-colors">Quickstart</a>
       </nav>
 
@@ -384,6 +385,95 @@ const bibtex = `@software{bit4_qedx_2026,
           <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
             While <code class="font-mono-code">qedx-wasm</code> supports stateful interactive bindings (<code class="font-mono-code">e1 = ...</code>), fixed-state 0-KV DeltaNet models rely on clean single-call <code class="font-mono-code">&lt;c&gt;...&lt;/c&gt;&lt;r&gt;...&lt;/r&gt;\n\boxed&#123;...&#125;</code> offloading rather than multi-turn variable memory. PRM <em>progress</em> rewards AST-size shrinkage heuristically without penalizing valid alternative derivation paths.
           </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Measured Systems Benchmarks & Empirical Status -->
+    <section id="benchmarks" class="space-y-5">
+      <div>
+        <span class="text-xs uppercase tracking-wider font-semibold text-[var(--cobalt)]">
+          Empirical Telemetry
+        </span>
+        <h2 class="font-serif-display text-2xl sm:text-3xl font-medium text-[var(--ink)] mt-0.5">
+          Measured Systems Benchmarks &amp; Model Ablation Status
+        </h2>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div class="lg:col-span-2 rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] overflow-hidden">
+          <div class="px-4 py-3 border-b border-[var(--border-hair)] bg-[var(--surface-muted)] flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-[var(--ink)]">Systems Benchmark (Python C-ABI vs. SymPy 1.14.0)</h3>
+            <span class="text-xs font-mono-code text-[var(--ink-muted)]">Apple M2 Max · 12-core · --release</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs sm:text-sm">
+              <thead class="bg-[var(--paper)] text-[var(--ink-muted)] uppercase tracking-wider text-[11px] border-b border-[var(--border-hair)]">
+                <tr>
+                  <th class="px-4 py-2.5">Component</th>
+                  <th class="px-4 py-2.5">Workload</th>
+                  <th class="px-4 py-2.5">Measured Result</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--border-hair)] font-mono-code text-xs">
+                <tr>
+                  <td class="px-4 py-2.5 text-[var(--ink)] font-semibold">is_equiv (symbolic)</td>
+                  <td class="px-4 py-2.5 text-[var(--ink-muted)]">2,000 ctypes checks (<code class="text-[11px]">(x+1)^2 == x^2+2x+1, seed=42</code>)</td>
+                  <td class="px-4 py-2.5 text-[var(--emerald)]">p50 = 15.5 µs · p99 = 23.5 µs<span class="text-[var(--ink-muted)]"> (106&times; vs SymPy 1,649.6 µs)</span></td>
+                </tr>
+                <tr>
+                  <td class="px-4 py-2.5 text-[var(--ink)] font-semibold">is_equiv (anti-hack)</td>
+                  <td class="px-4 py-2.5 text-[var(--ink-muted)]">2,000 ctypes probes (<code class="text-[11px]">sqrt(x^2) != x, seed=42</code>)</td>
+                  <td class="px-4 py-2.5 text-[var(--emerald)]">p50 = 7.1 µs · p99 = 15.0 µs<span class="text-[var(--ink-muted)]"> (329&times; vs SymPy 2,330.1 µs)</span></td>
+                </tr>
+                <tr>
+                  <td class="px-4 py-2.5 text-[var(--ink)] font-semibold">tir_exec (CAS solve)</td>
+                  <td class="px-4 py-2.5 text-[var(--ink-muted)]">2,000 <code class="text-[11px]">&lt;c&gt;solve(3x^2-7x+2=0, x)&lt;/c&gt;</code> calls</td>
+                  <td class="px-4 py-2.5 text-[var(--emerald)]">p50 = 4.8 µs · p99 = 6.3 µs<span class="text-[var(--ink-muted)]"> (221&times; vs SymPy 1,070.0 µs)</span></td>
+                </tr>
+                <tr>
+                  <td class="px-4 py-2.5 text-[var(--ink)] font-semibold">score_prm (TIR-native)</td>
+                  <td class="px-4 py-2.5 text-[var(--ink-muted)]">2,000 grounded <code class="text-[11px]">&lt;c&gt;/&lt;r&gt;/\boxed&#123;&#125;</code> trace checks</td>
+                  <td class="px-4 py-2.5 text-[var(--emerald)]">p50 = 12.0 µs · p99 = 21.5 µs</td>
+                </tr>
+                <tr>
+                  <td class="px-4 py-2.5 text-[var(--ink)] font-semibold">qedx-gen pure_cot (12-core)</td>
+                  <td class="px-4 py-2.5 text-[var(--ink-muted)]">5,000 mixed-STEM samples (Rayon --release)</td>
+                  <td class="px-4 py-2.5 text-[var(--cobalt)]">85,455 samples/s · 7.68M tok/s</td>
+                </tr>
+                <tr>
+                  <td class="px-4 py-2.5 text-[var(--ink)] font-semibold">qedx-gen tir (12-core)</td>
+                  <td class="px-4 py-2.5 text-[var(--ink-muted)]">5,000 TIR <code class="text-[11px]">&lt;c&gt;/&lt;r&gt;</code> samples (Rayon --release)</td>
+                  <td class="px-4 py-2.5 text-[var(--cobalt)]">65,761 samples/s · 4.27M tok/s</td>
+                </tr>
+                <tr>
+                  <td class="px-4 py-2.5 text-[var(--ink)] font-semibold">qedx-wasm (Browser)</td>
+                  <td class="px-4 py-2.5 text-[var(--ink-muted)]">Full CAS + Physics/Chem/TIR + Verification</td>
+                  <td class="px-4 py-2.5 text-[var(--ink)]">{wasmGzKib} KiB gzipped</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-5 space-y-3 flex flex-col justify-between">
+          <div class="space-y-2.5">
+            <h3 class="text-sm font-semibold text-[var(--ink)]">Bit4 1.08B STEM Signal &amp; Ablation Roadmap</h3>
+            <ul class="space-y-2 text-xs leading-relaxed text-[var(--ink-muted)]">
+              <li>
+                <strong class="text-[var(--emerald)]">Observed (20-round RLVR, 4&times;RTX 5090):</strong> On <code class="font-mono-code">Bit4 1.08B</code> (1.58-bit, 0-KV DeltaNet, <code class="font-mono-code">d622770</code>), <code class="font-mono-code">qedx</code> achieved <strong class="font-mono-code text-[var(--ink)]">0</strong> <code class="font-mono-code">&lt;think&gt;</code> leaks, <strong class="font-mono-code text-[var(--ink)]">100%</strong> TIR compliance, <strong class="font-mono-code text-[var(--ink)]">50–54%</strong> Balanced / <strong class="font-mono-code text-[var(--ink)]">50–55%</strong> Hard overall, and <strong class="font-mono-code text-[var(--ink)]">81–88%</strong> pass rate when TIR <code class="font-mono-code">&lt;c&gt;</code> triggers.
+              </li>
+              <li>
+                <strong class="text-[var(--amber)]">Observed v0.7.0 &rarr; v0.7.1 Bottlenecks:</strong> Prior <code class="font-mono-code">mean_prm == 0.0</code> on short TIR traces, <code class="font-mono-code">&lt;/r&gt;;</code> repetition loops on 1.58-bit decoding, and 4 weakest families (<code class="font-mono-code">phys_modern_vec</code>, <code class="font-mono-code">chem_balance_dense</code>, <code class="font-mono-code">diff_dense</code>, <code class="font-mono-code">adv_tir_recovery</code>) motivated TIR-native PRM (<code class="font-mono-code">&lt;= 0.02</code> wrong-final cap), clean <code class="font-mono-code">&lt;/r&gt;\n\boxed&#123;&#125;</code> endings, single-call <code class="font-mono-code">balance_chem</code>/<code class="font-mono-code">lorentz</code>/<code class="font-mono-code">rotation</code>, <code class="font-mono-code">families=[...]</code>, and <code class="font-mono-code">&lt;= 25w</code> TIR coaching.
+              </li>
+              <li>
+                <strong class="text-[var(--cobalt)]">Planned / In Progress:</strong> Controlled OOD STEM ablation on <code class="font-mono-code">v0.7.1</code> comparing plain RLVR vs. TIR-native PRM + targeted <code class="font-mono-code">families=[...]</code> + Mastery Etüt distillation.
+              </li>
+            </ul>
+          </div>
+          <div class="border-t border-[var(--border-hair)] pt-2.5 font-mono-code text-[11px] text-[var(--ink-muted)]">
+            Reproduce locally: <code class="text-[var(--ink)]">cargo build --release -p qedx-py &amp;&amp; PYTHONPATH=crates/py/python uv run --with sympy python</code>
+          </div>
         </div>
       </div>
     </section>
