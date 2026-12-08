@@ -158,7 +158,16 @@ pub fn score_math_steps_grounded(
     report
 }
 
+fn eq_ws_collapsed(a: &str, b: &str) -> bool {
+    let ca: String = a.chars().filter(|c| !c.is_whitespace()).collect();
+    let cb: String = b.chars().filter(|c| !c.is_whitespace()).collect();
+    !ca.is_empty() && ca == cb
+}
+
 fn check_step_matches_reference(step_clean: &str, ref_clean: &str, budget: &mut Budget) -> bool {
+    if eq_ws_collapsed(step_clean, ref_clean) {
+        return true;
+    }
     if is_equiv_str(step_clean, ref_clean, budget).equivalent {
         return true;
     }
@@ -1040,6 +1049,33 @@ const KNOWN_TIR_FUNCS: &[&str] = &[
     "photoelectric",
     "relativity",
     "bohr",
+    // v0.8.5 graduate & TCB/Ball verbs
+    "tcb_poly_eq",
+    "tcb_antideriv",
+    "eval_ball",
+    "curl",
+    "laplacian",
+    "lagrange2d",
+    "laplace",
+    "inv_laplace",
+    "expm2",
+    "pde_mode",
+    "groebner",
+    "residue",
+    "contour_int",
+    "asymptotic",
+    "series_test",
+    "sylow",
+    "jordan",
+    "euler_lagrange",
+    "hamiltonian",
+    "poisson",
+    "commutator",
+    "minkowski",
+    "partition_z",
+    "huckel",
+    "point_group",
+    "eyring",
 ];
 
 fn score_tir_steps(
@@ -1634,11 +1670,18 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
     }
 
     // Domain keyword alignment (e.g. bohr, relativity, photoelectric)
-    let domain_kw_overlap = (cmd_lower.contains("bohr(") && (prob_lower.contains("bohr") || prob_lower.contains("hydrogen") || prob_lower.contains("n =")))
+        let domain_kw_overlap = (cmd_lower.contains("bohr(") && (prob_lower.contains("bohr") || prob_lower.contains("hydrogen") || prob_lower.contains("n =")))
         || (cmd_lower.contains("relativity(") && (prob_lower.contains("lorentz") || prob_lower.contains("relativistic") || prob_lower.contains("beta")))
         || (cmd_lower.contains("photoelectric(") && (prob_lower.contains("work function") || prob_lower.contains("photoelectron") || prob_lower.contains("wavelength")))
         || (cmd_lower.contains("smiles(") && prob_lower.contains("smiles"))
-        || (cmd_lower.contains("faraday(") && (prob_lower.contains("faraday") || prob_lower.contains("current") || prob_lower.contains("electrolysis")));
+        || (cmd_lower.contains("faraday(") && (prob_lower.contains("faraday") || prob_lower.contains("current") || prob_lower.contains("electrolysis")))
+        || (cmd_lower.contains("point_group(") && (prob_lower.contains("c2v") || prob_lower.contains("c3v") || prob_lower.contains("d2h") || prob_lower.contains("d3h") || prob_lower.contains("td") || prob_lower.contains("oh") || prob_lower.contains("point group") || prob_lower.contains("reducible")))
+        || (cmd_lower.contains("huckel(") && (prob_lower.contains("huckel") || prob_lower.contains("annulene") || prob_lower.contains("polyene") || prob_lower.contains("conjugated")))
+        || (cmd_lower.contains("eyring(") && (prob_lower.contains("eyring") || prob_lower.contains("activation")))
+        || (cmd_lower.contains("sylow(") && (prob_lower.contains("sylow") || prob_lower.contains("group")))
+        || (cmd_lower.contains("euler_lagrange(") && prob_lower.contains("lagrangian"))
+        || (cmd_lower.contains("hamiltonian(") && (prob_lower.contains("hamiltonian") || prob_lower.contains("legendre")))
+        || (cmd_lower.contains("pde_mode(") && (prob_lower.contains("heat") || prob_lower.contains("wave") || prob_lower.contains("laplace") || prob_lower.contains("pde")));
 
     if prob_has_chem && !shared_chem_or_kw && !domain_kw_overlap && !big_nums_overlap {
         return true;
@@ -1706,6 +1749,14 @@ fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budget: &mut Bud
     let lr = strip_answer_wrappers(last_r).trim();
     if fa.is_empty() || lr.is_empty() {
         return false;
+    }
+    if eq_ws_collapsed(fa, lr) {
+        return true;
+    }
+    if let Some((_, rhs)) = lr.rsplit_once("-> f=")
+        && (eq_ws_collapsed(fa, rhs.trim()) || is_equiv_str(fa, rhs.trim(), budget).equivalent)
+    {
+        return true;
     }
     if is_equiv_str(fa, lr, budget).equivalent {
         return true;

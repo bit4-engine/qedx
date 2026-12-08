@@ -7,6 +7,7 @@ description = "Microsecond RLVR equivalence (is_equiv / is_equiv_qty) and 3-axis
 
 [dependencies]
 qedx-core = { path = "../core" }
+qedx-tcb = { path = "../tcb" }
 qedx-units = { path = "../units" }
 qedx-parse = { path = "../parse" }
 qedx-chem = { path = "../chem" }

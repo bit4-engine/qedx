@@ -12,7 +12,8 @@ const wasmGzKib = (gzipSync(wasmBytes).length / 1024).toFixed(1);
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 const crates = [
-  { name: 'qedx-core', path: 'crates/core', noStd: true, unsafeMode: 'forbid', role: 'SVO BigInt/BigRational, hash-consed arena AST, Fuel budget, StepGraph, ProofKernel rewrite auditor, calculus, linalg, formal proofs' },
+  { name: 'qedx-tcb', path: 'crates/tcb', noStd: true, unsafeMode: 'forbid', role: 'Physically isolated, zero-dependency LCF certificate checker (PolyIdentity, SOS, Derivative/Antiderivative, IdealMembership, Eigenpair)' },
+  { name: 'qedx-core', path: 'crates/core', noStd: true, unsafeMode: 'forbid', role: 'SVO BigInt/BigRational, Ball64 interval arithmetic, arena AST, StepGraph, multivar/PDE/Laplace, Gröbner, complex/abstract algebra' },
   { name: 'qedx-units', path: 'crates/units', noStd: true, unsafeMode: 'forbid', role: '7D SI DimVec algebra, exact unit conversions, affine temperature scales (°C/°F/K)' },
   { name: 'qedx-chem', path: 'crates/chem', noStd: true, unsafeMode: 'forbid', role: '118-element periodic table, RREF redox balancing, stoichiometry, pH/buffer/Ksp, Hess/Gibbs/Nernst' },
   { name: 'qedx-phys', path: 'crates/phys', noStd: true, unsafeMode: 'forbid', role: 'CODATA constants, dimensional consistency proofs, Multi-Path FormulaGraph, RLC/RC/SHO ODEs' },
@@ -28,7 +29,7 @@ const bibtex = `@software{bit4_qedx_2026,
   title   = {qedx: Exact STEM Computation, Proof-Carrying StepGraphs, and Microsecond RLVR/PRM Verification},
   author  = {{Bit4 Engine Contributors}},
   year    = {2026},
-  version = {0.7.1},
+  version = {0.8.5},
   url     = {https://github.com/bit4-engine/qedx}
 }`;
 ---
@@ -46,7 +47,7 @@ const bibtex = `@software{bit4_qedx_2026,
           qedx
         </a>
         <span class="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--ink-muted)]">
-          v0.7.1
+          v0.8.5
         </span>
       </div>
 
@@ -152,13 +153,13 @@ const bibtex = `@software{bit4_qedx_2026,
         </div>
         <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-4">
           <div class="text-[11px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
-            Rewrite Auditor
+            Proof Trust Boundary
           </div>
           <div class="mt-1 font-serif-display text-2xl font-medium text-[var(--ink)]">
-            ProofKernel
+            qedx-tcb
           </div>
           <div class="mt-1 text-xs text-[var(--ink-muted)]">
-            Audits every StepGraph rewrite &amp; side-condition inside qedx-core (not an LCF TCB)
+            Zero-dependency LCF certificate checker + <code class="font-mono-code">Ball64</code> bounds
           </div>
         </div>
       </div>
@@ -169,7 +170,7 @@ const bibtex = `@software{bit4_qedx_2026,
           Abstract
         </div>
         <p class="text-sm sm:text-[15px] leading-relaxed text-[var(--ink)]">
-          Small quantized language models such as 232&nbsp;MB Bit4 struggle with multi-step arithmetic drift, sign-ambiguity traps (<code class="font-mono-code text-xs">sqrt(x^2)</code> vs <code class="font-mono-code text-xs">x</code>), unverified algebraic rewrites, and Python/SymPy latency during RLVR/PRM rollouts. <code class="font-mono-code text-xs">qedx</code> solves all three stages—<em>synthetic trace generation</em>, <em>microsecond reward verification</em>, and <em>single-call Tool-Integrated Reasoning (TIR)</em>—inside one 10-crate Rust workspace. Every algebraic rewrite records a structured <code class="font-mono-code text-xs">StepGraph</code> (<code class="font-mono-code text-xs">Compact</code>, <code class="font-mono-code text-xs">Standard</code>, <code class="font-mono-code text-xs">Pedagogic</code>) and is re-audited rule-by-rule by the co-located <code class="font-mono-code text-xs">ProofKernel</code> rewrite auditor before reaching datasets or inference streams.
+          Small quantized language models such as 232&nbsp;MB Bit4 struggle with multi-step arithmetic drift, sign-ambiguity traps (<code class="font-mono-code text-xs">sqrt(x^2)</code> vs <code class="font-mono-code text-xs">x</code>), unverified algebraic rewrites, and Python/SymPy latency during RLVR/PRM rollouts. <code class="font-mono-code text-xs">qedx</code> solves all three stages—<em>synthetic trace generation</em>, <em>microsecond reward verification</em>, and <em>single-call Tool-Integrated Reasoning (TIR)</em>—inside one 11-crate Rust workspace. Every algebraic rewrite records a structured <code class="font-mono-code text-xs">StepGraph</code> (<code class="font-mono-code text-xs">Compact</code>, <code class="font-mono-code text-xs">Standard</code>, <code class="font-mono-code text-xs">Pedagogic</code>) and is re-audited rule-by-rule by the co-located <code class="font-mono-code text-xs">ProofKernel</code> rewrite auditor before reaching datasets or inference streams.
         </p>
       </div>
     </section>
@@ -280,7 +281,7 @@ const bibtex = `@software{bit4_qedx_2026,
       <!-- 10-Crate Table -->
       <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] overflow-hidden">
         <div class="px-4 py-3 border-b border-[var(--border-hair)] bg-[var(--surface-muted)] flex items-center justify-between">
-          <h3 class="text-sm font-semibold text-[var(--ink)]">10-Crate Rust Workspace Inventory</h3>
+          <h3 class="text-sm font-semibold text-[var(--ink)]">11-Crate Rust Workspace Inventory</h3>
           <span class="text-xs font-mono-code text-[var(--ink-muted)]">Edition 2024 · Resolver v3</span>
         </div>
         <div class="overflow-x-auto">
@@ -363,27 +364,27 @@ const bibtex = `@software{bit4_qedx_2026,
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
         <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-4 space-y-1.5">
-          <div class="font-semibold text-[var(--ink)]">1. Rewrite Auditor vs. LCF Trusted Computing Base</div>
+          <div class="font-semibold text-[var(--ink)]">1. Isolated LCF TCB (<code class="font-mono-code">qedx-tcb</code>) vs. Rewrite Auditor</div>
           <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
-            <code class="font-mono-code">ProofKernel</code> lives inside <code class="font-mono-code">qedx-core</code> and shares the AST and rational kernel. It acts as an intra-crate rewrite &amp; side-condition auditor catching simplification regressions, not an axiomatic LCF TCB isolated like Lean or Metamath.
+            <code class="font-mono-code">qedx-tcb</code> (zero dependencies, separate AST &amp; rational arithmetic) independently checks polynomial ring identities, SOS non-negativity, derivatives/antiderivatives, ideal cofactors, and eigenpairs without trusting <code class="font-mono-code">qedx-core</code> simplifications. Intra-core <code class="font-mono-code">ProofKernel</code> remains the step-by-step rewrite auditor for general CAS rules.
           </p>
         </div>
         <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-4 space-y-1.5">
-          <div class="font-semibold text-[var(--ink)]">2. Exact Rationals vs. Deterministic f64 Transcendentals</div>
+          <div class="font-semibold text-[var(--ink)]">2. Exact Rationals + <code class="font-mono-code">Ball64</code> Transcendental Bounds</div>
           <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
-            Algebra, RREF redox balancing, SI unit conversions, Lorentz vectors, resistors, and rotation use exact arbitrary-precision rationals. Transcendental STEM functions (pH/Nernst <code class="font-mono-code">log10</code>, relativity, Bohr, SVD/OLS) use deterministic <code class="font-mono-code">no_std</code> IEEE-754 <code class="font-mono-code">f64</code> rather than Arb/MPFR interval balls to fit in ~{wasmGzKib} KiB gzipped WASM.
+            Algebra, Gröbner bases, RREF redox balancing, SI units, Minkowski/Lorentz vectors, and point-group reductions use exact rationals. Transcendental STEM functions also expose rigorous outward-ULP <code class="font-mono-code">Ball64</code> (<code class="font-mono-code">mid &plusmn; rad</code>) enclosures inside ~{wasmGzKib} KiB gzipped WASM without MPFR/Arb bloat.
           </p>
         </div>
         <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-4 space-y-1.5">
           <div class="font-semibold text-[var(--ink)]">3. Hybrid Symbolic + Seeded/AST-Boundary Probing</div>
           <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
-            Verification runs symbolic normalization before numerical probing, uses strictly non-integer multi-scale probes (with per-step RLVR seeding via <code class="font-mono-code">is_equiv(..., seed=...)</code>) plus AST-extracted boundary straddles, and treats exact equivalence of arbitrary unsimplified transcendental expressions as undecidable in general.
+            Verification runs symbolic normalization and <code class="font-mono-code">qedx-tcb</code> certificate checks before numerical probing, uses strictly non-integer multi-scale seeded probes plus AST-extracted boundary straddles, and treats exact equivalence of arbitrary unsimplified transcendental expressions as undecidable in general.
           </p>
         </div>
         <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-4 space-y-1.5">
-          <div class="font-semibold text-[var(--ink)]">4. Single-Call 0-KV TIR &amp; Local PRM Heuristics</div>
+          <div class="font-semibold text-[var(--ink)]">4. Single-Call 0-KV TIR &amp; Strategy-Agnostic PRM</div>
           <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
-            While <code class="font-mono-code">qedx-wasm</code> supports stateful interactive bindings (<code class="font-mono-code">e1 = ...</code>), fixed-state 0-KV DeltaNet models rely on clean single-call <code class="font-mono-code">&lt;c&gt;...&lt;/c&gt;&lt;r&gt;...&lt;/r&gt;\n\boxed&#123;...&#125;</code> offloading rather than multi-turn variable memory. PRM <em>progress</em> rewards AST-size shrinkage heuristically without penalizing valid alternative derivation paths.
+            While <code class="font-mono-code">qedx-wasm</code> supports stateful interactive bindings, fixed-state 0-KV DeltaNet models rely on clean single-call <code class="font-mono-code">&lt;c&gt;...&lt;/c&gt;&lt;r&gt;...&lt;/r&gt;\n\boxed&#123;...&#125;</code> verbs (including Tier 6–8 graduate math/physics/chem). <code class="font-mono-code">score_proof_chain_tcb</code> scores valid alternative derivation paths equally without canonical mode collapse.
           </p>
         </div>
       </div>
@@ -520,7 +521,7 @@ const bibtex = `@software{bit4_qedx_2026,
 
   <footer class="border-t border-[var(--border-hair)] bg-[var(--surface-muted)] py-6 text-center text-xs text-[var(--ink-muted)]">
     <div class="mx-auto max-w-6xl px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2">
-      <span>qedx v0.7.1 · Bit4 Engine Exact &amp; Deterministic STEM Runtime</span>
+      <span>qedx v0.8.5 · Bit4 Engine Exact &amp; Deterministic STEM Runtime</span>
       <span>100% Client-Side WebAssembly Execution · No Tracking · MIT / Apache-2.0</span>
     </div>
   </footer>

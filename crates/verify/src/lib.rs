@@ -12,6 +12,7 @@ pub mod coach;
 pub mod equiv;
 pub mod eval;
 pub mod prm;
+pub mod proof_prm;
 
 pub use coach::{CoachInput, CoachReport, check_answer_leak, diagnose_and_coach};
 pub use equiv::{
@@ -23,4 +24,5 @@ pub use prm::{
     PrmErrorKind, PrmReport, StepScore, score_chem_reaction_step, score_math_steps,
     score_math_steps_grounded,
 };
+pub use proof_prm::{TcbProofScore, score_proof_chain_tcb};
 pub use qedx_core::{StepGraph, verify_graph};

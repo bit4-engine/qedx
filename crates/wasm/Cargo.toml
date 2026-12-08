@@ -16,6 +16,7 @@ chem = ["dep:qedx-chem"]
 [dependencies]
 wasm-bindgen = "0.2"
 qedx-core = { path = "../core" }
+qedx-tcb = { path = "../tcb" }
 qedx-units = { path = "../units" }
 qedx-parse = { path = "../parse" }
 qedx-verify = { path = "../verify" }

@@ -13,6 +13,7 @@ extern crate alloc;
 pub mod constants;
 pub mod dim_proof;
 pub mod formula_graph;
+pub mod grad;
 pub mod ode;
 pub mod v02;
 pub mod v06;
@@ -23,6 +24,11 @@ pub use constants::{
 };
 pub use dim_proof::{DimProofResult, infer_dim, parse_dim_name, prove_dimensional_consistency};
 pub use formula_graph::{LawId, PhysDerivation, PhysError, PhysStep, PhysVar, solve_physics};
+pub use grad::{
+    ComplexMat2, ComplexRat, StatMechResult, canonical_partition_discrete, euler_lagrange,
+    infinite_well_energy_ratio, invariant_mass_sq, legendre_hamiltonian, matrix_anticommutator,
+    matrix_commutator, minkowski_dot, poisson_bracket, qho_energy_level,
+};
 pub use ode::{
     RcCircuitSolution, RlcAnalysis, RlcDamping, ShoSolution, classify_rlc,
     solve_harmonic_oscillator, solve_rc_charging, solve_rc_discharging,

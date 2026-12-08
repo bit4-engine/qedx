@@ -183,6 +183,15 @@ _LIB.qedx_generate_drill_jsonl_filtered.restype = ctypes.c_void_p
 _LIB.qedx_prompt_fingerprint.argtypes = [ctypes.c_char_p]
 _LIB.qedx_prompt_fingerprint.restype = ctypes.c_uint64
 
+_LIB.qedx_tcb_check_poly_eq.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_tcb_check_poly_eq.restype = ctypes.c_int
+
+_LIB.qedx_tcb_check_antideriv.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_tcb_check_antideriv.restype = ctypes.c_int
+
+_LIB.qedx_eval_ball_json.argtypes = [ctypes.c_char_p]
+_LIB.qedx_eval_ball_json.restype = ctypes.c_void_p
+
 _LIB.qedx_generate_stream_json.argtypes = [
     ctypes.c_char_p,
     ctypes.c_uint64,
@@ -542,6 +551,32 @@ def generate_drill(
 
 def prompt_fingerprint(prompt: str) -> int:
     return int(_LIB.qedx_prompt_fingerprint(prompt.encode("utf-8")))
+
+
+def tcb_check_poly_eq(lhs: str, rhs: str) -> bool:
+    """Verify polynomial identity in the physically isolated LCF qedx-tcb checker."""
+    rc = _LIB.qedx_tcb_check_poly_eq(lhs.encode("utf-8"), rhs.encode("utf-8"))
+    if rc < 0:
+        raise RuntimeError("qedx_tcb_check_poly_eq failed")
+    return bool(rc)
+
+
+def tcb_check_antideriv(integrand: str, var: str, claimed: str) -> bool:
+    """Verify antiderivative d(claimed)/d(var) == integrand in isolated qedx-tcb."""
+    rc = _LIB.qedx_tcb_check_antideriv(
+        integrand.encode("utf-8"), var.encode("utf-8"), claimed.encode("utf-8")
+    )
+    if rc < 0:
+        raise RuntimeError("qedx_tcb_check_antideriv failed")
+    return bool(rc)
+
+
+def eval_ball(expr: str) -> dict[str, Any]:
+    """Evaluate expression with outward-rounded Ball64 interval arithmetic (`mid +/- rad`)."""
+    res = json.loads(_take_c_str(_LIB.qedx_eval_ball_json(expr.encode("utf-8"))))
+    if not res.get("ok", False):
+        raise ValueError(res.get("error", "eval_ball failed"))
+    return res
 
 
 from .mastery import MasteryExamSession  # noqa: E402, F401

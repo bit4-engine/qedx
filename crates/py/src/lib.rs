@@ -603,6 +603,58 @@ pub unsafe extern "C" fn qedx_prompt_fingerprint(prompt: *const c_char) -> u64 {
 }
 
 /// # Safety
+/// `lhs` and `rhs` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_tcb_check_poly_eq(lhs: *const c_char, rhs: *const c_char) -> i32 {
+    catch_unwind(|| {
+        let Some(a) = (unsafe { cstr_to_str(lhs) }) else {
+            return -1;
+        };
+        let Some(b) = (unsafe { cstr_to_str(rhs) }) else {
+            return -1;
+        };
+        i32::from(api::tcb_check_poly_eq(a, b))
+    })
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// `integrand`, `var`, and `claimed` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_tcb_check_antideriv(
+    integrand: *const c_char,
+    var: *const c_char,
+    claimed: *const c_char,
+) -> i32 {
+    catch_unwind(|| {
+        let Some(i_s) = (unsafe { cstr_to_str(integrand) }) else {
+            return -1;
+        };
+        let Some(v_s) = (unsafe { cstr_to_str(var) }) else {
+            return -1;
+        };
+        let Some(c_s) = (unsafe { cstr_to_str(claimed) }) else {
+            return -1;
+        };
+        i32::from(api::tcb_check_antideriv(i_s, v_s, c_s))
+    })
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// `expr` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_eval_ball_json(expr: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(e_s) = (unsafe { cstr_to_str(expr) }) else {
+            return into_c_ptr(String::from("{\"ok\":false,\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        into_c_ptr(api::eval_ball_json(e_s))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"ok\":false,\"error\":\"panic\"}")))
+}
+
+/// # Safety
 /// `ptr` must have been allocated by `qedx_*` and not previously freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_free_str(ptr: *mut c_char) {

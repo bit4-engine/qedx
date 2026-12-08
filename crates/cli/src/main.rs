@@ -4,18 +4,19 @@ use std::env;
 use std::process;
 
 use qedx_chem::{
-    balance_reaction, faraday_electrolysis, gibbs_free_energy, parse_smiles_formula, ph_weak_acid,
+    balance_reaction, faraday_electrolysis, gibbs_free_energy, huckel_mo, parse_smiles_formula,
+    ph_weak_acid,
 };
 use qedx_core::{
     Bound, Budget, CriticalPointKind, EquationSolution, ExactInt, ExactRat, ExprArena, ExprNode,
     InequalityProof, LimitPoint, LimitValue, OdeForcing, PropProofResult, QuadMethod, RelOp,
-    UniPoly, Verbosity, catalan, classify_critical_2d, combinations, diff, expand_expr,
-    extended_gcd, factorial, fft_1d, gradient, integrate, is_prime, least_squares_qr, limit,
-    linear_regression, lu_decompose, nintegrate_simpson, nroots_interval, parse_prop,
-    partial_fractions, permutations, prime_factorize, prove_poly_nonneg, prove_prop,
-    prove_sum_induction, qr_decompose, simplify, simplify_identities, solve_crt, solve_equation,
-    solve_equation_complex, solve_inequality, solve_ode2_const_coeff, solve_system_2x2, substitute,
-    summarize, svd_decompose, taylor_series, verify_graph,
+    UniPoly, Verbosity, catalan, classify_critical_2d, combinations, diff, eval_expr_ball,
+    expand_expr, extended_gcd, factorial, fft_1d, gradient, integrate, is_prime, laplace_transform,
+    least_squares_qr, linear_regression, limit, lu_decompose, nintegrate_simpson, nroots_interval,
+    parse_prop, partial_fractions, permutations, prime_factorize, prove_poly_nonneg, prove_prop,
+    prove_sum_induction, qr_decompose, residue_at_pole, simplify, simplify_identities, solve_crt,
+    solve_equation, solve_equation_complex, solve_inequality, solve_ode2_const_coeff,
+    solve_system_2x2, substitute, summarize, svd_decompose, taylor_series, verify_graph,
 };
 use qedx_core::linalg::{LinearSolution, solve_linear_system};
 use qedx_gen::{
@@ -25,9 +26,11 @@ use qedx_gen::{
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, format_step_graph, parse_expr};
 use qedx_phys::{
-    PhysVar, bohr_hydrogen_transition, classify_rlc, parse_dim_name, prove_dimensional_consistency,
-    relativistic_kinematics, solve_harmonic_oscillator, solve_physics, solve_rc_charging,
+    PhysVar, bohr_hydrogen_transition, classify_rlc, euler_lagrange, parse_dim_name,
+    prove_dimensional_consistency, relativistic_kinematics, solve_harmonic_oscillator, solve_physics,
+    solve_rc_charging,
 };
+use qedx_tcb::{check_antiderivative_str, check_poly_identity_str};
 use qedx_units::{DimVec, Unit, convert_rat, lookup_unit};
 use qedx_verify::{QtyTolerance, is_equiv_qty_str, is_equiv_str, score_math_steps_grounded};
 use qedx_wasm::TirSession;
@@ -37,7 +40,7 @@ use qedx_wasm::matrix_api::{
 
 fn print_usage() {
     eprintln!(
-        "qedx-cli v0.7.0\n\
+        "qedx-cli v0.8.5\n\
          Usage:\n\
          \tqedx-cli eval \"<expr>\" [--mode strict|lenient] [--verbosity compact|standard|pedagogic] [--format plain|latex|json|chatml]\n\
          \tqedx-cli convert <value> <from_unit> <to_unit>\n\
@@ -73,8 +76,11 @@ fn print_usage() {
          \tqedx-cli dimcheck \"<lhs = rhs>\" --dims \"F=force,m=mass,a=accel\"\n\
          \tqedx-cli equiv \"<lhs>\" \"<rhs>\" [--qty] [--rel-tol <f64>]\n\
          \tqedx-cli prm \"<step1> || <step2> || ...\" [--problem \"<prompt>\"] [--reference \"<ans>\"]\n\
-         \tqedx-cli gen --count <N> [--seed <u64>] [--shard <u32>] [--domain math|phys|chem|mixed] [--format textbook|chatml|jsonl] [--no-tir|--tir|--mixed-tir] [--curriculum easy|pretrain|balanced|hard] [--out-dir <dir> --target-tokens <T> --shard-tokens <S> --compress zstd|none]\n\
+         \tqedx-cli gen --count <N> [--seed <u64>] [--shard <u32>] [--domain math|phys|chem|mixed] [--format textbook|chatml|jsonl] [--no-tir|--tir|--mixed-tir] [--curriculum easy|pretrain|balanced|hard|grad] [--out-dir <dir> --target-tokens <T> --shard-tokens <S> --compress zstd|none]\n\
          \tqedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error] [--prose-steps extract|strict|skip] [--max-records <N>]\n\
+         \tqedx-cli tcb poly \"<lhs>\" \"<rhs>\" | tcb antideriv \"<integrand>\" <var> \"<claimed>\"\n\
+         \tqedx-cli ball \"<expr>\" | laplace \"<expr>\" [t] [s] | residue \"<expr>\" <z> <z0>\n\
+         \tqedx-cli euler-lagrange \"<L>\" [q] [dq] | huckel <linear|cyclic> <n>\n\
          \tqedx-cli tir \"<cmd1>; <cmd2>\""
     );
 }
@@ -131,6 +137,12 @@ fn main() {
         "catalan" => run_catalan(&args[2..]),
         "sum" => run_sum_prod(&args[2..], false),
         "prod" => run_sum_prod(&args[2..], true),
+        "tcb" => run_tcb(&args[2..]),
+        "ball" => run_ball(&args[2..]),
+        "laplace" => run_laplace(&args[2..]),
+        "residue" => run_residue(&args[2..]),
+        "euler-lagrange" => run_euler_lagrange(&args[2..]),
+        "huckel" => run_huckel(&args[2..]),
         "-h" | "--help" => print_usage(),
         other => {
             eprintln!("Unknown subcommand: {other}");
@@ -768,8 +780,9 @@ fn run_gen(args: &[String]) {
                     Some("pretrain") => CurriculumProfile::Pretrain,
                     Some("balanced") => CurriculumProfile::Balanced,
                     Some("hard") => CurriculumProfile::Hard,
+                    Some("grad") => CurriculumProfile::Grad,
                     _ => {
-                        eprintln!("--curriculum must be easy, pretrain, balanced, or hard");
+                        eprintln!("--curriculum must be easy, pretrain, balanced, hard, or grad");
                         process::exit(2);
                     }
                 };
@@ -2132,6 +2145,134 @@ fn run_critical2d(args: &[String]) {
         }
         Err(err) => {
             eprintln!("Critical2D error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_tcb(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli tcb poly \"<lhs>\" \"<rhs>\" | tcb antideriv \"<integrand>\" <var> \"<claimed>\"");
+        process::exit(2);
+    }
+    match args[0].as_str() {
+        "poly" if args.len() == 3 => match check_poly_identity_str(&args[1], &args[2]) {
+            Ok(rc) => println!("VALID ({}, {} step)", rc.kind, rc.steps_checked),
+            Err(e) => {
+                eprintln!("REJECTED: {e}");
+                process::exit(1);
+            }
+        },
+        "antideriv" if args.len() == 4 => {
+            match check_antiderivative_str(&args[1], &args[2], &args[3]) {
+                Ok(rc) => println!("VALID ({})", rc.kind),
+                Err(e) => {
+                    eprintln!("REJECTED: {e}");
+                    process::exit(1);
+                }
+            }
+        }
+        _ => {
+            eprintln!("Invalid tcb arguments");
+            process::exit(2);
+        }
+    }
+}
+
+fn run_ball(args: &[String]) {
+    if args.len() != 1 {
+        eprintln!("Usage: qedx-cli ball \"<expr>\"");
+        process::exit(2);
+    }
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    match eval_expr_ball(&arena, expr, &[], &mut budget) {
+        Ok(b) => println!("{} (contains_zero={})", b.format_pm(), b.contains_zero()),
+        Err(e) => {
+            eprintln!("Ball64 error: {e}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_laplace(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli laplace \"<expr>\" [t] [s]");
+        process::exit(2);
+    }
+    let t_name = args.get(1).map_or("t", String::as_str);
+    let s_name = args.get(2).map_or("s", String::as_str);
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let st = arena.intern_sym(t_name);
+    let ss = arena.intern_sym(s_name);
+    match laplace_transform(&mut arena, expr, st, ss, &mut budget) {
+        Ok(res) => println!("{}", format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => {
+            eprintln!("Laplace error: {e}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_residue(args: &[String]) {
+    if args.len() != 3 {
+        eprintln!("Usage: qedx-cli residue \"<expr>\" <z> <z0>");
+        process::exit(2);
+    }
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let sz = arena.intern_sym(&args[1]);
+    let z0 = parse_expr(&args[2], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    match residue_at_pole(&mut arena, expr, sz, z0, &mut budget) {
+        Ok(res) => println!("{}", format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => {
+            eprintln!("Residue error: {e}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_euler_lagrange(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("Usage: qedx-cli euler-lagrange \"<L>\" [q] [dq]");
+        process::exit(2);
+    }
+    let q_name = args.get(1).map_or("q", String::as_str);
+    let dq_name = args.get(2).map_or("dq", String::as_str);
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let lag = parse_expr(&args[0], ParseMode::Lenient, &mut arena, &mut budget).unwrap();
+    let sq = arena.intern_sym(q_name);
+    let sdq = arena.intern_sym(dq_name);
+    let sddq = arena.intern_sym("ddq");
+    let st = arena.intern_sym("t");
+    match euler_lagrange(&mut arena, lag, sq, sdq, sddq, st, &mut budget) {
+        Ok(res) => println!("{} = 0", format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => {
+            eprintln!("Euler-Lagrange error: {e}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_huckel(args: &[String]) {
+    if args.len() != 2 {
+        eprintln!("Usage: qedx-cli huckel <linear|cyclic> <n>");
+        process::exit(2);
+    }
+    let cyclic = args[0].eq_ignore_ascii_case("cyclic");
+    let n: usize = args[1].parse().unwrap_or_else(|_| process::exit(2));
+    match huckel_mo(n, cyclic) {
+        Ok(r) => println!(
+            "E_pi={:.4} beta, deloc={:.4} beta, {}",
+            r.total_pi_beta, r.deloc_energy_beta, r.aromatic_class
+        ),
+        Err(e) => {
+            eprintln!("Huckel error: {e}");
             process::exit(1);
         }
     }

@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 qedx-core = { path = "../core" }
+qedx-tcb = { path = "../tcb" }
 qedx-units = { path = "../units" }
 qedx-parse = { path = "../parse" }
 qedx-chem = { path = "../chem" }

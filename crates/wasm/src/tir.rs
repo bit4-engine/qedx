@@ -297,13 +297,24 @@ impl TirSession {
             return exec_bohr(inner);
         }
 
+        // Graduate v0.8.5 & TCB/Ball single-call TIR verbs
+        if let Some(paren_idx) = trimmed.find('(')
+            && trimmed.ends_with(')')
+        {
+            let fn_name = trimmed[..paren_idx].trim();
+            let inner = trimmed[paren_idx + 1..trimmed.len() - 1].trim();
+            if let Some(res) = crate::grad_tir::try_exec_grad(fn_name, inner, &self.bindings, &mut budget) {
+                return res;
+            }
+        }
+
         exec_eval(trimmed, &self.bindings, &mut budget)
     }
 }
 
 /// Parse `expr_str` and substitute only free occurrences of session bindings
 /// that are not shadowed by `bound_vars`.
-fn parse_with_bindings(
+pub(crate) fn parse_with_bindings(
     expr_str: &str,
     bindings: &[(String, String)],
     bound_vars: &[&str],
@@ -841,7 +852,7 @@ fn exec_gibbs(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "chem")]
-fn err_from_chem(err: &ChemError) -> String {
+pub(crate) fn err_from_chem(err: &ChemError) -> String {
     let code = match err {
         ChemError::Unbalanceable(_) => "Unbalanceable",
         ChemError::AmbiguousReaction { .. } => "AmbiguousReaction",
@@ -1012,15 +1023,15 @@ pub(crate) fn parse_phys_givens(
     Ok(givens)
 }
 
-fn ok_tag(s: &str) -> String {
+pub(crate) fn ok_tag(s: &str) -> String {
     format!("<r>{s}</r>")
 }
 
-fn err_tag(code: &str, msg: &str) -> String {
+pub(crate) fn err_tag(code: &str, msg: &str) -> String {
     format!("<err code=\"{code}\">{msg}</err>")
 }
 
-fn err_from_qedx(err: &QedxError) -> String {
+pub(crate) fn err_from_qedx(err: &QedxError) -> String {
     let code = match err {
         QedxError::FuelExhausted => "FuelExhausted",
         QedxError::NodeLimitExceeded => "NodeLimitExceeded",
@@ -1536,7 +1547,7 @@ fn strip_call<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     Some(&rest[1..end])
 }
 
-fn split_top_args(s: &str) -> Vec<&str> {
+pub(crate) fn split_top_args(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
@@ -1708,7 +1719,7 @@ fn exec_faraday(inner: &str) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn err_from_phys(err: &PhysError) -> String {
+pub(crate) fn err_from_phys(err: &PhysError) -> String {
     let code = match err {
         PhysError::NoPathFound(_) => "NoPathFound",
         PhysError::InvalidPhysicalDomain(_) => "InvalidPhysicalDomain",
@@ -2308,5 +2319,51 @@ fn exec_critical2d(inner: &str, bindings: &[(String, String)], budget: &mut Budg
             ok_tag(&rendered.join("; "))
         }
         Err(err) => err_from_qedx(&err),
+    }
+}
+
+#[cfg(test)]
+mod grad_tests {
+    use super::*;
+
+    #[test]
+    fn graduate_tir_verbs_all_return_r_without_err() {
+        let mut sess = TirSession::new();
+        let cases = [
+            "tcb_poly_eq((x + 1)^2, x^2 + 2*x + 1)",
+            "tcb_antideriv(2*x, x, x^2)",
+            "eval_ball(sin(1)^2 + cos(1)^2 - 1)",
+            "curl(-y, x, 0, x, y, z)",
+            "laplacian(x^2 + y^2 + z^2, x, y, z)",
+            "lagrange2d(x^2 + y^2, x + y - 4, x, y)",
+            "laplace(sin(3*t), t, s)",
+            "inv_laplace(3/(s^2 + 9), s, t)",
+            "expm2(0, 1, -1, 0, t)",
+            "pde_mode(heat, 2, 1, 3)",
+            "groebner(x^2 + y^2 - 4; x - y, x, y)",
+            "residue(sin(z)/z^4, z, 0)",
+            "contour_int(1, x^2 + 9, x)",
+            "asymptotic((3*x^3)/(x^2 + 1), x)",
+            "series_test(1/n^2, n)",
+            "sylow(12)",
+            "jordan([[2, 1], [0, 2]])",
+            "euler_lagrange((1/2)*m*dq^2 - (1/2)*k*q^2, q, dq)",
+            "hamiltonian((1/2)*m*dq^2 - (1/2)*k*q^2, dq, p)",
+            "poisson(q, p, q, p)",
+            "commutator([[0, 1], [1, 0]], [[1, 0], [0, -1]])",
+            "minkowski(5, 3, 4, 0, 5, 3, 4, 0)",
+            "partition_z(0, 1, 1, 1, 1.0)",
+            "huckel(cyclic, 6)",
+            "point_group(C2v, 9, -1, 1, 3)",
+            "eyring(298.15, 75.0)",
+        ];
+        for cmd in cases {
+            let out = sess.exec(cmd);
+            assert!(
+                out.starts_with("<r>") && out.ends_with("</r>"),
+                "failed graduate TIR cmd `{cmd}` -> `{out}`"
+            );
+        }
+        assert!(sess.exec("tcb_poly_eq(sqrt(x^2), x)").starts_with("<err"));
     }
 }

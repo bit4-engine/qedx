@@ -1,0 +1,712 @@
+use qedx_core::{
+    BoundaryCond, Budget, ExactMatrix, ExprArena, MonomialOrder, MultiPoly, PdeKind, UniPoly,
+    asymptotic_inf, contour_integral_real_axis, curl, eval_expr_ball, groebner_basis,
+    inv_laplace_transform, jordan_normal_form, lagrange_multipliers_2d, laplace_transform,
+    laplacian, matrix_exp_2x2, residue_at_pole, series_convergence, solve_pde_mode, sylow_counts,
+};
+use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
+use qedx_tcb::{check_antiderivative_str, check_poly_identity_str};
+
+use crate::matrix_api::{format_matrix_plain, parse_exact_matrix};
+#[cfg(feature = "chem")]
+use crate::tir::err_from_chem;
+#[cfg(feature = "phys")]
+use crate::tir::err_from_phys;
+use crate::tir::{
+    err_from_qedx, err_tag, ok_tag, parse_rat_or_decimal, parse_with_bindings, split_top_args,
+};
+
+#[cfg(feature = "chem")]
+use qedx_chem::{eyring_rate_ball, huckel_mo, point_group_reduce};
+#[cfg(feature = "phys")]
+use qedx_phys::{
+    canonical_partition_discrete, euler_lagrange, legendre_hamiltonian, matrix_commutator,
+    minkowski_dot, poisson_bracket,
+};
+
+pub(crate) fn try_exec_grad(
+    fn_name: &str,
+    inner: &str,
+    bindings: &[(String, String)],
+    budget: &mut Budget,
+) -> Option<String> {
+    let res = match fn_name {
+        "tcb_poly_eq" => exec_tcb_poly_eq(inner),
+        "tcb_antideriv" => exec_tcb_antideriv(inner),
+        "eval_ball" => exec_eval_ball(inner, bindings, budget),
+        "curl" => exec_curl(inner, bindings, budget),
+        "laplacian" => exec_laplacian(inner, bindings, budget),
+        "lagrange2d" => exec_lagrange2d(inner, bindings, budget),
+        "laplace" => exec_laplace(inner, bindings, budget),
+        "inv_laplace" => exec_inv_laplace(inner, bindings, budget),
+        "expm2" => exec_expm2(inner, budget),
+        "pde_mode" => exec_pde_mode(inner, budget),
+        "groebner" => exec_groebner(inner, budget),
+        "residue" => exec_residue(inner, bindings, budget),
+        "contour_int" => exec_contour_int(inner, budget),
+        "asymptotic" => exec_asymptotic(inner, bindings, budget),
+        "series_test" => exec_series_test(inner, bindings, budget),
+        "sylow" => exec_sylow(inner),
+        "jordan" => exec_jordan(inner, budget),
+        #[cfg(feature = "phys")]
+        "euler_lagrange" => exec_euler_lagrange(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "hamiltonian" => exec_hamiltonian(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "poisson" => exec_poisson(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "commutator" => exec_commutator(inner, budget),
+        #[cfg(feature = "phys")]
+        "minkowski" => exec_minkowski(inner, budget),
+        #[cfg(feature = "phys")]
+        "partition_z" => exec_partition_z(inner),
+        #[cfg(feature = "chem")]
+        "huckel" => exec_huckel(inner),
+        #[cfg(feature = "chem")]
+        "point_group" => exec_point_group(inner),
+        #[cfg(feature = "chem")]
+        "eyring" => exec_eyring(inner),
+        _ => return None,
+    };
+    Some(res)
+}
+
+fn exec_tcb_poly_eq(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "tcb_poly_eq expects tcb_poly_eq(lhs, rhs)");
+    }
+    match check_poly_identity_str(args[0], args[1]) {
+        Ok(rc) => ok_tag(&format!("valid ({}, {} step)", rc.kind, rc.steps_checked)),
+        Err(e) => err_tag("TcbVerificationFailed", &format!("{e}")),
+    }
+}
+
+fn exec_tcb_antideriv(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag(
+            "InvalidArgs",
+            "tcb_antideriv expects tcb_antideriv(integrand, var, antideriv)",
+        );
+    }
+    match check_antiderivative_str(args[0], args[1].trim(), args[2]) {
+        Ok(rc) => ok_tag(&format!("valid ({})", rc.kind)),
+        Err(e) => err_tag("TcbVerificationFailed", &format!("{e}")),
+    }
+}
+
+fn exec_eval_ball(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let mut arena = ExprArena::new();
+    let id = match parse_with_bindings(inner, bindings, &[], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    match eval_expr_ball(&arena, id, &[], budget) {
+        Ok(b) => ok_tag(&b.format_pm()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_curl(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 6 {
+        return err_tag("InvalidArgs", "curl expects curl(fx, fy, fz, x, y, z)");
+    }
+    let vars = [args[3].trim(), args[4].trim(), args[5].trim()];
+    let mut arena = ExprArena::new();
+    let fx = match parse_with_bindings(args[0], bindings, &vars, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let fy = match parse_with_bindings(args[1], bindings, &vars, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let fz = match parse_with_bindings(args[2], bindings, &vars, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let syms = [
+        arena.intern_sym(vars[0]),
+        arena.intern_sym(vars[1]),
+        arena.intern_sym(vars[2]),
+    ];
+    match curl(&mut arena, [fx, fy, fz], syms, budget) {
+        Ok([c0, c1, c2]) => ok_tag(&format!(
+            "[{}, {}, {}]",
+            format_expr(&arena, c0, FormatKind::Plain),
+            format_expr(&arena, c1, FormatKind::Plain),
+            format_expr(&arena, c2, FormatKind::Plain),
+        )),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_laplacian(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() < 3 || args.len() > 4 {
+        return err_tag(
+            "InvalidArgs",
+            "laplacian expects laplacian(f, x, y[, z])",
+        );
+    }
+    let var_names: Vec<&str> = args[1..].iter().map(|s| s.trim()).collect();
+    let mut arena = ExprArena::new();
+    let f = match parse_with_bindings(args[0], bindings, &var_names, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let syms: Vec<_> = var_names.iter().map(|v| arena.intern_sym(v)).collect();
+    match laplacian(&mut arena, f, &syms, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_lagrange2d(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag(
+            "InvalidArgs",
+            "lagrange2d expects lagrange2d(f, g, x, y)",
+        );
+    }
+    let vars = [args[2].trim(), args[3].trim()];
+    let mut arena = ExprArena::new();
+    let f = match parse_with_bindings(args[0], bindings, &vars, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let g = match parse_with_bindings(args[1], bindings, &vars, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let sx = arena.intern_sym(vars[0]);
+    let sy = arena.intern_sym(vars[1]);
+    match lagrange_multipliers_2d(&mut arena, f, g, sx, sy, budget) {
+        Ok(pts) => {
+            let formatted: Vec<String> = pts
+                .iter()
+                .map(|(xv, yv, fv)| format!("({xv}, {yv}) -> f={fv}"))
+                .collect();
+            ok_tag(&formatted.join("; "))
+        }
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_laplace(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (expr_s, t_name, s_name) = match args.len() {
+        1 => (args[0], "t", "s"),
+        3 => (args[0], args[1].trim(), args[2].trim()),
+        _ => return err_tag("InvalidArgs", "laplace expects laplace(f, t, s)"),
+    };
+    let mut arena = ExprArena::new();
+    let f = match parse_with_bindings(expr_s, bindings, &[t_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let st = arena.intern_sym(t_name);
+    let ss = arena.intern_sym(s_name);
+    match laplace_transform(&mut arena, f, st, ss, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_inv_laplace(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (expr_s, s_name, t_name) = match args.len() {
+        1 => (args[0], "s", "t"),
+        3 => (args[0], args[1].trim(), args[2].trim()),
+        _ => return err_tag("InvalidArgs", "inv_laplace expects inv_laplace(F, s, t)"),
+    };
+    let mut arena = ExprArena::new();
+    let f = match parse_with_bindings(expr_s, bindings, &[s_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let ss = arena.intern_sym(s_name);
+    let st = arena.intern_sym(t_name);
+    match inv_laplace_transform(&mut arena, f, ss, st, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_expm2(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 5 {
+        return err_tag(
+            "InvalidArgs",
+            "expm2 expects expm2(a00, a01, a10, a11, t)",
+        );
+    }
+    let mut vals = Vec::with_capacity(4);
+    for a in &args[..4] {
+        match parse_rat_or_decimal(a, budget) {
+            Ok(v) => vals.push(v),
+            Err(e) => return err_from_qedx(&e),
+        }
+    }
+    let mat = match ExactMatrix::new(2, 2, vals) {
+        Ok(m) => m,
+        Err(e) => return err_from_qedx(&e),
+    };
+    let mut arena = ExprArena::new();
+    let t_sym = arena.intern_sym(args[4].trim());
+    match matrix_exp_2x2(&mut arena, &mat, t_sym, budget) {
+        Ok(e) => ok_tag(&format!(
+            "[[{}, {}], [{}, {}]]",
+            format_expr(&arena, e[0][0], FormatKind::Plain),
+            format_expr(&arena, e[0][1], FormatKind::Plain),
+            format_expr(&arena, e[1][0], FormatKind::Plain),
+            format_expr(&arena, e[1][1], FormatKind::Plain),
+        )),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_pde_mode(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag(
+            "InvalidArgs",
+            "pde_mode expects pde_mode(heat|wave|laplace, param, L, n)",
+        );
+    }
+    let kind = match args[0].trim().to_ascii_lowercase().as_str() {
+        "heat" | "heat1d" => PdeKind::Heat1D,
+        "wave" | "wave1d" => PdeKind::Wave1D,
+        "laplace" | "laplace2d" => PdeKind::LaplaceRect2D,
+        _ => return err_tag("InvalidArgs", "pde_mode kind must be heat, wave, or laplace"),
+    };
+    let param = match parse_rat_or_decimal(args[1], budget) {
+        Ok(v) => v,
+        Err(e) => return err_from_qedx(&e),
+    };
+    let len = match parse_rat_or_decimal(args[2], budget) {
+        Ok(v) => v,
+        Err(e) => return err_from_qedx(&e),
+    };
+    let Ok(n) = args[3].trim().parse::<u32>() else {
+        return err_tag("InvalidArgs", "pde_mode n must be positive integer");
+    };
+    let mut arena = ExprArena::new();
+    match solve_pde_mode(
+        &mut arena,
+        kind,
+        &param,
+        &len,
+        BoundaryCond::DirichletZero,
+        n,
+        &qedx_core::ExactRat::one(),
+        budget,
+    ) {
+        Ok(sol) => ok_tag(&format_expr(&arena, sol.full_expr, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_groebner(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() < 2 {
+        return err_tag(
+            "InvalidArgs",
+            "groebner expects groebner(p1; p2; ..., x, y[, z])",
+        );
+    }
+    let var_names: Vec<&str> = args[1..].iter().map(|s| s.trim()).collect();
+    let poly_strs: Vec<&str> = args[0].split(';').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if poly_strs.is_empty() {
+        return err_tag("InvalidArgs", "groebner needs at least one polynomial");
+    }
+    let mut arena = ExprArena::new();
+    let syms: Vec<_> = var_names.iter().map(|v| arena.intern_sym(v)).collect();
+    let mut polys = Vec::with_capacity(poly_strs.len());
+    for ps in poly_strs {
+        let e = match parse_expr(ps, ParseMode::Lenient, &mut arena, budget) {
+            Ok(id) => id,
+            Err(err) => return err_tag("ParseError", &format!("{err}")),
+        };
+        match MultiPoly::from_expr(&arena, e, &syms, MonomialOrder::Lex, budget) {
+            Ok(mp) => polys.push(mp),
+            Err(err) => return err_from_qedx(&err),
+        }
+    }
+    match groebner_basis(&polys, budget) {
+        Ok(basis) => {
+            let mut out = Vec::with_capacity(basis.len());
+            for b in basis {
+                match b.to_expr(&mut arena, &syms, budget) {
+                    Ok(eid) => out.push(format_expr(&arena, eid, FormatKind::Plain)),
+                    Err(e) => return err_from_qedx(&e),
+                }
+            }
+            ok_tag(&format!("[{}]", out.join(", ")))
+        }
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_residue(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "residue expects residue(expr, z, z0)");
+    }
+    let z_name = args[1].trim();
+    let mut arena = ExprArena::new();
+    let f = match parse_with_bindings(args[0], bindings, &[z_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let z0 = match parse_with_bindings(args[2], bindings, &[], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let sz = arena.intern_sym(z_name);
+    match residue_at_pole(&mut arena, f, sz, z0, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_contour_int(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag(
+            "InvalidArgs",
+            "contour_int expects contour_int(numer, denom, x)",
+        );
+    }
+    let mut arena = ExprArena::new();
+    let num_e = match parse_expr(args[0], ParseMode::Lenient, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return err_tag("ParseError", &format!("{e}")),
+    };
+    let den_e = match parse_expr(args[1], ParseMode::Lenient, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return err_tag("ParseError", &format!("{e}")),
+    };
+    let x_sym = arena.intern_sym(args[2].trim());
+    let Some(num_p) = (match UniPoly::from_expr(&arena, num_e, x_sym, budget) {
+        Ok(p) => p,
+        Err(e) => return err_from_qedx(&e),
+    }) else {
+        return err_tag("InvalidArgs", "contour_int numerator must be univariate polynomial");
+    };
+    let Some(den_p) = (match UniPoly::from_expr(&arena, den_e, x_sym, budget) {
+        Ok(p) => p,
+        Err(e) => return err_from_qedx(&e),
+    }) else {
+        return err_tag("InvalidArgs", "contour_int denominator must be univariate polynomial");
+    };
+    match contour_integral_real_axis(&mut arena, &num_p, &den_p, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_asymptotic(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (expr_s, var_s) = match args.len() {
+        1 => (args[0], "x"),
+        2 => (args[0], args[1].trim()),
+        _ => return err_tag("InvalidArgs", "asymptotic expects asymptotic(expr, x)"),
+    };
+    let mut arena = ExprArena::new();
+    let e = match parse_with_bindings(expr_s, bindings, &[var_s], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err) => return err,
+    };
+    let sx = arena.intern_sym(var_s);
+    match asymptotic_inf(&mut arena, e, sx, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res.dominant, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_series_test(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (expr_s, var_s) = match args.len() {
+        1 => (args[0], "n"),
+        2 => (args[0], args[1].trim()),
+        _ => return err_tag("InvalidArgs", "series_test expects series_test(term, n)"),
+    };
+    let mut arena = ExprArena::new();
+    let e = match parse_with_bindings(expr_s, bindings, &[var_s], &mut arena, budget) {
+        Ok(id) => id,
+        Err(err) => return err,
+    };
+    let sn = arena.intern_sym(var_s);
+    match series_convergence(&mut arena, e, sn, budget) {
+        Ok(rep) => ok_tag(&format!("{:?} ({})", rep.verdict, rep.test_name)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_sylow(inner: &str) -> String {
+    let Ok(order) = inner.trim().parse::<u64>() else {
+        return err_tag("InvalidArgs", "sylow expects sylow(order) with integer >= 2");
+    };
+    match sylow_counts(order) {
+        Ok(items) => {
+            let parts: Vec<String> = items
+                .into_iter()
+                .map(|(p, k, np)| format!("p={p}^{k}: {np:?}"))
+                .collect();
+            ok_tag(&parts.join("; "))
+        }
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_jordan(inner: &str, budget: &mut Budget) -> String {
+    let mat = match parse_exact_matrix(inner, budget) {
+        Ok(m) => m,
+        Err(e) => return err_from_qedx(&e),
+    };
+    match jordan_normal_form(&mat, budget) {
+        Ok(j) => ok_tag(&format_matrix_plain(&j.jordan_matrix)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_euler_lagrange(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    let (l_s, q_name, dq_name, ddq_name, t_name) = match args.len() {
+        3 => (args[0], args[1].trim(), args[2].trim(), "ddq", "t"),
+        4 => (args[0], args[1].trim(), args[2].trim(), args[3].trim(), "t"),
+        5 => (args[0], args[1].trim(), args[2].trim(), args[3].trim(), args[4].trim()),
+        _ => {
+            return err_tag(
+                "InvalidArgs",
+                "euler_lagrange expects euler_lagrange(L, q, dq[, ddq[, t]])",
+            );
+        }
+    };
+    let mut arena = ExprArena::new();
+    let lag = match parse_with_bindings(l_s, bindings, &[q_name, dq_name, t_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let sq = arena.intern_sym(q_name);
+    let sdq = arena.intern_sym(dq_name);
+    let sddq = arena.intern_sym(ddq_name);
+    let st = arena.intern_sym(t_name);
+    match euler_lagrange(&mut arena, lag, sq, sdq, sddq, st, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_hamiltonian(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag(
+            "InvalidArgs",
+            "hamiltonian expects hamiltonian(L, dq, p)",
+        );
+    }
+    let dq_name = args[1].trim();
+    let p_name = args[2].trim();
+    let mut arena = ExprArena::new();
+    let lag = match parse_with_bindings(args[0], bindings, &[dq_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let sdq = arena.intern_sym(dq_name);
+    let sp = arena.intern_sym(p_name);
+    match legendre_hamiltonian(&mut arena, lag, sdq, sp, budget) {
+        Ok((_, h)) => ok_tag(&format_expr(&arena, h, FormatKind::Plain)),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_poisson(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag("InvalidArgs", "poisson expects poisson(f, g, q, p)");
+    }
+    let vars = [args[2].trim(), args[3].trim()];
+    let mut arena = ExprArena::new();
+    let f = match parse_with_bindings(args[0], bindings, &vars, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let g = match parse_with_bindings(args[1], bindings, &vars, &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let sq = arena.intern_sym(vars[0]);
+    let sp = arena.intern_sym(vars[1]);
+    match poisson_bracket(&mut arena, f, g, sq, sp, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_commutator(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "commutator expects commutator(A, B)");
+    }
+    let a = match parse_exact_matrix(args[0], budget) {
+        Ok(m) => m,
+        Err(e) => return err_from_qedx(&e),
+    };
+    let b = match parse_exact_matrix(args[1], budget) {
+        Ok(m) => m,
+        Err(e) => return err_from_qedx(&e),
+    };
+    match matrix_commutator(&a, &b, budget) {
+        Ok(c) => ok_tag(&format_matrix_plain(&c)),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_minkowski(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 8 {
+        return err_tag(
+            "InvalidArgs",
+            "minkowski expects minkowski(a0, a1, a2, a3, b0, b1, b2, b3)",
+        );
+    }
+    let mut vals = Vec::with_capacity(8);
+    for a in args {
+        match parse_rat_or_decimal(a, budget) {
+            Ok(v) => vals.push(v),
+            Err(e) => return err_from_qedx(&e),
+        }
+    }
+    let a4 = [
+        vals[0].clone(),
+        vals[1].clone(),
+        vals[2].clone(),
+        vals[3].clone(),
+    ];
+    let b4 = [
+        vals[4].clone(),
+        vals[5].clone(),
+        vals[6].clone(),
+        vals[7].clone(),
+    ];
+    match minkowski_dot(a4, b4, budget) {
+        Ok(v) => ok_tag(&format!("{v}")),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_partition_z(inner: &str) -> String {
+    let args = split_top_args(inner);
+    // Requires odd count >= 3: E1, g1, ..., Ek, gk, beta
+    if args.len() < 3 || args.len().is_multiple_of(2) {
+        return err_tag(
+            "InvalidArgs",
+            "partition_z expects partition_z(E1, g1, ..., beta)",
+        );
+    }
+    let mut nums = Vec::with_capacity(args.len());
+    for a in args {
+        let Ok(v) = a.trim().parse::<f64>() else {
+            return err_tag("InvalidArgs", "partition_z arguments must be numbers");
+        };
+        nums.push(v);
+    }
+    let beta = *nums.last().unwrap();
+    let pairs: Vec<(f64, f64)> = nums[..nums.len() - 1]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[e, g]| (e, g))
+        .collect();
+    match canonical_partition_discrete(&pairs, beta) {
+        Ok(rep) => ok_tag(&format!(
+            "Z={:.6}, <E>={:.6}, F={:.6}",
+            rep.z.mid, rep.mean_e.mid, rep.free_energy_f.mid
+        )),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_huckel(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "huckel expects huckel(linear|cyclic, n_atoms)");
+    }
+    let cyclic = match args[0].trim().to_ascii_lowercase().as_str() {
+        "cyclic" | "ring" | "true" => true,
+        "linear" | "chain" | "false" => false,
+        _ => return err_tag("InvalidArgs", "huckel topology must be linear or cyclic"),
+    };
+    let Ok(n) = args[1].trim().parse::<usize>() else {
+        return err_tag("InvalidArgs", "huckel n_atoms must be integer >= 2");
+    };
+    match huckel_mo(n, cyclic) {
+        Ok(r) => ok_tag(&format!(
+            "E_pi={:.4} beta, deloc={:.4} beta, {}",
+            r.total_pi_beta, r.deloc_energy_beta, r.aromatic_class
+        )),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_point_group(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() < 2 {
+        return err_tag(
+            "InvalidArgs",
+            "point_group expects point_group(group, c1, c2, ...)",
+        );
+    }
+    let group = args[0].trim();
+    let mut chars = Vec::with_capacity(args.len() - 1);
+    for a in &args[1..] {
+        let Ok(c) = a.trim().parse::<i64>() else {
+            return err_tag("InvalidArgs", "reducible characters must be integers");
+        };
+        chars.push(c);
+    }
+    match point_group_reduce(group, &chars) {
+        Ok(terms) => {
+            let formatted: Vec<String> = terms
+                .into_iter()
+                .map(|(ir, mult)| {
+                    if mult.is_one() {
+                        ir.to_string()
+                    } else {
+                        format!("{mult}{ir}")
+                    }
+                })
+                .collect();
+            ok_tag(&formatted.join(" + "))
+        }
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_eyring(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "eyring expects eyring(temp_K, dG_dagger_kJ)");
+    }
+    let (Ok(t_k), Ok(dg)) = (args[0].trim().parse::<f64>(), args[1].trim().parse::<f64>()) else {
+        return err_tag("InvalidArgs", "eyring arguments must be numbers");
+    };
+    match eyring_rate_ball(t_k, dg) {
+        Ok(k) => ok_tag(&format!("{:.6} s^-1", k.mid)),
+        Err(e) => err_from_chem(&e),
+    }
+}

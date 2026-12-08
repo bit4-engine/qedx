@@ -3,21 +3,27 @@
 
 extern crate alloc;
 
+pub mod abstract_alg;
 pub mod ast;
+pub mod asymptotics;
 pub mod budget;
 pub mod calculus;
 pub mod combinatorics;
+pub mod complex_analysis;
 pub mod constraint;
 pub mod error;
 pub mod float_math;
+pub mod groebner;
 pub mod identities;
 pub mod kernel;
 pub mod linalg;
 pub mod linalg_v06;
+pub mod multivar;
 pub mod num;
 pub mod num_theory;
 pub mod numeric;
 pub mod ode;
+pub mod pde;
 pub mod plot3d;
 pub mod poly;
 pub mod proof;
@@ -25,8 +31,14 @@ pub mod simplify;
 pub mod solve;
 pub mod stats;
 pub mod step;
+pub mod transforms;
 
+pub use abstract_alg::{FpPoly, JordanBlock, JordanResult, Permutation, jordan_normal_form, sylow_counts};
 pub use ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
+pub use asymptotics::{
+    AsymptoticClass, AsymptoticResult, ConvergenceReport, ConvergenceVerdict, asymptotic_inf,
+    series_convergence,
+};
 pub use budget::Budget;
 pub use calculus::{
     CriticalPoint2D, CriticalPointKind, IntegralResult, LimitPoint, LimitValue,
@@ -36,8 +48,10 @@ pub use calculus::{
 pub use combinatorics::{
     binomial_prob, catalan, combinations, factorial, hypergeometric_prob, multinomial, permutations,
 };
+pub use complex_analysis::{PoleInfo, contour_integral_real_axis, laurent_series, residue_at_pole};
 pub use constraint::{Constraint, ConstraintSet};
 pub use error::{QedxError, QedxResult};
+pub use groebner::{MonomialOrder, MultiPoly, div_rem_multi, groebner_basis, ideal_membership_cert};
 pub use identities::simplify_identities;
 pub use kernel::verify_graph;
 pub use linalg::{ExactMatrix, LinearSolution, RowOp, RrefResult, solve_linear_system};
@@ -46,7 +60,11 @@ pub use linalg_v06::{
     exact_eigenpairs, fft_1d, ifft_1d, least_squares_qr, lu_decompose, qr_decompose,
     qr_eigenvalues_real, svd_decompose, symmetric_jacobi_eigen,
 };
-pub use num::{BigInt, ExactInt, ExactRat};
+pub use multivar::{
+    SylvesterKind, classify_hessian_sylvester, curl, directional_derivative,
+    lagrange_multipliers_2d, laplacian,
+};
+pub use num::{Ball64, BigInt, ExactInt, ExactRat, eval_expr_ball};
 pub use num_theory::{
     CongruenceSolution, DiophantineSolution, ExtGcd, extended_gcd, is_prime, lcm, mod_euclid,
     mod_inv, mod_pow, prime_factorize, solve_crt, solve_linear_congruence,
@@ -57,6 +75,7 @@ pub use numeric::{
     sample_plot_2d,
 };
 pub use ode::{Ode2Solution, OdeForcing, solve_ode2_const_coeff};
+pub use pde::{BoundaryCond, PdeKind, PdeModeSolution, solve_pde_mode};
 pub use plot3d::{ImplicitPlotReport, Surface3DReport, sample_implicit_2d, sample_surface_3d};
 pub use poly::{Factorization, PartialFractionTerm, UniPoly, partial_fractions};
 pub use proof::{
@@ -73,3 +92,4 @@ pub use stats::{
     normal_cdf, normal_pdf, quantile, std_dev, summarize, variance,
 };
 pub use step::{RuleId, Step, StepGraph, StepId, StepRelation, Verbosity};
+pub use transforms::{inv_laplace_transform, laplace_transform, matrix_exp_2x2, solve_ode_system_2x2};

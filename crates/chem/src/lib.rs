@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod balance;
 pub mod equilibrium;
 pub mod formula;
+pub mod grad;
 pub mod periodic;
 pub mod stoich;
 pub mod thermochem;
@@ -28,6 +29,10 @@ pub use equilibrium::{
     ph_weak_acid, predict_shift,
 };
 pub use formula::{ChemError, Species, molar_mass, parse_species};
+pub use grad::{
+    H_PLANCK_JS, HuckelResult, K_BOLTZMANN_JK, eyring_rate_ball, huckel_mo, lindemann_k_uni,
+    michaelis_menten_rate, point_group_reduce,
+};
 pub use periodic::{ELEMENTS, Element, element_by_symbol, element_by_z};
 pub use stoich::{AmountInput, StoichReport, solve_stoichiometry};
 pub use thermochem::{

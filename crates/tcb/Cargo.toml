@@ -1,0 +1,11 @@
+[package]
+name = "qedx-tcb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Physically isolated, zero-dependency LCF-style proof certificate checker (TCB) for qedx."
+
+[dependencies]
+
+[lints]
+workspace = true

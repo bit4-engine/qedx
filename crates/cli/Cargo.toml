@@ -7,6 +7,7 @@ description = "CLI evaluator, solver, chemist, physicist, unit converter, and ve
 
 [dependencies]
 qedx-core = { path = "../core" }
+qedx-tcb = { path = "../tcb" }
 qedx-units = { path = "../units" }
 qedx-parse = { path = "../parse" }
 qedx-chem = { path = "../chem" }

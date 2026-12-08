@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "qedx-chem"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-core",
  "qedx-units",
@@ -115,13 +115,14 @@ dependencies = [
 
 [[package]]
 name = "qedx-cli"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-chem",
  "qedx-core",
  "qedx-gen",
  "qedx-parse",
  "qedx-phys",
+ "qedx-tcb",
  "qedx-units",
  "qedx-verify",
  "qedx-wasm",
@@ -129,11 +130,11 @@ dependencies = [
 
 [[package]]
 name = "qedx-core"
-version = "0.7.0"
+version = "0.8.5"
 
 [[package]]
 name = "qedx-gen"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-chem",
  "qedx-core",
@@ -147,14 +148,14 @@ dependencies = [
 
 [[package]]
 name = "qedx-parse"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-core",
 ]
 
 [[package]]
 name = "qedx-phys"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-core",
  "qedx-parse",
@@ -163,44 +164,51 @@ dependencies = [
 
 [[package]]
 name = "qedx-py"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-chem",
  "qedx-core",
  "qedx-gen",
  "qedx-parse",
  "qedx-phys",
+ "qedx-tcb",
  "qedx-units",
  "qedx-verify",
  "qedx-wasm",
 ]
 
 [[package]]
+name = "qedx-tcb"
+version = "0.8.5"
+
+[[package]]
 name = "qedx-units"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-core",
 ]
 
 [[package]]
 name = "qedx-verify"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-chem",
  "qedx-core",
  "qedx-parse",
  "qedx-phys",
+ "qedx-tcb",
  "qedx-units",
 ]
 
 [[package]]
 name = "qedx-wasm"
-version = "0.7.0"
+version = "0.8.5"
 dependencies = [
  "qedx-chem",
  "qedx-core",
  "qedx-parse",
  "qedx-phys",
+ "qedx-tcb",
  "qedx-units",
  "qedx-verify",
  "wasm-bindgen",

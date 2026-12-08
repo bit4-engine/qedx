@@ -498,6 +498,31 @@ fn detect_tir_coaching(
             "CombinatoricsStatsError",
             "Invalid CAS syntax inside <c>; use comb(n, k), perm(n, k), stats(...), or linreg([x...], [y...]).",
         )
+    } else if fam == "grad_pure_math" || prompt.contains("residue") || prompt.contains("sylow") || prompt.contains("groebner") || prompt.contains("jordan") {
+        (
+            "ParseFailure",
+            "Invalid CAS syntax inside <c>; use residue(expr, z, z0), contour_int(num, den, x), sylow(order), asymptotic(expr, x), or groebner(p1; p2, x, y).",
+        )
+    } else if fam == "grad_multivar_vec" || prompt.contains("curl") || prompt.contains("laplacian") || prompt.contains("lagrange") {
+        (
+            "ParseFailure",
+            "Invalid CAS syntax inside <c>; use curl(fx, fy, fz, x, y, z), laplacian(f, x, y, z), or lagrange2d(f, g, x, y).",
+        )
+    } else if fam == "grad_transforms_pde" || prompt.contains("laplace") || prompt.contains("pde") || prompt.contains("matrix exp") {
+        (
+            "ParseFailure",
+            "Invalid CAS syntax inside <c>; use laplace(f, t, s), inv_laplace(F, s, t), expm2(a, b, c, d, t), or pde_mode(heat|wave|laplace, param, L, n).",
+        )
+    } else if fam == "grad_phys_theoretical" || prompt.contains("lagrangian") || prompt.contains("hamiltonian") || prompt.contains("poisson") || prompt.contains("minkowski") || prompt.contains("partition") {
+        (
+            "ParseFailure",
+            "Invalid CAS syntax inside <c>; use euler_lagrange(L, q, dq, t), hamiltonian(L, dq, p), poisson(f, g, q, p), or minkowski(...).",
+        )
+    } else if fam == "grad_chem_quantum" || prompt.contains("huckel") || prompt.contains("point group") || prompt.contains("eyring") {
+        (
+            "ParseFailure",
+            "Invalid CAS syntax inside <c>; use huckel(linear|cyclic, n), point_group(group, c1, c2, ...), or eyring(T_K, dG_kJ).",
+        )
     } else {
         (
             "ParseFailure",

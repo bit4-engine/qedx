@@ -1,8 +1,9 @@
 use qedx_chem::balance_reaction;
 use qedx_core::{
     Budget, EquationSolution, ExprArena, ExprNode, LimitPoint, LimitValue, QuadMethod, RelOp,
-    diff, gradient, integrate, limit, linear_regression, solve_equation, summarize,
+    diff, eval_expr_ball, gradient, integrate, limit, linear_regression, solve_equation, summarize,
 };
+use qedx_tcb::{check_antiderivative_str, check_poly_identity_str};
 use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
     GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
@@ -134,6 +135,7 @@ pub fn generate_jsonl_with(
                 CurriculumProfile::Easy => 1,
                 CurriculumProfile::Pretrain | CurriculumProfile::Balanced => 2,
                 CurriculumProfile::Hard => 4,
+                CurriculumProfile::Grad => 7,
             },
             include_tir: tmode != TraceMode::PureCoT,
             ..DifficultyVec::default()
@@ -170,6 +172,7 @@ pub fn generate_jsonl_filtered(
                 CurriculumProfile::Easy => 1,
                 CurriculumProfile::Pretrain | CurriculumProfile::Balanced => 2,
                 CurriculumProfile::Hard => 4,
+                CurriculumProfile::Grad => 7,
             },
             include_tir: tmode != TraceMode::PureCoT,
             ..DifficultyVec::default()
@@ -234,6 +237,7 @@ pub fn mine_hard_jsonl_with(
                 CurriculumProfile::Easy => 1,
                 CurriculumProfile::Pretrain | CurriculumProfile::Balanced => 2,
                 CurriculumProfile::Hard => 4,
+                CurriculumProfile::Grad => 7,
             },
             include_tir: tmode != TraceMode::PureCoT,
             ..DifficultyVec::default()
@@ -275,6 +279,7 @@ pub fn mine_hard_jsonl_filtered(
                 CurriculumProfile::Easy => 1,
                 CurriculumProfile::Pretrain | CurriculumProfile::Balanced => 2,
                 CurriculumProfile::Hard => 4,
+                CurriculumProfile::Grad => 7,
             },
             include_tir: tmode != TraceMode::PureCoT,
             ..DifficultyVec::default()
@@ -671,11 +676,40 @@ fn parse_trace_mode(s: &str) -> TraceMode {
     }
 }
 
-fn parse_curriculum(s: &str) -> CurriculumProfile {
+pub fn tcb_check_poly_eq(lhs: &str, rhs: &str) -> bool {
+    check_poly_identity_str(lhs, rhs).is_ok()
+}
+
+pub fn tcb_check_antideriv(integrand: &str, var: &str, claimed: &str) -> bool {
+    check_antiderivative_str(integrand, var, claimed).is_ok()
+}
+
+pub fn eval_ball_json(expr_s: &str) -> String {
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let expr = match parse_expr(expr_s, ParseMode::Lenient, &mut arena, &mut budget) {
+        Ok(id) => id,
+        Err(err) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&format!("{err}"))),
+    };
+    match eval_expr_ball(&arena, expr, &[], &mut budget) {
+        Ok(b) => format!(
+            "{{\"ok\":true,\"mid\":{:?},\"rad\":{:?},\"lo\":{:?},\"hi\":{:?},\"contains_zero\":{}}}",
+            b.mid,
+            b.rad,
+            b.lo(),
+            b.hi(),
+            b.contains_zero()
+        ),
+        Err(err) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&format!("{err}"))),
+    }
+}
+
+pub fn parse_curriculum(s: &str) -> CurriculumProfile {
     match s.trim().to_ascii_lowercase().as_str() {
         "easy" => CurriculumProfile::Easy,
         "pretrain" => CurriculumProfile::Pretrain,
         "hard" => CurriculumProfile::Hard,
+        "grad" | "graduate" => CurriculumProfile::Grad,
         _ => CurriculumProfile::Balanced,
     }
 }
@@ -708,4 +742,65 @@ fn json_escape(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graduate_tir_batch_executes_with_zero_err_and_prm_above_half() {
+        let cfg = GenConfig {
+            seed: 2026,
+            shard_id: 0,
+            count: 100,
+            domain: Domain::Mixed,
+            difficulty: DifficultyVec {
+                depth: 7,
+                include_tir: true,
+                ..DifficultyVec::default()
+            },
+        };
+        let batch = generate_batch_with(&cfg, TraceMode::Tir, CurriculumProfile::Grad);
+        assert_eq!(batch.len(), 100);
+
+        let mut sess = TirSession::new();
+        let mut budget = Budget::default_native();
+        for s in &batch {
+            assert!((6..=8).contains(&s.difficulty_tier));
+            assert!(s.response.contains("<c>"), "missing <c> in {}", s.family);
+            assert!(s.response.contains("</r>\n\\boxed{"), "bad closing in {}", s.response);
+            assert!(!s.response.contains("</r>;"), "found </r>; in {}", s.response);
+
+            let c_start = s.response.find("<c>").unwrap() + 3;
+            let c_end = s.response.find("</c>").unwrap();
+            let cmd = &s.response[c_start..c_end];
+
+            let r_start = s.response.find("<r>").unwrap() + 3;
+            let r_end = s.response.find("</r>").unwrap();
+            let expected_r = &s.response[r_start..r_end];
+
+            let live = sess.exec(cmd);
+            assert!(
+                live.starts_with("<r>") && live.ends_with("</r>"),
+                "live TIR failed on `{cmd}` -> `{live}` (family={})",
+                s.family
+            );
+            let live_inner = &live[3..live.len() - 4];
+            assert_eq!(
+                live_inner, expected_r,
+                "TIR parity mismatch on `{cmd}` ({})",
+                s.family
+            );
+
+            let steps: Vec<&str> = s.response.lines().collect();
+            let prm = score_math_steps_grounded(&steps, Some(&s.prompt), Some(&s.final_answer), &mut budget);
+            assert!(
+                prm.overall_score > 0.5,
+                "expected PRM > 0.5 for grad TIR sample ({}), got {}",
+                s.family,
+                prm.overall_score
+            );
+        }
+    }
 }

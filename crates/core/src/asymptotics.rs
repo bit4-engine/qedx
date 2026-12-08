@@ -1,0 +1,404 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+
+use crate::ast::{ExprArena, ExprId, ExprNode, SymId, UnaryOp};
+use crate::budget::Budget;
+use crate::calculus::{LimitPoint, LimitValue, limit, substitute};
+use crate::error::QedxResult;
+use crate::identities::simplify_identities;
+use crate::num::ExactRat;
+use crate::transforms::extract_rat_polys;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsymptoticClass {
+    Zero,
+    Constant,
+    Power,
+    Exponential,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsymptoticResult {
+    pub dominant: ExprId,
+    pub exponent: Option<ExactRat>,
+    pub class: AsymptoticClass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConvergenceVerdict {
+    Convergent,
+    Divergent,
+    Inconclusive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConvergenceReport {
+    pub verdict: ConvergenceVerdict,
+    pub test_name: &'static str,
+    pub detail: String,
+}
+
+/// Leading asymptotic term of `expr` as `x -> +∞` for rational, power, and exponential expressions.
+pub fn asymptotic_inf(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    x: SymId,
+    budget: &mut Budget,
+) -> QedxResult<AsymptoticResult> {
+    let e = simplify_identities(arena, expr, budget)?.final_expr;
+    if let Ok((numer, denom)) = extract_rat_polys(arena, e, x, budget) {
+        if numer.is_zero() {
+            return Ok(AsymptoticResult {
+                dominant: arena.int(0, budget)?,
+                exponent: None,
+                class: AsymptoticClass::Zero,
+            });
+        }
+        let dp = numer.degree() as i64;
+        let dq = denom.degree() as i64;
+        let deg_diff = dp - dq;
+        let coeff = numer.leading_coeff().div(&denom.leading_coeff(), budget)?;
+        let c_id = arena.rat(coeff, budget)?;
+        let vx = arena.sym_var(x, budget)?;
+        let dom = if deg_diff == 0 {
+            c_id
+        } else if deg_diff == 1 {
+            arena.mul(vec![c_id, vx], budget)?
+        } else {
+            let p_id = arena.int(deg_diff, budget)?;
+            let xp = arena.pow(vx, p_id, budget)?;
+            arena.mul(vec![c_id, xp], budget)?
+        };
+        let dom_s = simplify_identities(arena, dom, budget)?.final_expr;
+        return Ok(AsymptoticResult {
+            dominant: dom_s,
+            exponent: Some(ExactRat::from_i64(deg_diff)),
+            class: if deg_diff == 0 {
+                AsymptoticClass::Constant
+            } else {
+                AsymptoticClass::Power
+            },
+        });
+    }
+
+    // Fallback: check leading power via finite limit `x^k` heuristic or exponential dominance
+    if contains_exp_in(arena, e, x) {
+        return Ok(AsymptoticResult {
+            dominant: e,
+            exponent: None,
+            class: AsymptoticClass::Exponential,
+        });
+    }
+
+    if let Ok(LimitValue::Finite(v)) = limit(arena, e, x, LimitPoint::PosInf, budget) {
+        let vs = simplify_identities(arena, v, budget)?.final_expr;
+        let is_z = matches!(arena.node(vs), ExprNode::Rat(r) if r.is_zero());
+        return Ok(AsymptoticResult {
+            dominant: vs,
+            exponent: if is_z { None } else { Some(ExactRat::zero()) },
+            class: if is_z {
+                AsymptoticClass::Zero
+            } else {
+                AsymptoticClass::Constant
+            },
+        });
+    }
+
+    Ok(AsymptoticResult {
+        dominant: e,
+        exponent: None,
+        class: AsymptoticClass::Power,
+    })
+}
+
+fn contains_exp_in(arena: &ExprArena, id: ExprId, var: SymId) -> bool {
+    match arena.node(id) {
+        ExprNode::Unary(UnaryOp::Exp, arg) => arena.free_vars(*arg).contains(&var),
+        ExprNode::Pow(b, e) => {
+            arena.free_vars(*e).contains(&var)
+                || contains_exp_in(arena, *b, var)
+                || contains_exp_in(arena, *e, var)
+        }
+        ExprNode::Unary(_, inner) => contains_exp_in(arena, *inner, var),
+        ExprNode::Add(v) | ExprNode::Mul(v) => v.iter().any(|&c| contains_exp_in(arena, c, var)),
+        _ => false,
+    }
+}
+
+/// Rigorous infinite series convergence analyzer `∑_{n >= 1} a_n` combining:
+/// 1. Rational Limit Comparison / p-series (`deg(Q) - deg(P) >= 2`),
+/// 2. Factorial / exponential Ratio Test (`lim |a_{n+1}/a_n|`),
+/// 3. Divergence test (`lim a_n != 0`).
+pub fn series_convergence(
+    arena: &mut ExprArena,
+    term: ExprId,
+    n: SymId,
+    budget: &mut Budget,
+) -> QedxResult<ConvergenceReport> {
+    let e = simplify_identities(arena, term, budget)?.final_expr;
+
+    // 1. Exact rational series ∑ P(n)/Q(n) -> converges iff deg(Q) >= deg(P) + 2 (or P == 0)
+    if let Ok((numer, denom)) = extract_rat_polys(arena, e, n, budget) {
+        if numer.is_zero() {
+            return Ok(ConvergenceReport {
+                verdict: ConvergenceVerdict::Convergent,
+                test_name: "zero_series",
+                detail: String::from("term is identically zero"),
+            });
+        }
+        let dp = numer.degree() as i64;
+        let dq = denom.degree() as i64;
+        let p_eff = dq - dp;
+        if p_eff >= 2 {
+            return Ok(ConvergenceReport {
+                verdict: ConvergenceVerdict::Convergent,
+                test_name: "p_series_limit_comparison",
+                detail: format!("a_n ~ c * n^(-{p_eff}), p = {p_eff} > 1"),
+            });
+        }
+        return Ok(ConvergenceReport {
+            verdict: ConvergenceVerdict::Divergent,
+            test_name: if p_eff <= 0 {
+                "nth_term_divergence_test"
+            } else {
+                "p_series_limit_comparison"
+            },
+            detail: format!("a_n ~ c * n^(-{p_eff}), p = {p_eff} <= 1"),
+        });
+    }
+
+    // 2. Exponential / geometric or alternating-series patterns via Ratio a_{n+1} / a_n
+    if let Some((base_r, p_eff)) = extract_power_ratio(arena, e, n, budget) {
+        let abs_r = base_r.abs(budget)?;
+        if abs_r < ExactRat::one() {
+            return Ok(ConvergenceReport {
+                verdict: ConvergenceVerdict::Convergent,
+                test_name: "ratio_test",
+                detail: format!("Ratio limit L = {abs_r} < 1"),
+            });
+        }
+        if abs_r > ExactRat::one() {
+            return Ok(ConvergenceReport {
+                verdict: ConvergenceVerdict::Divergent,
+                test_name: "ratio_test",
+                detail: format!("Ratio limit L = {abs_r} > 1"),
+            });
+        }
+        // |r| == 1 boundary: check alternating Leibniz or rational p-series
+        if base_r == ExactRat::from_i32(-1) && p_eff >= 1 {
+            return Ok(ConvergenceReport {
+                verdict: ConvergenceVerdict::Convergent,
+                test_name: "alternating_leibniz_test",
+                detail: format!("(-1)^n * O(n^(-{p_eff})), p_eff = {p_eff} >= 1"),
+            });
+        }
+        if p_eff >= 2 {
+            return Ok(ConvergenceReport {
+                verdict: ConvergenceVerdict::Convergent,
+                test_name: "p_series_limit_comparison",
+                detail: format!("|r| = 1 with rational decay p_eff = {p_eff} >= 2"),
+            });
+        }
+        return Ok(ConvergenceReport {
+            verdict: ConvergenceVerdict::Divergent,
+            test_name: "nth_term_divergence_test",
+            detail: format!("|r| = 1 with insufficient decay p_eff = {p_eff}"),
+        });
+    }
+
+    // 3. Factorial in denominator check (`... / n!`)
+    if has_factorial_denom(arena, e, n) {
+        return Ok(ConvergenceReport {
+            verdict: ConvergenceVerdict::Convergent,
+            test_name: "ratio_test_factorial",
+            detail: String::from("Ratio limit L = 0 < 1 (superexponential factorial decay)"),
+        });
+    }
+
+    // 4. General symbolic limit for divergence test and ratio test
+    let vn = arena.sym_var(n, budget)?;
+    let one = arena.int(1, budget)?;
+    let n_plus_1 = arena.add(vec![vn, one], budget)?;
+    let term_next = substitute(arena, e, n, n_plus_1, budget)?;
+    let ratio = arena.div(term_next, e, budget)?;
+    let ratio_abs = arena.unary(UnaryOp::Abs, ratio, budget)?;
+    if let Ok(LimitValue::Finite(l_id)) = limit(arena, ratio_abs, n, LimitPoint::PosInf, budget) {
+        let ls = simplify_identities(arena, l_id, budget)?.final_expr;
+        if let ExprNode::Rat(r) = arena.node(ls) {
+            if *r < ExactRat::one() {
+                return Ok(ConvergenceReport {
+                    verdict: ConvergenceVerdict::Convergent,
+                    test_name: "ratio_test",
+                    detail: format!("Ratio limit L = {r} < 1"),
+                });
+            }
+            if *r > ExactRat::one() {
+                return Ok(ConvergenceReport {
+                    verdict: ConvergenceVerdict::Divergent,
+                    test_name: "ratio_test",
+                    detail: format!("Ratio limit L = {r} > 1"),
+                });
+            }
+        }
+    }
+
+    Ok(ConvergenceReport {
+        verdict: ConvergenceVerdict::Inconclusive,
+        test_name: "none",
+        detail: String::from("series requires specialized convergence analysis"),
+    })
+}
+
+fn linear_n_coeff(arena: &ExprArena, id: ExprId, n: SymId) -> Option<i32> {
+    match arena.node(id) {
+        ExprNode::Var(v) if *v == n => Some(1),
+        ExprNode::Rat(_) => Some(0),
+        ExprNode::Unary(UnaryOp::Neg, inner) => linear_n_coeff(arena, *inner, n).map(|k| -k),
+        ExprNode::Add(terms) => {
+            let mut acc = 0i32;
+            for &t in terms {
+                acc = acc.checked_add(linear_n_coeff(arena, t, n)?)?;
+            }
+            Some(acc)
+        }
+        ExprNode::Mul(factors) => {
+            let mut coeff = 1i32;
+            let mut saw_n = false;
+            for &f in factors {
+                match arena.node(f) {
+                    ExprNode::Rat(r) if r.is_int() => {
+                        coeff = coeff.checked_mul(r.num().to_i32()?)?;
+                    }
+                    ExprNode::Var(v) if *v == n && !saw_n => {
+                        saw_n = true;
+                    }
+                    _ => return None,
+                }
+            }
+            Some(if saw_n { coeff } else { 0 })
+        }
+        _ => None,
+    }
+}
+
+fn extract_power_ratio(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    n: SymId,
+    budget: &mut Budget,
+) -> Option<(ExactRat, i64)> {
+    match arena.node(expr).clone() {
+        ExprNode::Pow(base, exp) => {
+            if let ExprNode::Rat(r) = arena.node(base).clone()
+                && let Some(k) = linear_n_coeff(arena, exp, n)
+                && k != 0
+            {
+                if k < 0 && r.is_zero() {
+                    return None;
+                }
+                return Some((r.pow_i32(k, budget).ok()?, 0));
+            }
+            // Handle nested power like `(2^n)^(-1)`
+            if let ExprNode::Rat(outer_e) = arena.node(exp).clone()
+                && outer_e.is_int()
+                && let Some(oe) = outer_e.num().to_i32()
+                && let Some((inner_r, inner_p)) = extract_power_ratio(arena, base, n, budget)
+            {
+                if oe < 0 && inner_r.is_zero() {
+                    return None;
+                }
+                let scaled_p = inner_p.saturating_mul(i64::from(oe));
+                return Some((inner_r.pow_i32(oe, budget).ok()?, scaled_p));
+            }
+            None
+        }
+        ExprNode::Mul(factors) => {
+            let mut geom_r = ExactRat::one();
+            let mut saw_geom = false;
+            let mut p_eff = 0i64;
+            for f in factors {
+                if let Some((r, sub_p)) = extract_power_ratio(arena, f, n, budget) {
+                    geom_r = geom_r.mul(&r, budget).ok()?;
+                    p_eff += sub_p;
+                    saw_geom = true;
+                } else if let Ok((numer, denom)) = extract_rat_polys(arena, f, n, budget) {
+                    if !numer.is_zero() {
+                        p_eff += denom.degree() as i64 - numer.degree() as i64;
+                    }
+                } else {
+                    return None;
+                }
+            }
+            if saw_geom { Some((geom_r, p_eff)) } else { None }
+        }
+        _ => None,
+    }
+}
+
+fn has_factorial_denom(arena: &ExprArena, expr: ExprId, n: SymId) -> bool {
+    match arena.node(expr) {
+        ExprNode::Pow(b, e) => {
+            matches!(arena.node(*e), ExprNode::Rat(r) if r.is_neg())
+                && contains_factorial_var(arena, *b, n)
+        }
+        ExprNode::Mul(factors) => factors.iter().any(|&f| has_factorial_denom(arena, f, n)),
+        _ => false,
+    }
+}
+
+fn contains_factorial_var(arena: &ExprArena, id: ExprId, n: SymId) -> bool {
+    match arena.node(id) {
+        ExprNode::Unary(UnaryOp::Factorial, arg) => arena.free_vars(*arg).contains(&n),
+        ExprNode::Add(v) | ExprNode::Mul(v) => v.iter().any(|&c| contains_factorial_var(arena, c, n)),
+        ExprNode::Pow(b, _) => contains_factorial_var(arena, *b, n),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asymptotic_and_series_convergence_checks() {
+        let mut arena = ExprArena::new();
+        let mut budget = Budget::default_native();
+        let x = arena.intern_sym("x");
+        let n = arena.intern_sym("n");
+        let vx = arena.sym_var(x, &mut budget).unwrap();
+        let vn = arena.sym_var(n, &mut budget).unwrap();
+        let two = arena.int(2, &mut budget).unwrap();
+        let three = arena.int(3, &mut budget).unwrap();
+        let x3 = arena.pow(vx, three, &mut budget).unwrap();
+        let x2 = arena.pow(vx, two, &mut budget).unwrap();
+        let one = arena.int(1, &mut budget).unwrap();
+        let num = arena.mul(vec![three, x3], &mut budget).unwrap();
+        let den = arena.add(vec![x2, one], &mut budget).unwrap();
+        let rat = arena.div(num, den, &mut budget).unwrap();
+
+        let asym = asymptotic_inf(&mut arena, rat, x, &mut budget).unwrap();
+        assert_eq!(asym.exponent, Some(ExactRat::one()));
+        assert_eq!(asym.class, AsymptoticClass::Power);
+
+        // ∑ 1 / n^2 converges, ∑ 1 / n diverges, ∑ n^2 / 2^n converges, ∑ 1 / n! converges
+        let n2 = arena.pow(vn, two, &mut budget).unwrap();
+        let inv_n2 = arena.div(one, n2, &mut budget).unwrap();
+        let r1 = series_convergence(&mut arena, inv_n2, n, &mut budget).unwrap();
+        assert_eq!(r1.verdict, ConvergenceVerdict::Convergent);
+
+        let inv_n = arena.div(one, vn, &mut budget).unwrap();
+        let r2 = series_convergence(&mut arena, inv_n, n, &mut budget).unwrap();
+        assert_eq!(r2.verdict, ConvergenceVerdict::Divergent);
+
+        let two_n = arena.pow(two, vn, &mut budget).unwrap();
+        let n2_over_2n = arena.div(n2, two_n, &mut budget).unwrap();
+        let r3 = series_convergence(&mut arena, n2_over_2n, n, &mut budget).unwrap();
+        assert_eq!(r3.verdict, ConvergenceVerdict::Convergent);
+
+        let nfact = arena.unary(UnaryOp::Factorial, vn, &mut budget).unwrap();
+        let inv_nfact = arena.div(one, nfact, &mut budget).unwrap();
+        let r4 = series_convergence(&mut arena, inv_nfact, n, &mut budget).unwrap();
+        assert_eq!(r4.verdict, ConvergenceVerdict::Convergent);
+    }
+}

@@ -64,6 +64,7 @@ pub enum CurriculumProfile {
     Pretrain,
     Balanced,
     Hard,
+    Grad,
 }
 
 impl CurriculumProfile {
@@ -73,6 +74,7 @@ impl CurriculumProfile {
             Self::Pretrain => "pretrain",
             Self::Balanced => "balanced",
             Self::Hard => "hard",
+            Self::Grad => "grad",
         }
     }
 }

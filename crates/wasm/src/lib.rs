@@ -3,6 +3,7 @@
 //! Browser WASM runtime (`qedx-wasm`, v0.1c) exposing stateful Bit4 `<c>...</c>` TIR execution.
 
 pub mod api;
+pub mod grad_tir;
 pub mod matrix_api;
 pub mod tir;
 

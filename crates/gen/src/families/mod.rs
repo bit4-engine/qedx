@@ -1,6 +1,7 @@
 pub mod adversarial;
 pub mod chemistry;
 pub mod cross_domain;
+pub mod grad;
 pub mod math_algebra;
 pub mod math_calculus;
 pub mod math_competition;
@@ -41,6 +42,11 @@ pub fn pick_tier(profile: CurriculumProfile, rng: &mut SplitMix64) -> u8 {
             20..=49 => 3,
             50..=79 => 4,
             _ => 5,
+        },
+        CurriculumProfile::Grad => match rng.next_u64() % 100 {
+            0..=39 => 6,
+            40..=79 => 7,
+            _ => 8,
         },
     }
 }
@@ -237,6 +243,8 @@ pub fn generate_one_v2(
 
     let candidate = if curriculum == CurriculumProfile::Easy {
         generate_one_easy_v2(id, domain, tier, diff, trace_mode, rng)
+    } else if curriculum == CurriculumProfile::Grad {
+        grad::generate_one_grad(id, domain, tier, trace_mode, rng)
     } else if trace_mode == TraceMode::Tir {
         generate_one_tir_v2(id, domain, tier, diff, rng)
     } else {
@@ -451,6 +459,13 @@ pub fn generate_for_family_exact(
                 math_v07::gen_v07_stats_linreg(id, tier, trace_mode, rng)
             }
         }
+
+        // Graduate Tier 6-8 families (v0.8.5)
+        "grad_multivar_vec" => grad::gen_grad_multivar_vec(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "grad_transforms_pde" => grad::gen_grad_transforms_pde(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "grad_pure_math" => grad::gen_grad_pure_math(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "grad_phys_theoretical" => grad::gen_grad_phys_theoretical(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "grad_chem_quantum" => grad::gen_grad_chem_quantum(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
 
         // General rule tags fallback
         other => {

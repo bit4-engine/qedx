@@ -10,7 +10,8 @@ Directories use short names under `crates/`, while Cargo package names are prefi
 
 | Directory | Package | Environment | Role |
 | :--- | :--- | :--- | :--- |
-| `crates/core` | `qedx-core` | `#![no_std] + alloc` | SVO exact arithmetic, hash-consed arena AST, deterministic `Budget`, `Constraint`, `StepGraph`, simplifier, and independent `ProofKernel` |
+| `crates/tcb` | `qedx-tcb` | `#![no_std] + alloc` | Physically isolated, zero-dependency LCF-style proof certificate checker (polynomial, SOS, derivative/antiderivative, ideal cofactor, linear/eigenpair witnesses) |
+| `crates/core` | `qedx-core` | `#![no_std] + alloc` | SVO exact arithmetic, `Ball64` interval arithmetic, hash-consed arena AST, deterministic `Budget`, `Constraint`, `StepGraph`, rewrite auditor `ProofKernel`, multivar, transforms, PDE, Gröbner, complex/abstract alg |
 | `crates/units` | `qedx-units` | `#![no_std] + alloc` | 7-component SI dimensional algebra `[M, L, T, I, Θ, N, J]`, exact rational affine conversions (`°C ↔ K ↔ °F`, `km/h ↔ m/s`), `Quantity` |
 | `crates/phys` | `qedx-phys` | `#![no_std] + alloc` | CODATA constants, multi-hop `FormulaGraph`, multi-path physics solvers, dimensional analysis & Buckingham Π proofs |
 | `crates/chem` | `qedx-chem` | `#![no_std] + alloc` | Static 118-element periodic table (`const`), molecular/ion parser, RREF/nullspace reaction & redox balancing, stoichiometry & equilibria |
@@ -21,7 +22,7 @@ Directories use short names under `crates/`, while Cargo package names are prefi
 | `crates/py` | `qedx-py` | `std` (PyO3) | Native Python bindings for RLVR/PRM loops and online adaptive curriculum |
 | `crates/cli` | `qedx-cli` | `std` | Local REPL/evaluator, unit converter, benchmarks, and differential fuzzing harness |
 
-**Dependency DAG:** `qedx-core` has zero external crate dependencies. `qedx-units`, `qedx-phys`, `qedx-chem`, `qedx-parse`, `qedx-verify` form an acyclic graph on top of `qedx-core`.
+**Dependency DAG:** Both `qedx-tcb` and `qedx-core` have zero external crate dependencies and share no code between each other. `qedx-units`, `qedx-phys`, `qedx-chem`, `qedx-parse`, `qedx-verify` form an acyclic DAG on top (`qedx-verify` uses `qedx-tcb` as its independent proof gate).
 
 ---
 

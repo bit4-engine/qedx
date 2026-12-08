@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/tcb",
     "crates/core",
     "crates/units",
     "crates/phys",
@@ -15,7 +16,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.7.0"
+version = "0.8.5"
 license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]
