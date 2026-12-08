@@ -193,7 +193,7 @@ pub fn gen_matrix_rref_solve(
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
-                format!("<c>rref({})</c><r>{ans}</r>\nPivot cols: {:?}", fmt_matrix(&mat), rref.pivots),
+                format!("<c>rref({})</c><r>{ans}</r>", fmt_matrix(&mat)),
             )
         } else {
             (

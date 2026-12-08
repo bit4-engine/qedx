@@ -257,11 +257,11 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 | `stats` | `(values: list[float] \| str) -> dict` | Pure `no_std` summary statistics (`count`, `mean`, `median`, `q1`, `q3`, `min`, `max`, `variance_*`, `std_*`) |
 | `linreg` | `(xs: list[float] \| str, ys: list[float] \| str) -> dict` | Ordinary least-squares linear regression (`slope`, `intercept`, `r`, `r_squared`, `rmse`) |
 | `matrix_op` | `(op: str, matrix_a: str, extra_b: str = "") -> dict` | Matrix engine (`rref`, `det`, `inv`, `transpose`, `nullspace`, `eig`, `lu`, `qr`, `svd`, `lstsq`, `matmul`, `linsolve`) |
-| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `lu(...)`, `qr(...)`, `svd(...)`, `lstsq(...)`, `fft(...)`, `factorial`/`comb`/`perm`/`catalan`/`mod`, `sum`/`prod`, `stats`/`linreg`/`erf`/`normal_cdf`, `hessian`/`critical2d`, `limit(..., 0+)`, `cross(...)`, `relativity(...)`, `bohr(...)`, `smiles(...)`, `faraday(...)`, `convert(...)`, `balance(...)`, etc.) |
-| `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed", curriculum="balanced", trace_mode="pure_cot") -> list[dict]` | In-memory batch synthesis (`easy\|pretrain\|balanced\|hard`, `pure_cot\|mixed\|tir`) using `qedx-gen` |
+| `tir_exec` | `(cmd: str) -> str` | Stateful `<c>` Tool-Integrated Reasoning runtime (`a := 3; solve(...)`, `grad(...)`, `sys2(...)`, `ode2(...)`, `lu(...)`, `qr(...)`, `svd(...)`, `lstsq(...)`, `fft(...)`, `factorial`/`comb`/`perm`/`catalan`/`mod`, `sum`/`prod`, `stats`/`linreg`/`erf`/`normal_cdf`, `hessian`/`critical2d`, `limit(..., 0+)`, `cross(...)`, `lorentz(...)`, `rotation(...)`, `resistors(...)`, `photoelectric(...)`, `relativity(...)`, `bohr(...)`, `smiles(...)`, `faraday(...)`, `convert(...)`, `add(...)`, `balance_chem(...)`/`balance(...)`, etc.) |
+| `generate_samples` | `(count=32, seed=42, shard_id=0, domain="mixed", curriculum="balanced", trace_mode="pure_cot", families=None) -> list[dict]` | In-memory batch synthesis (`easy\|pretrain\|balanced\|hard`, `pure_cot\|mixed\|tir`, optional `families=[...]`) using `qedx-gen` |
 | `generate_stream` | `(out_dir, target_tokens=10M, shard_tokens=5M, ...) -> dict` | Parallel `O(1)` RAM `.zst` shard streaming directly from Python (returns manifest metrics) |
 | `filter_dataset` | `(input_path, out_pass, out_reject=None, min_prm=0.85, ...) -> dict` | Layer-B `.jsonl[.zst]` verification & PRM filtering directly from Python |
-| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0, curriculum="balanced", trace_mode="pure_cot") -> list[dict]` | Online Hard-Example Mining (including `"combinatorics"`, `"stats"`, `"linreg"`, `"critical2d"`, `"radical"`, `"v07"`, `"vieta"`, `"telescoping"`, `"am_gm"`, `"cauchy_schwarz"`, `"mod_pow"`, `"ode2"`, `"grad"`, `"sys2"`, `"deg4"`, `"lorentz"`, `"rotation"`, `"circuits"`, `"relativity"`, `"photoelectric"`, `"bohr"`, `"smiles"`, `"ice"`, `"arrhenius"`, `"faraday"`) |
+| `mine_hard_examples` | `(failed_rules=None, failed_domains=None, count=32, seed=42, shard_id=0, curriculum="balanced", trace_mode="pure_cot", families=None) -> list[dict]` | Online Hard-Example Mining with optional strict `families=[...]` targeting |
 
 ### 4.2 PRM Scoring Contract (`score_prm`)
 
@@ -271,7 +271,8 @@ Given `steps = [s_0, s_1, ..., s_k]`, `score_math_steps` evaluates every adjacen
 - **`bridgeability`** (`0.4`..`1.0`): Step jump size penalty based on `|ast_size(s_i) - ast_size(s_{i+1})|`.
 
 `overall_score` formula:
-- If `steps.len() < 2`: `overall_score = 0.0` (zero free PRM credit when no reasoning transition exists).
+- If `steps` contains `<c>...</c>` TIR blocks, **TIR-native PRM** activates automatically (even on 1 multi-line element): verifies (a) CAS command syntax & function allow-list, (b) non-empty `<r>` output or later recovery, (c) final `\boxed{}` consistency with `<r>` + reference. `OffTask` returns `0.0`; valid on-task `<c>` with wrong final answer is strictly capped at **`<= 0.02`**; valid complete TIR traces score `> 0.9`.
+- Clean TIR training targets (`trace_mode="tir"`) always end cleanly with `</r>\n\boxed{...}` (never `</r>;` or trailing prose).
 - If `first_error_step` is `Some(idx)` (`soundness < 0.5`): `overall_score = idx / num_transitions` (prefix credit).
 - If all transitions are sound: `mean(transition_score)` where `PrmErrorKind::NoProgress` transitions (`x = x`, repeated steps) score **`0.0`** and real transitions score `0.7 * soundness + 0.2 * progress + 0.1 * bridgeability`.
 
@@ -378,9 +379,9 @@ Structured errors are returned cleanly inside `<err code="...">...</err>` (never
 For Bit4 RLVR/GRPO loops where zero-`<think>` `0-KV` models need targeted error remediation without relying on an LLM teacher or leaking answers:
 
 - **`qedx.diagnose_and_coach(problem_prompt, reference_answer, model_answer, steps=None, family="", domain="") -> dict`**:
-  Deterministic `#![no_std]` Rust coach combining `is_equiv` / `is_equiv_qty` + 3-axis PRM `first_error_step`. Returns `{"needs_coaching", "error_kind", "first_error_step", "diagnosis", "rule_tip", "coach_prompt", "answer_leaked"}`. Enforces `answer_leaked == False`, zero `<think>` / `\boxed{}`, and `coach_prompt <= 35` words.
-- **`qedx.generate_drill(family_or_rule, difficulty_tier=2, count=6, seed=42, exclude_prompt_fps=None) -> list[dict]`**:
-  Generates `K ∈ 5..=10` (`PureCoT`, verified, zero-copy) untutored problems in the exact failed `(family/rule, difficulty_tier)` while excluding all 64-bit `prompt_fingerprint(...)` hashes already seen.
+  Deterministic `#![no_std]` Rust coach combining `is_equiv` / `is_equiv_qty` + 3-axis PRM `first_error_step`. Returns `{"needs_coaching", "error_kind", "first_error_step", "diagnosis", "rule_tip", "coach_prompt", "answer_leaked"}`. Enforces `answer_leaked == False`, zero `<think>` / `\boxed{}`, and `coach_prompt <= 35` words (`<= 25` words targeting the exact CAS command signature when `<c>` fails validation).
+- **`qedx.generate_drill(family_or_rule, difficulty_tier=2, count=6, seed=42, exclude_prompt_fps=None, families=None) -> list[dict]`**:
+  Generates `K ∈ 5..=10` (`PureCoT`, verified, zero-copy) untutored problems in the exact failed `(family/rule, difficulty_tier)` (or explicit `families=[...]` allow-list) while excluding all 64-bit `prompt_fingerprint(...)` hashes already seen.
 - **`qedx.MasteryExamSession(problem, drill_count=6, max_remediation_rounds=2, seed=2026)`**:
   Unified `lexq`-compatible state machine & Context Distillation buffer:
   1. **Round 1 pass (untutored):** `+1.00` (`DONE` — strictly highest reward).

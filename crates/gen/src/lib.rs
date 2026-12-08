@@ -21,8 +21,11 @@ pub use config::{
     GenConfig, OutputFormat, StreamGenConfig, SyntheticSample, TraceMode, TraceStyle,
     estimate_tokens,
 };
-pub use drill::generate_drill;
-pub use factory::{generate_batch, generate_batch_with, mine_hard_examples, mine_hard_examples_with};
+pub use drill::{generate_drill, generate_drill_for_families};
+pub use factory::{
+    generate_batch, generate_batch_for_families, generate_batch_with, mine_hard_examples,
+    mine_hard_examples_for_families, mine_hard_examples_with,
+};
 pub use filter::{FilterConfig, FilterReport, ProseStepsMode, extract_math_from_step, filter_dataset};
 pub use qedx_core::StepGraph;
 pub use quota::prompt_fingerprint;

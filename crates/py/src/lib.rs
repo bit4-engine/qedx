@@ -156,6 +156,30 @@ pub unsafe extern "C" fn qedx_generate_jsonl_with(
 }
 
 /// # Safety
+/// `domain`, `curriculum`, `trace_mode`, and `families_csv` must be NULL or valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_jsonl_filtered(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    domain: *const c_char,
+    curriculum: *const c_char,
+    trace_mode: *const c_char,
+    families_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let dom = unsafe { cstr_to_str(domain) }.unwrap_or("mixed");
+        let cur = unsafe { cstr_to_str(curriculum) }.unwrap_or("balanced");
+        let tm = unsafe { cstr_to_str(trace_mode) }.unwrap_or("pure_cot");
+        let fams = unsafe { cstr_to_str(families_csv) }.unwrap_or("");
+        into_c_ptr(api::generate_jsonl_filtered(
+            seed, shard_id, count, dom, cur, tm, fams,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
 /// `failed_rules_csv` and `failed_domains_csv` must be NULL or valid NUL-terminated UTF-8 C strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_mine_hard_jsonl(
@@ -192,6 +216,32 @@ pub unsafe extern "C" fn qedx_mine_hard_jsonl_with(
         let tm = unsafe { cstr_to_str(trace_mode) }.unwrap_or("pure_cot");
         into_c_ptr(api::mine_hard_jsonl_with(
             seed, shard_id, count, rules, doms, prof, tm,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// All C string pointers must be NULL or valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_mine_hard_jsonl_filtered(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    failed_rules_csv: *const c_char,
+    failed_domains_csv: *const c_char,
+    curriculum: *const c_char,
+    trace_mode: *const c_char,
+    families_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let rules = unsafe { cstr_to_str(failed_rules_csv) }.unwrap_or("");
+        let doms = unsafe { cstr_to_str(failed_domains_csv) }.unwrap_or("");
+        let prof = unsafe { cstr_to_str(curriculum) }.unwrap_or("balanced");
+        let tm = unsafe { cstr_to_str(trace_mode) }.unwrap_or("pure_cot");
+        let fams = unsafe { cstr_to_str(families_csv) }.unwrap_or("");
+        into_c_ptr(api::mine_hard_jsonl_filtered(
+            seed, shard_id, count, rules, doms, prof, tm, fams,
         ))
     })
     .unwrap_or_else(|_| into_c_ptr(String::new()))
@@ -489,6 +539,33 @@ pub unsafe extern "C" fn qedx_generate_drill_jsonl(
             count,
             seed,
             exc,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `family_or_rule`, `exclude_fps_csv`, and `families_csv` must be valid NUL-terminated UTF-8 C strings (nullable).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_drill_jsonl_filtered(
+    family_or_rule: *const c_char,
+    difficulty_tier: u8,
+    count: usize,
+    seed: u64,
+    exclude_fps_csv: *const c_char,
+    families_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let fam = unsafe { cstr_to_str(family_or_rule) }.unwrap_or("AlgebraicMismatch");
+        let exc = unsafe { cstr_to_str(exclude_fps_csv) }.unwrap_or("");
+        let fams = unsafe { cstr_to_str(families_csv) }.unwrap_or("");
+        into_c_ptr(api::generate_drill_jsonl_filtered(
+            fam,
+            difficulty_tier,
+            count,
+            seed,
+            exc,
+            fams,
         ))
     })
     .unwrap_or_else(|_| into_c_ptr(String::new()))

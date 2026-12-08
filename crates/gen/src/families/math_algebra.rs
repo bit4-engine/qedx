@@ -187,10 +187,7 @@ pub fn gen_partial_fractions(
     let (style, steps) = if use_tir {
         (
             TraceStyle::Tir,
-            format!(
-                "<c>partial_fractions({numer_s}, {denom_s}, {v})</c><r>{ans}</r>\n\
-                 Denominator factors: ({f1})({f2})."
-            ),
+            format!("<c>partial_fractions({numer_s}, {denom_s}, {v})</c><r>{ans}</r>"),
         )
     } else {
         (
@@ -366,7 +363,7 @@ pub fn gen_linear_quadratic_cubic(
         let (style, steps) = if use_tir {
             (
                 TraceStyle::Tir,
-                format!("<c>solve({eq_s}, {v})</c><r>{v} in {{{ans}}}</r>\nDiscriminant = {}", b * b - 4 * a * c),
+                format!("<c>solve({eq_s}, {v})</c><r>{v} in {{{ans}}}</r>"),
             )
         } else if rng.chance(50) {
             (

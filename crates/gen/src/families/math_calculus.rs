@@ -119,7 +119,7 @@ pub fn gen_diff_dense(
     let ans = format_expr(&arena, deriv, FormatKind::Plain);
     let use_tir = diff_cfg.include_tir && should_emit_tir(trace_mode, 25, rng);
     let (style, steps) = if use_tir {
-        (TraceStyle::Tir, format!("<c>diff({expr_s}, {v})</c><r>{ans}</r>\n{trace_body}"))
+        (TraceStyle::Tir, format!("<c>diff({expr_s}, {v})</c><r>{ans}</r>"))
     } else {
         (TraceStyle::DirectCoT, format!("{trace_body}\nResulting derivative: {ans}"))
     };
@@ -187,7 +187,7 @@ pub fn gen_integrate_dense(
     let (style, steps) = if use_tir {
         (
             TraceStyle::Tir,
-            format!("<c>integrate({expr_s}, {v})</c><r>{ans}</r>\n{detail}"),
+            format!("<c>integrate({expr_s}, {v})</c><r>{ans}</r>"),
         )
     } else {
         (

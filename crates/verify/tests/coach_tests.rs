@@ -165,3 +165,61 @@ fn anti_leak_gate_catches_direct_and_equivalent_leaks_across_answers() {
         );
     }
 }
+
+#[test]
+fn tir_coach_targets_exact_cas_command_under_25_words_zero_leak() {
+    let mut budget = Budget::default_native();
+
+    for (family, domain, prompt, reference, expected_kw) in [
+        (
+            "chem_balance_dense",
+            "chemistry",
+            "Balance the chemical reaction with smallest positive integers: Al + HCl -> AlCl3 + H2",
+            "2 Al + 6 HCl -> 2 AlCl3 + 3 H2",
+            "balance_chem(",
+        ),
+        (
+            "phys_modern_vec",
+            "physics",
+            "A charge q = 2 C moves at v = [0, 3, 0] m/s in fields E = [1, 0, 0] V/m and B = [0, 0, 4] T. Find the Lorentz force vector F.",
+            "[26, 0, 0] N",
+            "lorentz(",
+        ),
+        (
+            "diff_dense",
+            "math",
+            "Differentiate with respect to x: f(x) = x^3 + 2*x",
+            "3*x^2 + 2",
+            "diff(",
+        ),
+        (
+            "adv_tir_recovery",
+            "physics",
+            "A car travels at 108 km/h for 19 s. How many meters does it cover?",
+            "570 m",
+            "convert(",
+        ),
+    ] {
+        let rep = diagnose_and_coach(
+            &CoachInput {
+                problem_prompt: prompt,
+                reference_answer: reference,
+                model_answer: "10",
+                steps: &["<c>power theory;</c>", "\\boxed{10}"],
+                family: Some(family),
+                domain: Some(domain),
+            },
+            &mut budget,
+        );
+        assert!(rep.needs_coaching, "expected coaching for {family}");
+        assert!(!rep.answer_leaked, "leaked for {family}: {:?}", rep);
+        assert!(!rep.coach_prompt.contains("<think>") && !rep.coach_prompt.contains("\\boxed{"));
+        let wc = rep.coach_prompt.split_whitespace().count();
+        assert!(wc <= 25, "TIR coach exceeded 25 words ({wc}): {}", rep.coach_prompt);
+        assert!(
+            rep.coach_prompt.contains(expected_kw),
+            "expected '{expected_kw}' in TIR coach prompt: {}",
+            rep.coach_prompt
+        );
+    }
+}

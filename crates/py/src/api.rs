@@ -6,8 +6,9 @@ use qedx_core::{
 use qedx_gen::{
     Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
     GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
-    generate_batch, generate_batch_with, generate_drill, generate_stream, mine_hard_examples,
-    mine_hard_examples_with, prompt_fingerprint,
+    generate_batch, generate_batch_for_families, generate_batch_with, generate_drill_for_families,
+    generate_stream, mine_hard_examples, mine_hard_examples_for_families, mine_hard_examples_with,
+    prompt_fingerprint,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
@@ -140,6 +141,42 @@ pub fn generate_jsonl_with(
         .join("\n")
 }
 
+pub fn generate_jsonl_filtered(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    domain: &str,
+    curriculum: &str,
+    trace_mode: &str,
+    families_csv: &str,
+) -> String {
+    let dom = parse_domain(domain);
+    let tmode = parse_trace_mode(trace_mode);
+    let prof = parse_curriculum(curriculum);
+    let fams = parse_csv_list(families_csv);
+    let cfg = GenConfig {
+        seed,
+        shard_id,
+        count,
+        domain: dom,
+        difficulty: DifficultyVec {
+            depth: match prof {
+                CurriculumProfile::Easy => 1,
+                CurriculumProfile::Pretrain | CurriculumProfile::Balanced => 2,
+                CurriculumProfile::Hard => 4,
+            },
+            include_tir: tmode != TraceMode::PureCoT,
+            ..DifficultyVec::default()
+        },
+    };
+    let batch = generate_batch_for_families(&cfg, tmode, prof, &fams);
+    batch
+        .iter()
+        .map(|s| s.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn mine_hard_jsonl(
     seed: u64,
     shard_id: u32,
@@ -197,6 +234,47 @@ pub fn mine_hard_jsonl_with(
         },
     };
     let batch = mine_hard_examples_with(&telemetry, &cfg, tmode, prof);
+    batch
+        .iter()
+        .map(|s| s.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn mine_hard_jsonl_filtered(
+    seed: u64,
+    shard_id: u32,
+    count: usize,
+    failed_rules_csv: &str,
+    failed_domains_csv: &str,
+    curriculum: &str,
+    trace_mode: &str,
+    families_csv: &str,
+) -> String {
+    let telemetry = FailureTelemetry {
+        failed_rules: parse_weighted_csv(failed_rules_csv),
+        failed_domains: parse_weighted_csv(failed_domains_csv),
+    };
+    let prof = parse_curriculum(curriculum);
+    let tmode = parse_trace_mode(trace_mode);
+    let fams = parse_csv_list(families_csv);
+    let cfg = GenConfig {
+        seed,
+        shard_id,
+        count,
+        domain: Domain::Mixed,
+        difficulty: DifficultyVec {
+            depth: match prof {
+                CurriculumProfile::Easy => 1,
+                CurriculumProfile::Pretrain | CurriculumProfile::Balanced => 2,
+                CurriculumProfile::Hard => 4,
+            },
+            include_tir: tmode != TraceMode::PureCoT,
+            ..DifficultyVec::default()
+        },
+    };
+    let batch = mine_hard_examples_for_families(&telemetry, &cfg, tmode, prof, &fams);
     batch
         .iter()
         .map(|s| s.to_jsonl())
@@ -499,6 +577,24 @@ pub fn generate_drill_jsonl(
     seed: u64,
     exclude_fps_csv: &str,
 ) -> String {
+    generate_drill_jsonl_filtered(
+        family_or_rule,
+        difficulty_tier,
+        count,
+        seed,
+        exclude_fps_csv,
+        "",
+    )
+}
+
+pub fn generate_drill_jsonl_filtered(
+    family_or_rule: &str,
+    difficulty_tier: u8,
+    count: usize,
+    seed: u64,
+    exclude_fps_csv: &str,
+    families_csv: &str,
+) -> String {
     let mut exclude = Vec::new();
     for tok in exclude_fps_csv
         .split([',', ';', ' '])
@@ -513,7 +609,15 @@ pub fn generate_drill_jsonl(
             exclude.push(v);
         }
     }
-    let samples = generate_drill(family_or_rule, difficulty_tier, count, seed, &exclude);
+    let fams = parse_csv_list(families_csv);
+    let samples = generate_drill_for_families(
+        family_or_rule,
+        difficulty_tier,
+        count,
+        seed,
+        &exclude,
+        &fams,
+    );
     samples
         .iter()
         .map(|s| s.to_jsonl())
@@ -523,6 +627,14 @@ pub fn generate_drill_jsonl(
 
 pub fn prompt_fingerprint_u64(prompt: &str) -> u64 {
     prompt_fingerprint(prompt)
+}
+
+fn parse_csv_list(csv: &str) -> Vec<String> {
+    csv.split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn parse_domain(s: &str) -> Domain {

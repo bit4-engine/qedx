@@ -48,6 +48,10 @@ pub struct PrmReport {
 /// Score a sequence of reasoning steps `steps[0] -> steps[1] -> ... -> steps[k]`
 /// along `(soundness, progress, bridgeability)` and pinpoint `first_error_step`.
 pub fn score_math_steps(steps: &[&str], budget: &mut Budget) -> PrmReport {
+    if steps.iter().any(|s| s.contains("<c>") || s.contains("</c>")) {
+        return score_tir_steps(steps, None, None, budget);
+    }
+
     if steps.len() < 2 {
         return PrmReport {
             step_scores: Vec::new(),
@@ -101,6 +105,10 @@ pub fn score_math_steps_grounded(
     reference: Option<&str>,
     budget: &mut Budget,
 ) -> PrmReport {
+    if steps.iter().any(|s| s.contains("<c>") || s.contains("</c>")) {
+        return score_tir_steps(steps, problem, reference, budget);
+    }
+
     let mut report = score_math_steps(steps, budget);
     if steps.len() < 2 || report.step_scores.is_empty() {
         return report;
@@ -961,4 +969,831 @@ fn ast_size(arena: &ExprArena, id: ExprId) -> usize {
         }
         ExprNode::Unary(_, x) => 1 + ast_size(arena, *x),
     }
+}
+
+#[derive(Debug, Clone)]
+struct TirBlock<'a> {
+    cmd: &'a str,
+    result: Option<&'a str>,
+    err_code: Option<&'a str>,
+    malformed: bool,
+}
+
+const KNOWN_TIR_FUNCS: &[&str] = &[
+    "eval",
+    "solve",
+    "convert",
+    "add",
+    "equiv",
+    "diff",
+    "grad",
+    "sys2",
+    "ode2",
+    "integrate",
+    "limit",
+    "taylor",
+    "factor",
+    "expand",
+    "partial_fractions",
+    "solve_complex",
+    "nintegrate",
+    "nroots",
+    "rref",
+    "det",
+    "inv",
+    "eig",
+    "lu",
+    "qr",
+    "fft",
+    "factor_int",
+    "is_prime",
+    "gcd",
+    "crt",
+    "factorial",
+    "comb",
+    "perm",
+    "catalan",
+    "mod",
+    "sum",
+    "prod",
+    "svd",
+    "lstsq",
+    "stats",
+    "linreg",
+    "erf",
+    "normal_cdf",
+    "hessian",
+    "critical2d",
+    "balance",
+    "balance_chem",
+    "ph_weak",
+    "gibbs",
+    "smiles",
+    "faraday",
+    "dimcheck",
+    "phys",
+    "ode",
+    "cross",
+    "lorentz",
+    "rotation",
+    "resistors",
+    "photoelectric",
+    "relativity",
+    "bohr",
+];
+
+fn score_tir_steps(
+    steps: &[&str],
+    problem: Option<&str>,
+    reference: Option<&str>,
+    budget: &mut Budget,
+) -> PrmReport {
+    let mut full_text = String::new();
+    for (i, s) in steps.iter().enumerate() {
+        if i > 0 {
+            full_text.push('\n');
+        }
+        full_text.push_str(s);
+    }
+
+    let (blocks, last_tag_end) = parse_tir_blocks(&full_text);
+    if blocks.is_empty() {
+        return PrmReport {
+            step_scores: alloc::vec![StepScore {
+                step_index: 0,
+                soundness: 0.0,
+                progress: 0.0,
+                bridgeability: 0.0,
+                error_kind: PrmErrorKind::ParseFailure,
+                note: String::from("malformed or missing <c>...</c> tool call"),
+            }],
+            first_error_step: Some(0),
+            overall_score: 0.0,
+        };
+    }
+
+    // Problem grounding gate: reject off-task <c> calls immediately with 0.0
+    if let Some(prob) = problem
+        && !prob.trim().is_empty()
+        && is_off_task_tir(prob, &blocks)
+    {
+        return PrmReport {
+            step_scores: alloc::vec![StepScore {
+                step_index: 0,
+                soundness: 0.0,
+                progress: 0.0,
+                bridgeability: 0.0,
+                error_kind: PrmErrorKind::OffTask,
+                note: String::from("TIR command is unrelated to the given problem"),
+            }],
+            first_error_step: Some(0),
+            overall_score: 0.0,
+        };
+    }
+
+    let mut scores = Vec::with_capacity(blocks.len() + 1);
+    let mut first_error_step: Option<usize> = None;
+    let mut any_valid_cmd = false;
+    let mut any_valid_exec = false;
+    let mut last_valid_r: Option<&str> = None;
+
+    for (i, blk) in blocks.iter().enumerate() {
+        if blk.malformed || !validate_tir_cmd(blk.cmd, budget) {
+            if first_error_step.is_none() {
+                first_error_step = Some(i);
+            }
+            scores.push(StepScore {
+                step_index: i,
+                soundness: 0.0,
+                progress: 0.0,
+                bridgeability: 0.0,
+                error_kind: PrmErrorKind::ParseFailure,
+                note: format!("invalid CAS command or syntax inside <c>: {}", blk.cmd.trim()),
+            });
+            continue;
+        }
+
+        any_valid_cmd = true;
+        let has_later_r = blocks[i + 1..]
+            .iter()
+            .any(|later| !later.malformed && validate_tir_cmd(later.cmd, budget) && later.result.is_some_and(|r| !r.trim().is_empty()));
+
+        if let Some(code) = blk.err_code {
+            if has_later_r {
+                scores.push(StepScore {
+                    step_index: i,
+                    soundness: 0.85,
+                    progress: 0.5,
+                    bridgeability: 0.85,
+                    error_kind: PrmErrorKind::None,
+                    note: format!("caught CAS error ({code}) and recovered in next step"),
+                });
+            } else {
+                let kind = if code == "UnitMismatch" {
+                    PrmErrorKind::UnitMismatch
+                } else {
+                    PrmErrorKind::ParseFailure
+                };
+                if first_error_step.is_none() {
+                    first_error_step = Some(i);
+                }
+                scores.push(StepScore {
+                    step_index: i,
+                    soundness: 0.0,
+                    progress: 0.0,
+                    bridgeability: 0.0,
+                    error_kind: kind,
+                    note: format!("unrecovered CAS error ({code})"),
+                });
+            }
+            continue;
+        }
+
+        match blk.result {
+            Some(res_s) if !res_s.trim().is_empty() => {
+                any_valid_exec = true;
+                last_valid_r = Some(res_s.trim());
+                scores.push(StepScore {
+                    step_index: i,
+                    soundness: 1.0,
+                    progress: 0.9,
+                    bridgeability: 0.9,
+                    error_kind: PrmErrorKind::None,
+                    note: String::from("valid CAS command with non-empty <r> output"),
+                });
+            }
+            _ => {
+                if first_error_step.is_none() {
+                    first_error_step = Some(i);
+                }
+                scores.push(StepScore {
+                    step_index: i,
+                    soundness: 0.0,
+                    progress: 0.0,
+                    bridgeability: 0.0,
+                    error_kind: PrmErrorKind::ParseFailure,
+                    note: String::from("missing or empty <r> output after <c>"),
+                });
+            }
+        }
+    }
+
+    // Final step: consistency with <r> and reference grounding
+    let final_idx = scores.len();
+    let final_ans = extract_tir_final_answer(&full_text, last_tag_end, last_valid_r);
+    let consistent_with_r = match (final_ans.as_deref(), last_valid_r) {
+        (Some(fa), Some(lr)) if !fa.is_empty() => check_final_consistent_with_r(fa, lr, budget),
+        _ => false,
+    };
+
+    let ref_clean = reference.map(|r| strip_answer_wrappers(r).trim()).unwrap_or("");
+    let ref_ok = if !ref_clean.is_empty() {
+        final_ans
+            .as_deref()
+            .is_some_and(|fa| check_step_matches_reference(fa, ref_clean, budget))
+    } else {
+        true
+    };
+
+    if !consistent_with_r || !ref_ok {
+        let err_kind = if !ref_ok {
+            PrmErrorKind::AnswerMismatch
+        } else {
+            PrmErrorKind::AlgebraicMismatch
+        };
+        let note = if !ref_ok {
+            String::from("final answer does not match reference")
+        } else {
+            String::from("final answer is inconsistent with CAS <r> result")
+        };
+        if first_error_step.is_none() {
+            first_error_step = Some(final_idx);
+        }
+        scores.push(StepScore {
+            step_index: final_idx,
+            soundness: 0.0,
+            progress: 0.0,
+            bridgeability: 0.0,
+            error_kind: err_kind,
+            note,
+        });
+    } else {
+        scores.push(StepScore {
+            step_index: final_idx,
+            soundness: 1.0,
+            progress: 1.0,
+            bridgeability: 1.0,
+            error_kind: PrmErrorKind::None,
+            note: String::from("final answer consistent with CAS <r> output"),
+        });
+    }
+
+    let overall_score = if !ref_clean.is_empty() && !ref_ok {
+        // Strict RLVR wrong-final cap (<= 0.02): still gives tiny dense signal for well-formed on-task TIR
+        if first_error_step == Some(0) {
+            if any_valid_exec {
+                0.02
+            } else if any_valid_cmd {
+                0.01
+            } else {
+                0.0
+            }
+        } else if any_valid_exec {
+            0.02
+        } else if any_valid_cmd {
+            0.01
+        } else {
+            0.0
+        }
+    } else if first_error_step.is_some() {
+        let prefix = first_error_step.unwrap_or(0) as f32;
+        (prefix / (scores.len().max(1) as f32)).min(0.15)
+    } else {
+        let sum: f32 = scores
+            .iter()
+            .map(|s| 0.7 * s.soundness + 0.2 * s.progress + 0.1 * s.bridgeability)
+            .sum();
+        sum / (scores.len().max(1) as f32)
+    };
+
+    PrmReport {
+        step_scores: scores,
+        first_error_step,
+        overall_score,
+    }
+}
+
+fn parse_tir_blocks(text: &str) -> (Vec<TirBlock<'_>>, usize) {
+    let mut blocks = Vec::new();
+    let mut pos = 0usize;
+    let mut last_tag_end = 0usize;
+
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let next_open = rest.find("<c>");
+        let next_close = rest.find("</c>");
+
+        if let Some(close_rel) = next_close
+            && next_open.is_none_or(|open_rel| close_rel < open_rel)
+        {
+            let stray_cmd = rest[..close_rel].trim();
+            blocks.push(TirBlock {
+                cmd: stray_cmd,
+                result: None,
+                err_code: None,
+                malformed: true,
+            });
+            pos += close_rel + 4;
+            last_tag_end = pos;
+            continue;
+        }
+
+        let Some(open_rel) = next_open else {
+            break;
+        };
+        let cmd_start = pos + open_rel + 3;
+        let after_open = &text[cmd_start..];
+        let Some(close_rel) = after_open.find("</c>") else {
+            blocks.push(TirBlock {
+                cmd: after_open,
+                result: None,
+                err_code: None,
+                malformed: true,
+            });
+            last_tag_end = text.len();
+            break;
+        };
+
+        // Check nested <c> before closing </c>
+        if after_open[..close_rel].contains("<c>") {
+            blocks.push(TirBlock {
+                cmd: &after_open[..close_rel],
+                result: None,
+                err_code: None,
+                malformed: true,
+            });
+            pos = cmd_start + close_rel + 4;
+            last_tag_end = pos;
+            continue;
+        }
+
+        let cmd = &after_open[..close_rel];
+        let mut cur = cmd_start + close_rel + 4;
+        last_tag_end = cur;
+
+        let after_ws_len = text[cur..].len() - text[cur..].trim_start().len();
+        let tag_pos = cur + after_ws_len;
+        let tail = &text[tag_pos..];
+
+        let mut result = None;
+        let mut err_code = None;
+        let mut malformed = false;
+
+        if let Some(after_r) = tail.strip_prefix("<r>") {
+            if let Some(end_r) = after_r.find("</r>") {
+                result = Some(&after_r[..end_r]);
+                cur = tag_pos + 3 + end_r + 4;
+                last_tag_end = cur;
+            } else {
+                malformed = true;
+                cur = text.len();
+                last_tag_end = cur;
+            }
+        } else if tail.starts_with("<err") {
+            if let Some(gt) = tail.find('>')
+                && let Some(end_e) = tail[gt + 1..].find("</err>")
+            {
+                let header = &tail[..gt];
+                let code = header
+                    .split("code=\"")
+                    .nth(1)
+                    .and_then(|s| s.split('"').next())
+                    .unwrap_or("Error");
+                err_code = Some(code);
+                cur = tag_pos + gt + 1 + end_e + 6;
+                last_tag_end = cur;
+            } else {
+                malformed = true;
+                cur = text.len();
+                last_tag_end = cur;
+            }
+        }
+
+        blocks.push(TirBlock {
+            cmd,
+            result,
+            err_code,
+            malformed,
+        });
+        pos = cur;
+    }
+
+    (blocks, last_tag_end)
+}
+
+fn validate_tir_cmd(cmd: &str, budget: &mut Budget) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() || trimmed.ends_with(';') {
+        return false;
+    }
+    if !has_balanced_delims(trimmed) {
+        return false;
+    }
+    let stmts: Vec<&str> = split_top_semicolons(trimmed);
+    if stmts.is_empty() {
+        return false;
+    }
+    for stmt in stmts {
+        if !validate_tir_stmt(stmt, budget) {
+            return false;
+        }
+    }
+    true
+}
+
+fn has_balanced_delims(s: &str) -> bool {
+    let mut p = 0i32;
+    let mut b = 0i32;
+    let mut c = 0i32;
+    for ch in s.chars() {
+        match ch {
+            '(' => p += 1,
+            ')' => {
+                p -= 1;
+                if p < 0 {
+                    return false;
+                }
+            }
+            '[' => b += 1,
+            ']' => {
+                b -= 1;
+                if b < 0 {
+                    return false;
+                }
+            }
+            '{' => c += 1,
+            '}' => {
+                c -= 1;
+                if c < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    p == 0 && b == 0 && c == 0
+}
+
+fn split_top_semicolons(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut p = 0i32;
+    let mut b = 0i32;
+    let mut c = 0i32;
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => p += 1,
+            ')' => p = p.saturating_sub(1),
+            '[' => b += 1,
+            ']' => b = b.saturating_sub(1),
+            '{' => c += 1,
+            '}' => c = c.saturating_sub(1),
+            ';' if p == 0 && b == 0 && c == 0 => {
+                let seg = s[start..idx].trim();
+                if seg.is_empty() {
+                    return Vec::new();
+                }
+                out.push(seg);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if tail.is_empty() {
+        return Vec::new();
+    }
+    out.push(tail);
+    out
+}
+
+fn split_top_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut p = 0i32;
+    let mut b = 0i32;
+    let mut c = 0i32;
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => p += 1,
+            ')' => p = p.saturating_sub(1),
+            '[' => b += 1,
+            ']' => b = b.saturating_sub(1),
+            '{' => c += 1,
+            '}' => c = c.saturating_sub(1),
+            ',' if p == 0 && b == 0 && c == 0 => {
+                out.push(s[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() || !out.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn strip_balanced_call(s: &str) -> Option<(&str, &str)> {
+    let open = s.find('(')?;
+    let fn_name = s[..open].trim();
+    if fn_name.is_empty() || !fn_name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    let rest = &s[open..];
+    let mut depth = 0i32;
+    let mut end = None;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = end?;
+    if close + 1 != rest.len() {
+        return None;
+    }
+    Some((fn_name, rest[1..close].trim()))
+}
+
+fn has_adjacent_word_prose(s: &str) -> bool {
+    let mut prev_pure_alpha = false;
+    for tok in s.split_whitespace() {
+        let is_pure_alpha = tok.len() >= 2 && tok.bytes().all(|b| b.is_ascii_alphabetic());
+        if prev_pure_alpha && is_pure_alpha {
+            return true;
+        }
+        prev_pure_alpha = is_pure_alpha;
+    }
+    false
+}
+
+fn validate_tir_stmt(stmt: &str, budget: &mut Budget) -> bool {
+    if let Some((fn_name, inner)) = strip_balanced_call(stmt) {
+        if !KNOWN_TIR_FUNCS.contains(&fn_name) || inner.is_empty() {
+            return false;
+        }
+        let args = split_top_commas(inner);
+        if args.iter().any(|a| a.is_empty()) {
+            return false;
+        }
+        return match fn_name {
+            "balance" | "balance_chem" => args.len() == 1 && inner.contains("->"),
+            "convert" | "resistors" => args.len() == 3,
+            "add" | "equiv" | "comb" | "perm" | "gcd" | "mod" | "linreg" | "ph_weak"
+            | "photoelectric" | "relativity" | "bohr" => args.len() == 2,
+            "lorentz" => args.len() == 10,
+            "rotation" => args.len() == 4 || args.len() == 5,
+            "diff" | "integrate" | "solve" | "solve_complex" | "factor" => {
+                args.len() == 1 || args.len() == 2
+            }
+            "partial_fractions" | "grad" | "hessian" | "critical2d" | "limit" => {
+                (2..=4).contains(&args.len())
+            }
+            "sys2" => (2..=4).contains(&args.len()),
+            "ode2" => (5..=6).contains(&args.len()),
+            "stats" => !args.is_empty(),
+            _ => !args.is_empty(),
+        };
+    }
+
+    if let Some((lhs, rhs)) = stmt.split_once(":=").or_else(|| stmt.split_once('=')) {
+        let lt = lhs.trim();
+        let rt = rhs.trim();
+        if !lt.is_empty()
+            && lt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !rt.is_empty()
+        {
+            return !has_adjacent_word_prose(rt)
+                && (strip_balanced_call(rt).is_some_and(|_| validate_tir_stmt(rt, budget))
+                    || parse_expr(rt, ParseMode::Lenient, &mut ExprArena::new(), budget).is_ok());
+        }
+    }
+
+    if has_adjacent_word_prose(stmt) {
+        return false;
+    }
+
+    if parse_expr(stmt, ParseMode::Lenient, &mut ExprArena::new(), budget).is_ok() {
+        return true;
+    }
+
+    // Allow compound combinatorics expressions like "comb(18, 2) * comb(24, 2)"
+    let mut found_comb_call = false;
+    for kw in ["comb(", "perm(", "catalan(", "factorial("] {
+        if stmt.contains(kw) {
+            found_comb_call = true;
+            break;
+        }
+    }
+    found_comb_call && !stmt.contains('?') && !stmt.contains(':')
+}
+
+fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
+    let mut all_cmds = String::new();
+    for (i, b) in blocks.iter().enumerate() {
+        if i > 0 {
+            all_cmds.push(' ');
+        }
+        all_cmds.push_str(b.cmd);
+        if let Some(r) = b.result {
+            all_cmds.push(' ');
+            all_cmds.push_str(r);
+        }
+    }
+
+    let prob_nums = extract_nontrivial_nums(prob);
+    let prob_big_nums: Vec<&String> = prob_nums.iter().filter(|s| s.as_str() != "2").collect();
+    let prob_vars = extract_math_vars(prob);
+    let prob_funcs = extract_math_funcs(prob);
+    let prob_lower = prob.to_ascii_lowercase();
+
+    let cmd_nums = extract_nontrivial_nums(&all_cmds);
+    let cmd_vars = extract_math_vars(&all_cmds);
+    let cmd_funcs = extract_math_funcs(&all_cmds);
+    let cmd_lower = all_cmds.to_ascii_lowercase();
+
+    let nums_overlap = prob_nums.iter().any(|n| cmd_nums.contains(n));
+    let big_nums_overlap = prob_big_nums.iter().any(|n| cmd_nums.contains(*n));
+    let vars_overlap = prob_vars.iter().any(|v| cmd_vars.contains(v));
+    let funcs_overlap = prob_funcs.iter().any(|f| cmd_funcs.contains(f));
+
+    // Check shared chemical / alphanumeric identifier tokens >= 2 chars (e.g. CO2, H2O, C2H5OH, O2, Al)
+    let mut prob_has_chem = prob.contains("->");
+    let mut shared_chem_or_kw = false;
+    for tok in prob.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '^' && c != '-') {
+        let tt = tok.trim();
+        let has_upper_and_digit_or_plus = tt.len() >= 2
+            && tt.bytes().any(|b| b.is_ascii_uppercase())
+            && (tt.bytes().any(|b| b.is_ascii_digit()) || prob.contains("->"));
+        if has_upper_and_digit_or_plus {
+            prob_has_chem = true;
+            if all_cmds.contains(tt) {
+                shared_chem_or_kw = true;
+                break;
+            }
+        }
+    }
+
+    // Domain keyword alignment (e.g. bohr, relativity, photoelectric)
+    let domain_kw_overlap = (cmd_lower.contains("bohr(") && (prob_lower.contains("bohr") || prob_lower.contains("hydrogen") || prob_lower.contains("n =")))
+        || (cmd_lower.contains("relativity(") && (prob_lower.contains("lorentz") || prob_lower.contains("relativistic") || prob_lower.contains("beta")))
+        || (cmd_lower.contains("photoelectric(") && (prob_lower.contains("work function") || prob_lower.contains("photoelectron") || prob_lower.contains("wavelength")))
+        || (cmd_lower.contains("smiles(") && prob_lower.contains("smiles"))
+        || (cmd_lower.contains("faraday(") && (prob_lower.contains("faraday") || prob_lower.contains("current") || prob_lower.contains("electrolysis")));
+
+    if prob_has_chem && !shared_chem_or_kw && !domain_kw_overlap && !big_nums_overlap {
+        return true;
+    }
+
+    if !prob_big_nums.is_empty() && !big_nums_overlap && !funcs_overlap && !shared_chem_or_kw && !domain_kw_overlap {
+        return true;
+    }
+
+    if !prob_vars.is_empty() && !vars_overlap && !nums_overlap && !funcs_overlap && !domain_kw_overlap {
+        return true;
+    }
+
+    if !prob_nums.is_empty() && !nums_overlap && !vars_overlap && !funcs_overlap && !shared_chem_or_kw && !domain_kw_overlap {
+        return true;
+    }
+
+    false
+}
+
+fn extract_tir_final_answer(
+    full_text: &str,
+    last_tag_end: usize,
+    last_valid_r: Option<&str>,
+) -> Option<String> {
+    if let Some(boxed) = extract_last_boxed(full_text) {
+        return Some(boxed);
+    }
+    let tail = full_text.get(last_tag_end..).unwrap_or("").trim();
+    if !tail.is_empty() {
+        for prefix in ["Final answer:", "Answer:", "Result:", "final answer:", "answer:", "result:"] {
+            if let Some(pos) = tail.rfind(prefix) {
+                let cand = tail[pos + prefix.len()..].trim().trim_end_matches('.');
+                if !cand.is_empty() {
+                    return Some(String::from(strip_answer_wrappers(cand)));
+                }
+            }
+        }
+        return Some(String::from(strip_answer_wrappers(tail)));
+    }
+    last_valid_r.map(|s| String::from(strip_answer_wrappers(s)))
+}
+
+fn extract_last_boxed(s: &str) -> Option<String> {
+    let idx = s.rfind("\\boxed{")?;
+    let after = &s[idx + 7..];
+    let mut depth = 1i32;
+    for (rel, ch) in after.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(String::from(after[..rel].trim()));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budget: &mut Budget) -> bool {
+    let fa = strip_answer_wrappers(final_ans).trim();
+    let lr = strip_answer_wrappers(last_r).trim();
+    if fa.is_empty() || lr.is_empty() {
+        return false;
+    }
+    if is_equiv_str(fa, lr, budget).equivalent {
+        return true;
+    }
+    if is_equiv_qty_str(fa, lr, QtyTolerance::stem_default(), budget).equivalent {
+        return true;
+    }
+    // Single-var solve set notation: "<v> in {<root>}" or "<v> in {<r1>, <r2>}"
+    if let Some(pos) = lr.find(" in {")
+        && let Some(inner) = lr[pos + 5..].strip_suffix('}')
+        && (is_equiv_str(fa, inner.trim(), budget).equivalent
+            || is_equiv_str(fa, &format!("{} = {}", lr[..pos].trim(), inner.trim()), budget).equivalent)
+    {
+        return true;
+    }
+    // Scalar <r> followed by unit-tagged final boxed answer (e.g. "<r>570</r>" & "\boxed{570 m}")
+    if let Some((fa_val, _)) = fa.rsplit_once(char::is_whitespace)
+        && fa_val.bytes().any(|b| b.is_ascii_digit())
+        && is_equiv_str(fa_val.trim(), lr, budget).equivalent
+    {
+        return true;
+    }
+    // Faraday / labeled output: "<label>=<qty> (...)" (e.g. "m=0.5788 g (0.0104 mol)" vs "0.5788 g")
+    let lr_stripped = lr
+        .split_once('(')
+        .map_or(lr, |(before, _)| before.trim());
+    if let Some((_, rhs)) = lr_stripped.split_once('=')
+        && !lr_stripped.contains(',')
+    {
+        let r_val = rhs.trim();
+        if is_equiv_str(fa, r_val, budget).equivalent
+            || is_equiv_qty_str(fa, r_val, QtyTolerance::stem_default(), budget).equivalent
+        {
+            return true;
+        }
+    }
+
+    // Multi-field summary (e.g. relativity / bohr / smiles / stats / linreg): check shared normalized segments
+    if lr.contains('=') && (fa.contains('=') || lr.contains('(')) {
+        let fa_compact = fa.replace("std_sample=", "std=").replace(' ', "");
+        let lr_compact = lr.replace("std_sample=", "std=").replace(' ', "");
+        let fa_parts: Vec<&str> = fa_compact
+            .split([',', '(', ')'])
+            .filter(|p| !p.is_empty())
+            .collect();
+        let lr_parts: Vec<&str> = lr_compact
+            .split([',', '(', ')'])
+            .filter(|p| !p.is_empty())
+            .collect();
+        let all_match = !fa_parts.is_empty()
+            && fa_parts.iter().all(|p| {
+                if lr_compact.contains(p) {
+                    return true;
+                }
+                if let Some((k, v)) = p.split_once('=') {
+                    return lr_parts.iter().any(|lp| {
+                        if let Some((lk, lv)) = lp.split_once('=')
+                            && lk == k
+                        {
+                            if let (Some(fv), Some(rv)) = (leading_f64(v), leading_f64(lv)) {
+                                let bound = 0.02_f64.max(1e-2 * rv.abs());
+                                return (fv - rv).abs() <= bound;
+                            }
+                            return v == lv;
+                        }
+                        false
+                    });
+                }
+                false
+            });
+        if all_match {
+            return true;
+        }
+    }
+    false
+}
+
+fn leading_f64(s: &str) -> Option<f64> {
+    let mut end = 0usize;
+    for (idx, b) in s.bytes().enumerate() {
+        if b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'e' | b'E') {
+            end = idx + 1;
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    s[..end].parse::<f64>().ok().filter(|v| v.is_finite())
 }

@@ -415,6 +415,7 @@ pub fn generate_for_family_exact(
         "adv_distractor" => adversarial::gen_adv_distractor(id, tier, rng),
         "adv_unsolvable_mismatch" => adversarial::gen_adv_unsolvable_mismatch(id, tier, rng),
         "adv_backtrack" => adversarial::gen_adv_backtrack(id, tier, rng),
+        "adv_tir_recovery" => adversarial::gen_adv_tir_recovery(id, tier, rng),
 
         // Diagnostic Coach error kinds -> corresponding remedial practice generators
         "SignError" | "AlgebraicMismatch" | "NoProgress" | "ParseFailure" => {

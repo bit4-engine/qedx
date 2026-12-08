@@ -440,4 +440,45 @@ fn tir_mode_is_100_percent_tool_calls_and_easy_curriculum_excludes_competition()
     let c2 = qedx_gen::generate_drill("cross_phys_to_complex", 2, 5, 55, &[]);
     assert_eq!(c2.len(), 5);
     assert!(c2.iter().all(|s| s.family == "cross_phys_to_complex"));
+
+    // v0.7.1: families=[...] filter across generate, mine_hard, and drill + clean </r>\n\boxed{...}
+    let fams = vec![
+        String::from("phys_modern_vec"),
+        String::from("chem_balance_dense"),
+        String::from("diff_dense"),
+        String::from("adv_tir_recovery"),
+    ];
+    let fcfg = GenConfig {
+        seed: 77,
+        shard_id: 0,
+        count: 80,
+        domain: Domain::Mixed,
+        difficulty: DifficultyVec {
+            depth: 2,
+            include_tir: true,
+            ..DifficultyVec::default()
+        },
+    };
+    let fbatch = qedx_gen::generate_batch_for_families(&fcfg, TraceMode::Tir, CurriculumProfile::Balanced, &fams);
+    assert_eq!(fbatch.len(), 80);
+    for s in &fbatch {
+        assert!(fams.iter().any(|f| f == s.family), "unexpected family {}", s.family);
+        assert!(s.response.contains("<c>"), "missing <c> in {}", s.family);
+        assert!(!s.response.contains("</r>;"), "trailing </r>; found in {}", s.response);
+        assert!(s.response.contains("</r>\n\\boxed{") && s.response.ends_with('}'), "bad TIR closing: {}", s.response);
+    }
+
+    let mined_fams = qedx_gen::mine_hard_examples_for_families(
+        &qedx_gen::FailureTelemetry::default(),
+        &fcfg,
+        TraceMode::Tir,
+        CurriculumProfile::Balanced,
+        &fams[..2],
+    );
+    assert_eq!(mined_fams.len(), 80);
+    assert!(mined_fams.iter().all(|s| s.family == "phys_modern_vec" || s.family == "chem_balance_dense"));
+
+    let drill_fams = qedx_gen::generate_drill_for_families("chem_balance_dense", 2, 6, 99, &[], &fams[..2]);
+    assert_eq!(drill_fams.len(), 6);
+    assert!(drill_fams.iter().all(|s| s.family == "phys_modern_vec" || s.family == "chem_balance_dense"));
 }

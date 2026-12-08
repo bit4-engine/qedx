@@ -21,9 +21,10 @@ use qedx_chem::{
 };
 #[cfg(feature = "phys")]
 use qedx_phys::{
-    PhysError, PhysVar, Vec3Rat, bohr_hydrogen_transition, classify_rlc, parse_dim_name,
-    prove_dimensional_consistency, relativistic_kinematics, solve_harmonic_oscillator, solve_physics,
-    solve_rc_charging,
+    PhysError, PhysVar, Vec3Rat, bohr_hydrogen_transition, classify_rlc, lorentz_force,
+    parse_dim_name, photoelectric_max_ke_ev, prove_dimensional_consistency, relativistic_kinematics,
+    resistors_parallel, resistors_series, solve_harmonic_oscillator, solve_physics,
+    solve_rc_charging, solve_rotation_const_alpha,
 };
 
 /// Stateful Tool-Integrated Reasoning (TIR) session for Bit4 live browser inference.
@@ -235,7 +236,7 @@ impl TirSession {
         }
 
         #[cfg(feature = "chem")]
-        if let Some(inner) = strip_call(trimmed, "balance") {
+        if let Some(inner) = strip_call(trimmed, "balance_chem").or_else(|| strip_call(trimmed, "balance")) {
             return exec_balance(inner, &mut budget);
         }
         #[cfg(feature = "chem")]
@@ -274,6 +275,22 @@ impl TirSession {
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "relativity") {
             return exec_relativity(inner);
+        }
+        #[cfg(feature = "phys")]
+        if let Some(inner) = strip_call(trimmed, "lorentz") {
+            return exec_lorentz(inner, &mut budget);
+        }
+        #[cfg(feature = "phys")]
+        if let Some(inner) = strip_call(trimmed, "rotation") {
+            return exec_rotation(inner, &mut budget);
+        }
+        #[cfg(feature = "phys")]
+        if let Some(inner) = strip_call(trimmed, "resistors") {
+            return exec_resistors(inner, &mut budget);
+        }
+        #[cfg(feature = "phys")]
+        if let Some(inner) = strip_call(trimmed, "photoelectric") {
+            return exec_photoelectric(inner);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "bohr") {
@@ -1754,6 +1771,105 @@ fn exec_bohr(inner: &str) -> String {
             "dE={:.4} eV, lambda={:.2} nm",
             b.delta_e_ev, b.wavelength_nm
         )),
+        Err(err) => err_from_phys(&err),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_lorentz(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 10 {
+        return err_tag(
+            "InvalidArgs",
+            "lorentz expects lorentz(q, ex, ey, ez, vx, vy, vz, bx, by, bz)",
+        );
+    }
+    let mut vals = Vec::with_capacity(10);
+    for a in args {
+        match parse_rat_or_decimal(a, budget) {
+            Ok(v) => vals.push(v),
+            Err(err) => return err_from_qedx(&err),
+        }
+    }
+    let e_vec = Vec3Rat::new(vals[1].clone(), vals[2].clone(), vals[3].clone());
+    let v_vec = Vec3Rat::new(vals[4].clone(), vals[5].clone(), vals[6].clone());
+    let b_vec = Vec3Rat::new(vals[7].clone(), vals[8].clone(), vals[9].clone());
+    match lorentz_force(&vals[0], &e_vec, &v_vec, &b_vec, budget) {
+        Ok(f) => ok_tag(&format!("[{}, {}, {}] N", f.x, f.y, f.z)),
+        Err(err) => err_from_phys(&err),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_rotation(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 && args.len() != 5 {
+        return err_tag(
+            "InvalidArgs",
+            "rotation expects rotation(I, tau, omega0, t[, ke|theta])",
+        );
+    }
+    let mut vals = Vec::with_capacity(4);
+    for a in &args[..4] {
+        match parse_rat_or_decimal(a, budget) {
+            Ok(v) => vals.push(v),
+            Err(err) => return err_from_qedx(&err),
+        }
+    }
+    let mode = args
+        .get(4)
+        .map_or("ke", |s| s.trim())
+        .to_ascii_lowercase();
+    let res = match solve_rotation_const_alpha(&vals[0], &vals[1], &vals[2], &vals[3], budget) {
+        Ok(r) => r,
+        Err(err) => return err_from_phys(&err),
+    };
+    match mode.as_str() {
+        "ke" | "k_rot" => ok_tag(&format!("{} J", res.ke_rot_j)),
+        "theta" | "delta_theta" => ok_tag(&format!("{} rad", res.delta_theta)),
+        _ => err_tag("InvalidArgs", "rotation mode must be 'ke' or 'theta'"),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_resistors(inner: &str, budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "resistors expects resistors(r1, r2, r3)");
+    }
+    let mut vals = Vec::with_capacity(3);
+    for a in args {
+        match parse_rat_or_decimal(a, budget) {
+            Ok(v) => vals.push(v),
+            Err(err) => return err_from_qedx(&err),
+        }
+    }
+    let r_par = match resistors_parallel(&[vals[0].clone(), vals[1].clone()], budget) {
+        Ok(v) => v,
+        Err(err) => return err_from_phys(&err),
+    };
+    match resistors_series(&[r_par, vals[2].clone()], budget) {
+        Ok(r_tot) => ok_tag(&format!("{r_tot} Ohm")),
+        Err(err) => err_from_phys(&err),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_photoelectric(inner: &str) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag(
+            "InvalidArgs",
+            "photoelectric expects photoelectric(lambda_nm, phi_ev)",
+        );
+    }
+    let (Ok(lambda_nm), Ok(phi_ev)) = (args[0].trim().parse::<f64>(), args[1].trim().parse::<f64>())
+    else {
+        return err_tag("InvalidArgs", "invalid floats for photoelectric");
+    };
+    match photoelectric_max_ke_ev(lambda_nm, phi_ev) {
+        Ok(res) if res.ejected => ok_tag(&format!("{:.3} eV", res.max_ke_ev)),
+        Ok(_) => ok_tag("0 eV (no photoelectrons ejected)"),
         Err(err) => err_from_phys(&err),
     }
 }

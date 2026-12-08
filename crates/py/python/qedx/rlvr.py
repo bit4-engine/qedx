@@ -72,6 +72,7 @@ class RLVRCurriculumLoop:
         domain: str = "mixed",
         curriculum: str = "balanced",
         trace_mode: str = "pure_cot",
+        families: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         if not self.failed_rules and not self.failed_domains:
             return qedx.generate_samples(
@@ -81,6 +82,7 @@ class RLVRCurriculumLoop:
                 domain=domain,
                 curriculum=curriculum,
                 trace_mode=trace_mode,
+                families=families,
             )
         return qedx.mine_hard_examples(
             failed_rules=dict(self.failed_rules),
@@ -90,4 +92,5 @@ class RLVRCurriculumLoop:
             shard_id=shard_id,
             curriculum=curriculum,
             trace_mode=trace_mode,
+            families=families,
         )

@@ -343,4 +343,19 @@ fn v05_wasm_tir_and_json_endpoints() {
     assert_eq!(sess.exec("<c>add(500 m, 1 km)</c>"), "<r>1500 m</r>");
     let add_err = sess.exec("<c>add(108 km/h, 19 s)</c>");
     assert!(add_err.starts_with("<err code=\"UnitMismatch\">cannot combine "), "add_err={add_err}");
+
+    // v0.7.1 single-call physics/chemistry TIR commands
+    assert_eq!(
+        sess.exec("<c>balance_chem(Al + HCl -> AlCl3 + H2)</c>"),
+        "<r>2 Al + 6 HCl -> 2 AlCl3 + 3 H2</r>"
+    );
+    assert_eq!(
+        sess.exec("<c>lorentz(2, 1, 0, 0, 0, 3, 0, 0, 0, 4)</c>"),
+        "<r>[26, 0, 0] N</r>"
+    );
+    assert_eq!(sess.exec("<c>rotation(2, 4, 0, 3, ke)</c>"), "<r>36 J</r>");
+    assert_eq!(sess.exec("<c>rotation(2, 4, 0, 3, theta)</c>"), "<r>9 rad</r>");
+    assert_eq!(sess.exec("<c>resistors(6, 3, 8)</c>"), "<r>10 Ohm</r>");
+    let pe_hit = sess.exec("<c>photoelectric(400, 2.0)</c>");
+    assert!(pe_hit.starts_with("<r>") && pe_hit.ends_with(" eV</r>"), "pe_hit={pe_hit}");
 }

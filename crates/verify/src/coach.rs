@@ -53,7 +53,11 @@ pub fn diagnose_and_coach(input: &CoachInput<'_>, budget: &mut Budget) -> CoachR
     let ref_clean = strip_answer_wrappers(input.reference_answer).trim();
 
     let outcome_ok = check_outcome_ok(input, model_clean, ref_clean, budget);
-    let prm = if input.steps.len() >= 2 {
+    let has_tir = input
+        .steps
+        .iter()
+        .any(|s| s.contains("<c>") || s.contains("</c>"));
+    let prm = if input.steps.len() >= 2 || has_tir {
         Some(score_math_steps_grounded(
             input.steps,
             Some(input.problem_prompt),
@@ -82,12 +86,28 @@ pub fn diagnose_and_coach(input: &CoachInput<'_>, budget: &mut Budget) -> CoachR
             .and_then(|idx| r.step_scores.get(idx).map(|s| s.error_kind))
     });
 
-    let (error_kind, base_diag, base_tip) =
-        classify_error(input, model_clean, ref_clean, prm_kind, budget);
+    let is_tir_failure = input
+        .steps
+        .iter()
+        .any(|s| s.contains("<c>") || s.contains("</c>") || s.contains("<err"))
+        || model_clean.contains("<c>")
+        || model_clean.contains("</c>");
+
+    let (error_kind, base_diag, base_tip) = if is_tir_failure
+        && let Some(tir_diag) = detect_tir_coaching(input, prm_kind)
+    {
+        tir_diag
+    } else {
+        classify_error(input, model_clean, ref_clean, prm_kind, budget)
+    };
 
     let mut diagnosis = base_diag;
     let mut rule_tip = base_tip;
-    let mut coach_prompt = build_coach_prompt(error_kind, prm_first_err, &rule_tip);
+    let mut coach_prompt = if is_tir_failure {
+        clamp_words(&rule_tip, 25)
+    } else {
+        build_coach_prompt(error_kind, prm_first_err, &rule_tip)
+    };
 
     // Hard anti-leak gate across all outgoing strings
     let leaked_raw = check_answer_leak(&diagnosis, input.reference_answer, budget)
@@ -100,7 +120,7 @@ pub fn diagnose_and_coach(input: &CoachInput<'_>, budget: &mut Budget) -> CoachR
         coach_prompt = build_coach_prompt(error_kind, prm_first_err, &rule_tip);
     }
 
-    coach_prompt = clamp_words(&coach_prompt, 35);
+    coach_prompt = clamp_words(&coach_prompt, if is_tir_failure { 25 } else { 35 });
     let answer_leaked = check_answer_leak(&diagnosis, input.reference_answer, budget)
         || check_answer_leak(&rule_tip, input.reference_answer, budget)
         || check_answer_leak(&coach_prompt, input.reference_answer, budget);
@@ -388,6 +408,108 @@ fn build_coach_prompt(
         None => format!("Incorrect result ({error_kind}). {rule_tip} Re-derive cleanly."),
     };
     clamp_words(&raw, 35)
+}
+
+fn detect_tir_coaching(
+    input: &CoachInput<'_>,
+    prm_kind: Option<PrmErrorKind>,
+) -> Option<(&'static str, String, String)> {
+    let fam = input.family.unwrap_or("").to_ascii_lowercase();
+    let dom = input.domain.unwrap_or("").to_ascii_lowercase();
+    let prompt = input.problem_prompt.to_ascii_lowercase();
+
+    let (kind, tip) = if prm_kind == Some(PrmErrorKind::UnitMismatch)
+        || fam == "adv_tir_recovery"
+        || prompt.contains("convert ")
+    {
+        (
+            "UnitMismatch",
+            "Unit mismatch inside <c>; first call convert(value, from_unit, to_unit) to match units, then evaluate.",
+        )
+    } else if fam == "chem_balance_dense" || (dom == "chemistry" && prompt.contains("balance")) {
+        (
+            "ConservationViolation",
+            "Invalid CAS syntax inside <c>; use balance_chem(reactants -> products) with exact formulas and return balanced reaction.",
+        )
+    } else if fam == "phys_modern_vec" || dom == "physics" {
+        if prompt.contains("lorentz") || prompt.contains("magnetic") {
+            (
+                "ParseFailure",
+                "Invalid CAS syntax inside <c>; use lorentz(q, ex, ey, ez, vx, vy, vz, bx, by, bz) cleanly.",
+            )
+        } else if prompt.contains("torque") || prompt.contains("angular") || prompt.contains("inertia") {
+            (
+                "ParseFailure",
+                "Invalid CAS syntax inside <c>; use rotation(I, tau, omega0, t, ke) or rotation(I, tau, omega0, t, theta).",
+            )
+        } else if prompt.contains("resistor") || prompt.contains("ohm") || prompt.contains("parallel") {
+            (
+                "ParseFailure",
+                "Invalid CAS syntax inside <c>; use resistors(r1, r2, r3) with positive numeric resistance values.",
+            )
+        } else if prompt.contains("work function") || prompt.contains("photoelectron") {
+            (
+                "ParseFailure",
+                "Invalid CAS syntax inside <c>; use photoelectric(lambda_nm, phi_ev) with numeric wavelength and work function.",
+            )
+        } else if prompt.contains("bohr") || prompt.contains("hydrogen") {
+            (
+                "ParseFailure",
+                "Invalid CAS syntax inside <c>; use bohr(n_init, n_final) with positive integer energy levels.",
+            )
+        } else if prompt.contains("relativistic") || prompt.contains("lorentz factor") {
+            (
+                "ParseFailure",
+                "Invalid CAS syntax inside <c>; use relativity(mass_kg, beta) with dimensionless speed ratio beta.",
+            )
+        } else {
+            (
+                "UnitMismatch",
+                "Invalid CAS syntax inside <c>; call convert, lorentz, rotation, resistors, photoelectric, relativity, or bohr cleanly.",
+            )
+        }
+    } else if fam.contains("diff") || prompt.contains("differentiate") || prompt.contains("derivative") {
+        (
+            "DerivativeRuleError",
+            "Invalid CAS syntax inside <c>; use diff(expr, var) with explicit * multiplication and balanced parentheses.",
+        )
+    } else if fam.contains("integrate") || prompt.contains("integrate") || prompt.contains("antiderivative") {
+        (
+            "IntegralRuleError",
+            "Invalid CAS syntax inside <c>; use integrate(expr, var) with explicit * multiplication and balanced parentheses.",
+        )
+    } else if fam.contains("limit") || prompt.contains("limit") || fam.contains("critical") {
+        (
+            "LimitRuleError",
+            "Invalid CAS syntax inside <c>; use limit(expr, var, point) or critical2d(expr, x, y).",
+        )
+    } else if fam.contains("complex") || fam.contains("solve") || prompt.contains("solve") {
+        (
+            "ParseFailure",
+            "Invalid CAS syntax inside <c>; use solve(eq, var) or solve_complex(eq, var) with balanced parentheses.",
+        )
+    } else if fam.contains("matrix") || prompt.contains("rref") || prompt.contains("eigen") {
+        (
+            "ParseFailure",
+            "Invalid CAS syntax inside <c>; use rref([[...]]), det([[...]]), inv([[...]]), or eig([[...]]).",
+        )
+    } else if fam.contains("combinatorics") || fam.contains("stats") || fam.contains("linreg") {
+        (
+            "CombinatoricsStatsError",
+            "Invalid CAS syntax inside <c>; use comb(n, k), perm(n, k), stats(...), or linreg([x...], [y...]).",
+        )
+    } else {
+        (
+            "ParseFailure",
+            "Invalid CAS syntax inside <c>; call one valid CAS function with balanced parentheses and return exact output.",
+        )
+    };
+
+    Some((
+        kind,
+        String::from("CAS command or syntax inside <c> failed validation or execution."),
+        String::from(tip),
+    ))
 }
 
 fn ordinal_word(idx: usize) -> &'static str {

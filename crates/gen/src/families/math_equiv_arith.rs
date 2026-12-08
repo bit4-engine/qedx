@@ -170,7 +170,7 @@ pub fn gen_equiv_frac_decimal(
                 (
                     TraceStyle::Tir,
                     format!(
-                        "<c>eval({n1}/{d1} - {n2}/{d2})</c><r>{}</r>\nCross-multiply: {n1}*{d2} = {lhs_cross} {sym} {n2}*{d1} = {rhs_cross}",
+                        "<c>eval({n1}/{d1} - {n2}/{d2})</c><r>{}</r>",
                         r1.sub(&r2, &mut budget).ok()?
                     ),
                 )
@@ -434,7 +434,7 @@ pub fn gen_algebraic_equiv_judge(
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
-                    format!("<c>equiv({lhs}, {rhs})</c><r>true</r>\nExpand binomial: ({a}*{v})^2 + 2*({a}*{v})*{b} + {b}^2 = {rhs}"),
+                    format!("<c>equiv({lhs}, {rhs})</c><r>true</r>"),
                 )
             } else {
                 (

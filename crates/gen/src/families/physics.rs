@@ -96,9 +96,7 @@ pub fn gen_phys_modern_vec(
                 (
                     TraceStyle::Tir,
                     format!(
-                        "<c>cross({vx}, {vy}, {vz}, {bx}, {by}, {bz})</c><r>[{}, {}, {}]</r>\n\
-                         Add E-field and scale by q = {q} C: F = {q}*([{ex}, {ey}, {ez}] + [{}, {}, {}]) = {ans}",
-                        vxb.x, vxb.y, vxb.z, vxb.x, vxb.y, vxb.z
+                        "<c>lorentz({q}, {ex}, {ey}, {ez}, {vx}, {vy}, {vz}, {bx}, {by}, {bz})</c><r>{ans}</r>"
                     ),
                 )
             } else {
@@ -155,18 +153,34 @@ pub fn gen_phys_modern_vec(
                 ("the total angular displacement Delta_theta", ans, s)
             };
 
-            let steps = format!(
-                "Angular acceleration: alpha = tau / I = {torque} / {inertia} = {} rad/s^2\n\
-                 Final angular speed: omega = omega0 + alpha*t = {omega0} + ({})*{t} = {} rad/s\n\
-                 {extra_step}",
-                res.alpha, res.alpha, res.omega
-            );
+            let use_tir = should_emit_tir(trace_mode, 30, rng);
+            let (style, steps) = if use_tir {
+                let (mode, tir_val) = if ask_ke {
+                    ("ke", format!("{} J", res.ke_rot_j))
+                } else {
+                    ("theta", format!("{} rad", res.delta_theta))
+                };
+                (
+                    TraceStyle::Tir,
+                    format!("<c>rotation({inertia}, {torque}, {omega0}, {t}, {mode})</c><r>{tir_val}</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Angular acceleration: alpha = tau / I = {torque} / {inertia} = {} rad/s^2\n\
+                         Final angular speed: omega = omega0 + alpha*t = {omega0} + ({})*{t} = {} rad/s\n\
+                         {extra_step}",
+                        res.alpha, res.alpha, res.omega
+                    ),
+                )
+            };
             Some(build_sample(
                 id,
                 "physics",
                 "phys_modern_vec",
                 tier.max(3),
-                TraceStyle::DirectCoT,
+                style,
                 1,
                 vec![String::from("physics"), String::from("rotation"), String::from("mechanics")],
                 format!(
@@ -187,18 +201,29 @@ pub fn gen_phys_modern_vec(
                 return None;
             }
             let ans = format!("{} Ohm", fmt_rat_with_decimal(&r_tot));
-            let steps = format!(
-                "Parallel branch: R_par = (R1 * R2) / (R1 + R2) = ({r1} * {r2}) / ({r1} + {r2}) = {} Ohm\n\
-                 Add series resistor R3 = {r3} Ohm: R_eq = {} + {r3} = {ans}",
-                fmt_rat_with_decimal(&r_par),
-                r_par
-            );
+            let use_tir = should_emit_tir(trace_mode, 30, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>resistors({r1}, {r2}, {r3})</c><r>{r_tot} Ohm</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Parallel branch: R_par = (R1 * R2) / (R1 + R2) = ({r1} * {r2}) / ({r1} + {r2}) = {} Ohm\n\
+                         Add series resistor R3 = {r3} Ohm: R_eq = {} + {r3} = {ans}",
+                        fmt_rat_with_decimal(&r_par),
+                        r_par
+                    ),
+                )
+            };
             Some(build_sample(
                 id,
                 "physics",
                 "phys_modern_vec",
                 tier.max(2),
-                TraceStyle::DirectCoT,
+                style,
                 2,
                 vec![String::from("physics"), String::from("circuits"), String::from("resistors")],
                 format!(
@@ -261,18 +286,30 @@ pub fn gen_phys_modern_vec(
             } else {
                 String::from("0 eV (no photoelectrons ejected)")
             };
-            let steps = if res.ejected {
-                format!(
-                    "Photon energy: E_photon = h*c / lambda = {:.3} eV\n\
-                     Compare with work function phi = {phi_ev:.1} eV: E_photon > phi, so electrons are ejected\n\
-                     K_max = E_photon - phi = {:.3} - {phi_ev:.1} = {ans}",
-                    res.photon_energy_ev, res.photon_energy_ev
+            let use_tir = should_emit_tir(trace_mode, 30, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>photoelectric({lambda_nm}, {phi_ev:.1})</c><r>{ans}</r>"),
+                )
+            } else if res.ejected {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Photon energy: E_photon = h*c / lambda = {:.3} eV\n\
+                         Compare with work function phi = {phi_ev:.1} eV: E_photon > phi, so electrons are ejected\n\
+                         K_max = E_photon - phi = {:.3} - {phi_ev:.1} = {ans}",
+                        res.photon_energy_ev, res.photon_energy_ev
+                    ),
                 )
             } else {
-                format!(
-                    "Photon energy: E_photon = h*c / lambda = {:.3} eV\n\
-                     Since E_photon = {:.3} eV <= phi = {phi_ev:.1} eV, the threshold is not reached: {ans}",
-                    res.photon_energy_ev, res.photon_energy_ev
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Photon energy: E_photon = h*c / lambda = {:.3} eV\n\
+                         Since E_photon = {:.3} eV <= phi = {phi_ev:.1} eV, the threshold is not reached: {ans}",
+                        res.photon_energy_ev, res.photon_energy_ev
+                    ),
                 )
             };
             Some(build_sample(
@@ -280,7 +317,7 @@ pub fn gen_phys_modern_vec(
                 "physics",
                 "phys_modern_vec",
                 tier.max(3),
-                TraceStyle::DirectCoT,
+                style,
                 4,
                 vec![String::from("physics"), String::from("quantum"), String::from("photoelectric")],
                 format!(

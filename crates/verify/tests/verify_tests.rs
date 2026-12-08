@@ -204,4 +204,66 @@ fn bug_q4_and_q6_structured_equiv_and_multi_root_prm() {
     assert!(is_equiv_str("25%", "0.25", &mut budget).equivalent);
     assert!(is_equiv_str("25 %", "1/4", &mut budget).equivalent);
     assert!(!is_equiv_str("25%", "0.26", &mut budget).equivalent);
+
+    // v0.7.1 TIR-native score_prm checks
+    let tir_ok = score_math_steps_grounded(
+        &["Let's evaluate using the exact computation engine:\n<c>diff(x^3 + 2*x, x)</c><r>3*x^2 + 2</r>\n\\boxed{3*x^2 + 2}"],
+        Some("Differentiate with respect to x: f(x) = x^3 + 2*x"),
+        Some("3*x^2 + 2"),
+        &mut budget,
+    );
+    assert!(tir_ok.overall_score > 0.5, "tir_ok={tir_ok:?}");
+    assert_eq!(tir_ok.first_error_step, None);
+
+    let tir_rec = score_math_steps_grounded(
+        &[
+            "<c>add(108 km/h, 19 s)</c><err code=\"UnitMismatch\">cannot combine L·T^-1 with T</err>",
+            "<c>convert(108, km/h, m/s)</c><r>30 m/s</r>",
+            "<c>30 * 19</c><r>570</r>",
+            "\\boxed{570 m}",
+        ],
+        Some("A car travels at 108 km/h for 19 s. How many meters does it cover?"),
+        Some("570 m"),
+        &mut budget,
+    );
+    assert!(tir_rec.overall_score > 0.5, "tir_rec={tir_rec:?}");
+    assert_eq!(tir_rec.first_error_step, None);
+
+    let tir_offtask = score_math_steps_grounded(
+        &["<c>1 + 1</c><r>2</r>\n\\boxed{2}"],
+        Some("Solve the ODE y'''' - 16*y = 0"),
+        Some("c1*exp(2*t) + c2*exp(-2*t)"),
+        &mut budget,
+    );
+    assert_eq!(tir_offtask.overall_score, 0.0);
+    assert_eq!(tir_offtask.first_error_step, Some(0));
+    assert_eq!(tir_offtask.step_scores[0].error_kind, PrmErrorKind::OffTask);
+
+    let tir_chem_offtask = score_math_steps_grounded(
+        &["<c>1 + 1</c><r>2</r>\n\\boxed{2}"],
+        Some("Balance the chemical reaction: Al + HCl -> AlCl3 + H2"),
+        Some("2 Al + 6 HCl -> 2 AlCl3 + 3 H2"),
+        &mut budget,
+    );
+    assert_eq!(tir_chem_offtask.overall_score, 0.0);
+    assert_eq!(tir_chem_offtask.first_error_step, Some(0));
+    assert_eq!(tir_chem_offtask.step_scores[0].error_kind, PrmErrorKind::OffTask);
+
+    let tir_bad_cmd = score_math_steps_grounded(
+        &["<c>power theory;</c>", "\\boxed{10}"],
+        Some("Find equivalent resistance R_eq for R1 = 6 Ohm, R2 = 3 Ohm, R3 = 8 Ohm."),
+        Some("10 Ohm"),
+        &mut budget,
+    );
+    assert_eq!(tir_bad_cmd.overall_score, 0.0);
+    assert_eq!(tir_bad_cmd.first_error_step, Some(0));
+
+    let tir_wrong_final = score_math_steps_grounded(
+        &["<c>diff(x^3 + 2*x, x)</c><r>3*x^2 + 2</r>\n\\boxed{3*x^2}"],
+        Some("Differentiate with respect to x: f(x) = x^3 + 2*x"),
+        Some("3*x^2 + 2"),
+        &mut budget,
+    );
+    assert!(tir_wrong_final.overall_score > 0.0 && tir_wrong_final.overall_score <= 0.02);
+    assert_eq!(tir_wrong_final.first_error_step, Some(1));
 }

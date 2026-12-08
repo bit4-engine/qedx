@@ -78,6 +78,17 @@ _LIB.qedx_generate_jsonl_with.argtypes = [
 ]
 _LIB.qedx_generate_jsonl_with.restype = ctypes.c_void_p
 
+_LIB.qedx_generate_jsonl_filtered.argtypes = [
+    ctypes.c_uint64,
+    ctypes.c_uint32,
+    ctypes.c_size_t,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_jsonl_filtered.restype = ctypes.c_void_p
+
 _LIB.qedx_mine_hard_jsonl.argtypes = [
     ctypes.c_uint64,
     ctypes.c_uint32,
@@ -97,6 +108,18 @@ _LIB.qedx_mine_hard_jsonl_with.argtypes = [
     ctypes.c_char_p,
 ]
 _LIB.qedx_mine_hard_jsonl_with.restype = ctypes.c_void_p
+
+_LIB.qedx_mine_hard_jsonl_filtered.argtypes = [
+    ctypes.c_uint64,
+    ctypes.c_uint32,
+    ctypes.c_size_t,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_mine_hard_jsonl_filtered.restype = ctypes.c_void_p
 
 _LIB.qedx_tir_exec.argtypes = [ctypes.c_char_p]
 _LIB.qedx_tir_exec.restype = ctypes.c_void_p
@@ -143,6 +166,16 @@ _LIB.qedx_generate_drill_jsonl.argtypes = [
     ctypes.c_char_p,
 ]
 _LIB.qedx_generate_drill_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_generate_drill_jsonl_filtered.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_uint8,
+    ctypes.c_size_t,
+    ctypes.c_uint64,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_drill_jsonl_filtered.restype = ctypes.c_void_p
 
 _LIB.qedx_prompt_fingerprint.argtypes = [ctypes.c_char_p]
 _LIB.qedx_prompt_fingerprint.restype = ctypes.c_uint64
@@ -244,17 +277,32 @@ def generate_samples(
     domain: str = "mixed",
     curriculum: str = "balanced",
     trace_mode: str = "pure_cot",
+    families: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    raw = _take_c_str(
-        _LIB.qedx_generate_jsonl_with(
-            seed,
-            shard_id,
-            count,
-            domain.encode("utf-8"),
-            curriculum.encode("utf-8"),
-            trace_mode.encode("utf-8"),
+    if families:
+        fams_csv = ",".join(str(f).strip() for f in families if str(f).strip())
+        raw = _take_c_str(
+            _LIB.qedx_generate_jsonl_filtered(
+                seed,
+                shard_id,
+                count,
+                domain.encode("utf-8"),
+                curriculum.encode("utf-8"),
+                trace_mode.encode("utf-8"),
+                fams_csv.encode("utf-8"),
+            )
         )
-    )
+    else:
+        raw = _take_c_str(
+            _LIB.qedx_generate_jsonl_with(
+                seed,
+                shard_id,
+                count,
+                domain.encode("utf-8"),
+                curriculum.encode("utf-8"),
+                trace_mode.encode("utf-8"),
+            )
+        )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
 
 
@@ -342,20 +390,36 @@ def mine_hard_examples(
     shard_id: int = 0,
     curriculum: str = "balanced",
     trace_mode: str = "pure_cot",
+    families: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     rules_csv = ",".join(f"{k}:{v}" for k, v in (failed_rules or {}).items())
     doms_csv = ",".join(f"{k}:{v}" for k, v in (failed_domains or {}).items())
-    raw = _take_c_str(
-        _LIB.qedx_mine_hard_jsonl_with(
-            seed,
-            shard_id,
-            count,
-            rules_csv.encode("utf-8"),
-            doms_csv.encode("utf-8"),
-            curriculum.encode("utf-8"),
-            trace_mode.encode("utf-8"),
+    if families:
+        fams_csv = ",".join(str(f).strip() for f in families if str(f).strip())
+        raw = _take_c_str(
+            _LIB.qedx_mine_hard_jsonl_filtered(
+                seed,
+                shard_id,
+                count,
+                rules_csv.encode("utf-8"),
+                doms_csv.encode("utf-8"),
+                curriculum.encode("utf-8"),
+                trace_mode.encode("utf-8"),
+                fams_csv.encode("utf-8"),
+            )
         )
-    )
+    else:
+        raw = _take_c_str(
+            _LIB.qedx_mine_hard_jsonl_with(
+                seed,
+                shard_id,
+                count,
+                rules_csv.encode("utf-8"),
+                doms_csv.encode("utf-8"),
+                curriculum.encode("utf-8"),
+                trace_mode.encode("utf-8"),
+            )
+        )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
 
 
@@ -442,17 +506,31 @@ def generate_drill(
     count: int = 6,
     seed: int = 42,
     exclude_prompt_fps: list[int] | set[int] | None = None,
+    families: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     csv = ",".join(str(int(fp)) for fp in (exclude_prompt_fps or []))
-    raw = _take_c_str(
-        _LIB.qedx_generate_drill_jsonl(
-            family_or_rule.encode("utf-8"),
-            int(difficulty_tier),
-            int(count),
-            int(seed),
-            csv.encode("utf-8"),
+    if families:
+        fams_csv = ",".join(str(f).strip() for f in families if str(f).strip())
+        raw = _take_c_str(
+            _LIB.qedx_generate_drill_jsonl_filtered(
+                family_or_rule.encode("utf-8"),
+                int(difficulty_tier),
+                int(count),
+                int(seed),
+                csv.encode("utf-8"),
+                fams_csv.encode("utf-8"),
+            )
         )
-    )
+    else:
+        raw = _take_c_str(
+            _LIB.qedx_generate_drill_jsonl(
+                family_or_rule.encode("utf-8"),
+                int(difficulty_tier),
+                int(count),
+                int(seed),
+                csv.encode("utf-8"),
+            )
+        )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
 
 

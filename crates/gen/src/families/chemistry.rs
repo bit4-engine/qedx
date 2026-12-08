@@ -442,7 +442,7 @@ pub fn gen_chem_balance_dense(
     let (style, steps) = if should_emit_tir(trace_mode, 25, rng) {
         (
             TraceStyle::Tir,
-            format!("<c>balance({rxn_owned})</c><r>{ans}</r>\n{detail}"),
+            format!("<c>balance_chem({rxn_owned})</c><r>{ans}</r>"),
         )
     } else {
         (TraceStyle::DirectCoT, detail)

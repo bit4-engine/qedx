@@ -234,12 +234,21 @@ pub fn build_sample(
     final_answer: String,
     rng: &mut SplitMix64,
 ) -> SyntheticSample {
-    let ans_style = pick_answer_style(rng);
+    let ans_style = if matches!(style, TraceStyle::Tir | TraceStyle::TirErrorRecovery) {
+        AnswerStyle::Boxed
+    } else {
+        pick_answer_style(rng)
+    };
     let closing = format_conclusion(&final_answer, ans_style, rng);
-    let response = if body_steps.trim().is_empty() {
+    let cleaned_body = if matches!(style, TraceStyle::Tir | TraceStyle::TirErrorRecovery) {
+        body_steps.trim_end().trim_end_matches(';').trim_end()
+    } else {
+        body_steps.trim_end()
+    };
+    let response = if cleaned_body.is_empty() {
         closing
     } else {
-        format!("{}\n{closing}", body_steps.trim_end())
+        format!("{cleaned_body}\n{closing}")
     };
     let approx_tokens = estimate_tokens(&prompt) + estimate_tokens(&response) + 6;
     SyntheticSample {

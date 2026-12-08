@@ -4,7 +4,8 @@ use crate::config::{
     CurriculumProfile, Domain, FailureTelemetry, GenConfig, SyntheticSample, TraceMode,
 };
 use crate::families::{
-    fallback_sample, generate_for_tag_v2, generate_one_v2, sample_matches_domain,
+    fallback_sample, generate_for_family_exact, generate_for_tag_v2, generate_one_v2, pick_tier,
+    sample_matches_domain,
 };
 use crate::format_helpers::sample_matches_trace_mode;
 use crate::quota::QuotaTracker;
@@ -177,6 +178,135 @@ pub fn mine_hard_examples_with(
                 base_config.domain
             };
             fallback_sample(id, fb_dom, &eff_diff, trace_mode, &mut rng)
+        })
+        .collect()
+}
+
+/// Generate a verified batch strictly restricted to the requested `families` list
+/// (preserving `trace_mode` and `curriculum`). When `families` is empty, delegates to
+/// `generate_batch_with`.
+pub fn generate_batch_for_families(
+    config: &GenConfig,
+    trace_mode: TraceMode,
+    curriculum: CurriculumProfile,
+    families: &[String],
+) -> Vec<SyntheticSample> {
+    if families.is_empty() {
+        return generate_batch_with(config, trace_mode, curriculum);
+    }
+    let eff_diff = crate::config::DifficultyVec {
+        include_tir: !matches!(trace_mode, TraceMode::PureCoT),
+        ..config.difficulty
+    };
+    (0..config.count)
+        .into_par_iter()
+        .map(|i| {
+            let id = i as u64;
+            let primary_fam = &families[i % families.len()];
+            for salt in 0u64..48 {
+                let mut rng = SplitMix64::from_coords(
+                    config
+                        .seed
+                        .wrapping_add(salt.wrapping_mul(0x517c_c1b7_2722_0a95)),
+                    config.shard_id,
+                    id,
+                );
+                let tier = pick_tier(curriculum, &mut rng);
+                let fam = if salt < 32 {
+                    primary_fam.as_str()
+                } else {
+                    families[(i + salt as usize) % families.len()].as_str()
+                };
+                if let Some(sample) =
+                    generate_for_family_exact(id, fam, tier, &eff_diff, trace_mode, &mut rng)
+                    && sample.verified
+                    && sample_matches_trace_mode(&sample, trace_mode)
+                {
+                    return sample;
+                }
+            }
+            let mut rng = SplitMix64::from_coords(config.seed, config.shard_id, id ^ 0xface);
+            for offset in 0..families.len() {
+                let fam = families[(i + offset) % families.len()].as_str();
+                if let Some(sample) =
+                    generate_for_family_exact(id, fam, 2, &eff_diff, trace_mode, &mut rng)
+                    && sample.verified
+                    && sample_matches_trace_mode(&sample, trace_mode)
+                {
+                    return sample;
+                }
+            }
+            fallback_sample(id, config.domain, &eff_diff, trace_mode, &mut rng)
+        })
+        .collect()
+}
+
+/// Online Hard-Example Mining restricted to explicit `families` (plus telemetry weights
+/// for matching families). When `families` is empty, delegates to `mine_hard_examples_with`.
+pub fn mine_hard_examples_for_families(
+    telemetry: &FailureTelemetry,
+    base_config: &GenConfig,
+    trace_mode: TraceMode,
+    curriculum: CurriculumProfile,
+    families: &[String],
+) -> Vec<SyntheticSample> {
+    if families.is_empty() {
+        return mine_hard_examples_with(telemetry, base_config, trace_mode, curriculum);
+    }
+    let eff_diff = crate::config::DifficultyVec {
+        include_tir: !matches!(trace_mode, TraceMode::PureCoT),
+        ..base_config.difficulty
+    };
+    let mut weighted: Vec<&str> = Vec::new();
+    for fam in families {
+        let w = telemetry
+            .failed_rules
+            .iter()
+            .find(|(r, _)| r == fam)
+            .map_or(1, |(_, wt)| (*wt).clamp(1, 20) as usize);
+        for _ in 0..w {
+            weighted.push(fam.as_str());
+        }
+    }
+
+    (0..base_config.count)
+        .into_par_iter()
+        .map(|i| {
+            let id = i as u64;
+            for salt in 0u64..48 {
+                let mut rng = SplitMix64::from_coords(
+                    base_config
+                        .seed
+                        .wrapping_add(salt.wrapping_mul(0x9e37_79b9_7f4a_7c15)),
+                    base_config.shard_id,
+                    id,
+                );
+                let fam = if salt == 0 {
+                    families[i % families.len()].as_str()
+                } else {
+                    *rng.choose(&weighted)
+                };
+                let tier = pick_tier(curriculum, &mut rng);
+                if let Some(sample) =
+                    generate_for_family_exact(id, fam, tier, &eff_diff, trace_mode, &mut rng)
+                    && sample.verified
+                    && sample_matches_trace_mode(&sample, trace_mode)
+                {
+                    return sample;
+                }
+            }
+            let mut rng = SplitMix64::from_coords(base_config.seed, base_config.shard_id, id ^ 0xbeef);
+            for offset in 0..families.len() {
+                let fam = families[(i + offset) % families.len()].as_str();
+                if let Some(sample) =
+                    generate_for_family_exact(id, fam, 2, &eff_diff, trace_mode, &mut rng)
+                    && sample.verified
+                    && sample_matches_trace_mode(&sample, trace_mode)
+                {
+                    return sample;
+                }
+            }
+            fallback_sample(id, base_config.domain, &eff_diff, trace_mode, &mut rng)
         })
         .collect()
 }
