@@ -12,24 +12,28 @@ use qedx_core::{
     SymId, UnaryOp, simplify,
 };
 
-/// Twelve sign-diverse rational probe points (6 negative, 6 positive; avoiding 0, 1, -1 degeneracies).
+/// Twelve sign-diverse non-integer rational probe points (6 negative, 6 positive;
+/// avoids integer `sin(pi*x) == 0`, `0`, `1`, and `-1` blind spots).
 pub const PROBE_VALUES: [(i32, u32); 12] = [
     (-17, 5),
     (-13, 5),
     (-7, 3),
-    (-2, 1),
+    (-9, 4),
     (-3, 4),
     (-1, 3),
     (1, 4),
     (1, 3),
     (3, 2),
-    (2, 1),
+    (9, 4),
     (5, 2),
     (11, 3),
 ];
 
-/// Generate `count` deterministic, sign-diverse rational probes from `seed` (avoiding 0, 1, -1).
+/// Generate `count` deterministic, sign-diverse, multi-scale non-integer rational probes from `seed`.
+/// Uses prime denominators (`3, 5, 7, 11, 13`) and spans small (`2..=30`), medium (`31..=300`),
+/// and wide (`301..=3000`) scales so shifted piecewise/periodic policies cannot exploit fixed points.
 pub fn generate_seeded_probes(seed: u64, count: usize) -> Vec<ExactRat> {
+    const DENS: [i64; 5] = [3, 5, 7, 11, 13];
     let mut state = if seed == 0 {
         0x9e37_79b9_7f4a_7c15_u64
     } else {
@@ -44,8 +48,20 @@ pub fn generate_seeded_probes(seed: u64, count: usize) -> Vec<ExactRat> {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^= z >> 31;
 
-        let num_mag = ((z & 0xff) % 29) as i64 + 2; // 2..=30
-        let den = (((z >> 8) & 0xff) % 11) as i64 + 2; // 2..=12
+        let idx = out.len();
+        let (lo, span) = if idx * 10 < count * 6 {
+            (2i64, 29i64) // 60% small scale: 2..=30
+        } else if idx * 10 < count * 85 / 10 {
+            (31i64, 270i64) // 25% medium scale: 31..=300
+        } else {
+            (301i64, 2700i64) // 15% wide scale: 301..=3000
+        };
+
+        let den = DENS[((z >> 8) as usize) % DENS.len()];
+        let mut num_mag = lo + ((z as i64).abs() % span);
+        if num_mag % den == 0 {
+            num_mag += 1;
+        }
         let sign = if i.is_multiple_of(2) { -1 } else { 1 };
         let candidate = ExactRat::new(
             ExactInt::from_i64(sign * num_mag),
@@ -54,14 +70,13 @@ pub fn generate_seeded_probes(seed: u64, count: usize) -> Vec<ExactRat> {
         );
         if let Ok(r) = candidate
             && !r.is_zero()
-            && r != ExactRat::one()
-            && r != ExactRat::from_i32(-1)
+            && !r.is_int()
             && !out.contains(&r)
         {
             out.push(r);
         }
         i += 1;
-        if i > count * 8 {
+        if i > count * 12 {
             break;
         }
     }

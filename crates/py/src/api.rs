@@ -12,14 +12,20 @@ use qedx_gen::{
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
-    CoachInput, PrmErrorKind, PrmReport, QtyTolerance, diagnose_and_coach, is_equiv_qty_str,
-    is_equiv_str, score_math_steps, score_math_steps_grounded,
+    CoachInput, EquivMode, PrmErrorKind, PrmReport, QtyTolerance, diagnose_and_coach,
+    is_equiv_qty_str, is_equiv_str, is_equiv_str_with_options, score_math_steps,
+    score_math_steps_grounded,
 };
 use qedx_wasm::TirSession;
 
 pub fn is_equiv(lhs: &str, rhs: &str) -> bool {
     let mut budget = Budget::default_native();
     is_equiv_str(lhs, rhs, &mut budget).equivalent
+}
+
+pub fn is_equiv_seeded(lhs: &str, rhs: &str, seed: u64) -> bool {
+    let mut budget = Budget::default_native();
+    is_equiv_str_with_options(lhs, rhs, EquivMode::StrictDomain, seed, &mut budget).equivalent
 }
 
 pub fn is_equiv_qty(

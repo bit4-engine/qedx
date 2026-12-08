@@ -44,6 +44,26 @@ pub unsafe extern "C" fn qedx_is_equiv(lhs: *const c_char, rhs: *const c_char) -
 /// # Safety
 /// `lhs` and `rhs` must be valid NUL-terminated UTF-8 C strings.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_is_equiv_seeded(
+    lhs: *const c_char,
+    rhs: *const c_char,
+    seed: u64,
+) -> i32 {
+    catch_unwind(|| {
+        let Some(a) = (unsafe { cstr_to_str(lhs) }) else {
+            return -1;
+        };
+        let Some(b) = (unsafe { cstr_to_str(rhs) }) else {
+            return -1;
+        };
+        i32::from(api::is_equiv_seeded(a, b, seed))
+    })
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// `lhs` and `rhs` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_is_equiv_qty(
     lhs: *const c_char,
     rhs: *const c_char,

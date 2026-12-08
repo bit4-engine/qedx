@@ -12,12 +12,12 @@ const SNIPPETS: Record<TabKey, { label: string; lang: string; code: string }> = 
 await init();
 const session = new WasmTirSession();
 
-// Stateful algebraic TIR execution (< 0.1 ms in-browser)
+// Interactive stateful session (0-KV Bit4 uses 1-shot <c>...</c><r>...</r> calls)
 session.exec('e1 = 3*x^2 - 7*x + 2');
 console.log(session.exec('<c>solve(e1 = 0, x)</c>'));
 // => "<r>x in {1/3, 2}</r>"
 
-console.log(session.exec('<c>balance(MnO4^- + Fe^2+ + H^+ -> Mn^2+ + Fe^3+ + H2O)</c>'));
+console.log(session.exec('<c>balance_chem(MnO4^- + Fe^2+ + H^+ -> Mn^2+ + Fe^3+ + H2O)</c>'));
 // => "<r>MnO4^- + 5 Fe^2+ + 8 H^+ -> Mn^2+ + 5 Fe^3+ + 4 H2O</r>"
 
 // Sign-aware RLVR verifier checks sqrt(x^2) != x
@@ -36,7 +36,7 @@ let mut budget = Budget::default_native();
 let root = parse_expr("1/10 + 2/10 + sin(pi/6)^2", ParseMode::Lenient, &mut arena, &mut budget)?;
 let graph = simplify(&mut arena, root, &mut budget)?;
 
-// Independent ProofKernel validates every StepGraph rule and side-condition
+// ProofKernel rewrite auditor validates every StepGraph rule and side-condition
 verify_graph(&arena, &graph, &mut budget)?;
 
 println!("{}", format_step_graph(&arena, &graph, Verbosity::Standard, FormatKind::LaTeX));`,
@@ -47,17 +47,27 @@ println!("{}", format_step_graph(&arena, &graph, Verbosity::Standard, FormatKind
     code: `import qedx
 from qedx.rlvr import RLVRCurriculumLoop
 
-# 1. Sub-millisecond RLVR verification & calculus
-assert qedx.is_equiv(r"\\frac{x^2 - 1}{x - 1}", "x + 1") is True
+# 1. Sub-millisecond RLVR verification (with pole guard + seeded probing)
+assert qedx.is_equiv(r"\\frac{x^2 - 1}{x - 1}", "x + 1") is False  # domain pole at x = 1
 assert qedx.is_equiv(r"\\sqrt{x^2}", "x") is False
+assert qedx.is_equiv("|x - 1000|", "1000 - x", seed=42) is False
 
-# 2. 3-axis Process Reward Verifier pinpoints first error line
-report = qedx.score_prm("(x + 1)^2 || x^2 + 2*x + 1 || x^2 + 2*x + 2")
+# 2. Problem- & reference-grounded PRM pinpoints first error line
+report = qedx.score_prm(
+    ["(x + 1)^2", "x^2 + 2*x + 1", "x^2 + 2*x + 2"],
+    problem="Expand (x + 1)^2",
+    reference="x^2 + 2*x + 1",
+)
 print(report["first_error_step"])  # -> 1 (AlgebraicMismatch)
 
-# 3. Closed-loop curriculum & hard-example mining
-loop = RLVRCurriculumLoop(seed=42)
-batch = loop.sample_batch(domain="mixed", count=64)`,
+# 3. Closed-loop curriculum & strict family targeting
+loop = RLVRCurriculumLoop()
+batch = loop.sample_hard_batch(
+    count=64,
+    seed=42,
+    trace_mode="tir",
+    families=["chem_balance_dense", "phys_modern_vec"],
+)`,
   },
   cli: {
     label: 'CLI (qedx-cli)',

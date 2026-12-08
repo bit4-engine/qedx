@@ -42,6 +42,9 @@ _LIB = ctypes.CDLL(str(_find_library()))
 _LIB.qedx_is_equiv.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
 _LIB.qedx_is_equiv.restype = ctypes.c_int
 
+_LIB.qedx_is_equiv_seeded.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64]
+_LIB.qedx_is_equiv_seeded.restype = ctypes.c_int
+
 _LIB.qedx_is_equiv_qty.argtypes = [
     ctypes.c_char_p,
     ctypes.c_char_p,
@@ -218,8 +221,11 @@ def _take_c_str(ptr: int | None) -> str:
         _LIB.qedx_free_str(ptr)
 
 
-def is_equiv(lhs: str, rhs: str) -> bool:
-    rc = _LIB.qedx_is_equiv(lhs.encode("utf-8"), rhs.encode("utf-8"))
+def is_equiv(lhs: str, rhs: str, seed: int = 0) -> bool:
+    if seed == 0:
+        rc = _LIB.qedx_is_equiv(lhs.encode("utf-8"), rhs.encode("utf-8"))
+    else:
+        rc = _LIB.qedx_is_equiv_seeded(lhs.encode("utf-8"), rhs.encode("utf-8"), int(seed))
     if rc < 0:
         raise ValueError("Invalid input passed to qedx_is_equiv")
     return rc == 1

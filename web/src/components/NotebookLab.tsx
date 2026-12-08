@@ -26,7 +26,7 @@ const TEMPLATES: { label: string; cells: { kind: 'code' | 'note'; content: strin
   {
     label: 'Calculus & Partial Fractions',
     cells: [
-      { kind: 'note', content: 'Symbolic rational decomposition & exact integration via ProofKernel.' },
+      { kind: 'note', content: 'Symbolic rational decomposition & exact integration with ProofKernel rewrite audit.' },
       { kind: 'code', content: 'partial_fractions(1, x^2 - 1, x)' },
       { kind: 'code', content: 'integrate(1/(x^2 - 1), x)' },
       { kind: 'code', content: 'integrate(sin(x)^2, x)' },

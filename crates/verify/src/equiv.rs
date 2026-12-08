@@ -160,7 +160,7 @@ pub fn is_equiv_expr_with_options(
     }
 
     let has_complex = contains_imag_i(arena, a) || contains_imag_i(arena, b);
-    let probes: Vec<ExactRat> = if seed == 0 {
+    let mut probes: Vec<ExactRat> = if seed == 0 {
         PROBE_VALUES
             .iter()
             .map(|&(n, d)| ExactRat::Small(n, d))
@@ -168,6 +168,11 @@ pub fn is_equiv_expr_with_options(
     } else {
         generate_seeded_probes(seed, 12)
     };
+    for p in collect_ast_boundary_probes(arena, a, b, budget) {
+        if !probes.contains(&p) {
+            probes.push(p);
+        }
+    }
     let trials = if vars.is_empty() { 1 } else { probes.len() };
     let mut agree_count = 0usize;
 
@@ -367,6 +372,66 @@ fn contains_imag_i(arena: &ExprArena, id: ExprId) -> bool {
         ExprNode::Unary(_, x) => contains_imag_i(arena, *x),
         ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => false,
     }
+}
+
+fn collect_ast_constants(arena: &ExprArena, id: ExprId, out: &mut Vec<ExactRat>) {
+    if out.len() >= 6 {
+        return;
+    }
+    match arena.node(id) {
+        ExprNode::Rat(r) => {
+            let v = r.to_f64_approx().abs();
+            if v > 3.0 && v < 1e12 && !out.contains(r) {
+                out.push(r.clone());
+            }
+        }
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
+            for &x in xs {
+                collect_ast_constants(arena, x, out);
+            }
+        }
+        ExprNode::Pow(b, e) | ExprNode::Rel(_, b, e) => {
+            collect_ast_constants(arena, *b, out);
+            collect_ast_constants(arena, *e, out);
+        }
+        ExprNode::Unary(_, x) => collect_ast_constants(arena, *x, out),
+        ExprNode::Const(_) | ExprNode::Var(_) => {}
+    }
+}
+
+fn collect_ast_boundary_probes(
+    arena: &ExprArena,
+    a: ExprId,
+    b: ExprId,
+    budget: &mut Budget,
+) -> Vec<ExactRat> {
+    let mut consts = Vec::new();
+    collect_ast_constants(arena, a, &mut consts);
+    collect_ast_constants(arena, b, &mut consts);
+    let offset = ExactRat::Small(7, 3);
+    let mut out = Vec::new();
+    for c in consts {
+        if let Ok(hi) = c.add(&offset, budget)
+            && !hi.is_zero()
+            && !out.contains(&hi)
+        {
+            out.push(hi);
+        }
+        if let Ok(lo) = c.sub(&offset, budget)
+            && !lo.is_zero()
+            && !out.contains(&lo)
+        {
+            out.push(lo);
+        }
+        if let Ok(neg_c) = c.neg(budget)
+            && let Ok(opp) = neg_c.add(&offset, budget)
+            && !opp.is_zero()
+            && !out.contains(&opp)
+        {
+            out.push(opp);
+        }
+    }
+    out
 }
 
 fn check_denominator_poles(

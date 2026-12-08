@@ -266,4 +266,29 @@ fn bug_q4_and_q6_structured_equiv_and_multi_root_prm() {
     );
     assert!(tir_wrong_final.overall_score > 0.0 && tir_wrong_final.overall_score <= 0.02);
     assert_eq!(tir_wrong_final.first_error_step, Some(1));
+
+    // Seeded & AST-boundary probing closes shifted piecewise / periodic blind spots
+    assert!(!is_equiv_str("|x - 1000|", "1000 - x", &mut budget).equivalent);
+    assert!(!is_equiv_str("sqrt((x - 500)^2)", "500 - x", &mut budget).equivalent);
+    assert!(!is_equiv_str("sin(pi*x)", "0", &mut budget).equivalent);
+    assert!(
+        qedx_verify::is_equiv_str_with_options(
+            "(x + 1)^2",
+            "x^2 + 2*x + 1",
+            qedx_verify::EquivMode::StrictDomain,
+            999,
+            &mut budget
+        )
+        .equivalent
+    );
+    assert!(
+        !qedx_verify::is_equiv_str_with_options(
+            "|x - 1000|",
+            "1000 - x",
+            qedx_verify::EquivMode::StrictDomain,
+            999,
+            &mut budget
+        )
+        .equivalent
+    );
 }

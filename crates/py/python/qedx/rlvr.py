@@ -39,7 +39,7 @@ class RLVRCurriculumLoop:
                 abs_tol=1e-9,
             )
         else:
-            outcome_ok = qedx.is_equiv(item.model_output, item.expected_answer)
+            outcome_ok = qedx.is_equiv(item.model_output, item.expected_answer, seed=self.total_graded)
 
         prm_report = (
             qedx.score_prm(item.steps, problem=item.problem, reference=item.expected_answer)

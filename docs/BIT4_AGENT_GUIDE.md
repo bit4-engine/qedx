@@ -245,7 +245,7 @@ Accepted records retain all original JSON fields plus `"qedx_prm_score": <0.0000
 
 | Function | Signature | Purpose & Typical Speed |
 | --- | --- | --- |
-| `is_equiv` | `(lhs: str, rhs: str) -> bool` | Exact canonical + bounded expansion + sign-aware Schwartz–Zippel symbolic/numerical equivalence (strips `\boxed{}`, LaTeX wrappers, `$...$`) |
+| `is_equiv` | `(lhs: str, rhs: str, seed: int = 0) -> bool` | Pole check → canonical symbolic + bounded expansion → AST-boundary + seeded sign-aware Schwartz–Zippel probing (`seed > 0` randomizes probes per RLVR step) |
 | `is_equiv_qty` | `(lhs: str, rhs: str, rel_tol=0.0, abs_tol=0.0, check_sig_figs=False) -> bool` | Unit conversion, derived SI algebra, affine temperature (`0 C == 32 F == 273.15 K`), and optional sig-fig discipline |
 | `score_prm` | `(steps: list[str], problem: str \| None = None, reference: str \| None = None) -> dict` | Problem- & reference-grounded 3-axis PRM verifier; catches `OffTask` (score `0.0`) & `AnswerMismatch` (`<= 0.15`) anti-hack |
 | `balance_reaction` | `(rxn: str) -> str` | Balances neutral or ionic reactions via exact RREF (`MnO4^- + ...`), raises `ValueError` on unbalanceable input |

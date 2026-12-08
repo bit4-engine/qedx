@@ -77,7 +77,7 @@ const TIR_PRESETS: { category: string; label: string; cmd: string }[] = [
 ];
 
 const STEPGRAPH_PRESETS = [
-  { label: 'Zero-Drift Rationals', expr: '(2*x + 3*x) + 0 + 1/10 + 2/10' },
+  { label: 'Exact Rationals', expr: '(2*x + 3*x) + 0 + 1/10 + 2/10' },
   { label: 'Trig & Log Identity', expr: 'sin(pi/6)^2 + cos(pi/6)^2 + ln(e^3)' },
   { label: 'Power Domain Check', expr: '(x^2 * x^3) / x + 0' },
 ];
@@ -652,12 +652,12 @@ export const Workbench: React.FC<WorkbenchProps> = ({ wasmGzKib = '210.3' }) => 
                       </div>
                       <div className="rounded-lg border border-[var(--border-hair)] bg-[var(--paper)] p-3 flex flex-col justify-between">
                         <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
-                          ProofKernel Verification
+                          ProofKernel Rewrite Audit
                         </div>
                         <div className="mt-2 flex items-center justify-between">
                           {sgResult.verified ? (
                             <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--emerald)]">
-                              <ShieldCheck className="w-4 h-4" /> ProofKernel Verified
+                              <ShieldCheck className="w-4 h-4" /> StepGraph Audited
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--crimson)]">
