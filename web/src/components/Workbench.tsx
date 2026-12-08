@@ -665,7 +665,8 @@ export const Workbench: React.FC<WorkbenchProps> = ({ wasmGzKib = '210.3' }) => 
                             </span>
                           )}
                           <span className="text-xs font-mono-code text-[var(--ink-muted)]">
-                            {sgResult.steps?.length ?? 0} adım
+                            {sgResult.steps?.length ?? 0}{' '}
+                            {(sgResult.steps?.length ?? 0) === 1 ? 'step' : 'steps'}
                             {(sgResult.total_steps ?? 0) > (sgResult.steps?.length ?? 0)
                               ? ` (${sgResult.total_steps} kernel)`
                               : ''}
@@ -1163,7 +1164,11 @@ export const Workbench: React.FC<WorkbenchProps> = ({ wasmGzKib = '210.3' }) => 
               <div className="flex gap-2">
                 <select
                   value={odeKind}
-                  onChange={(e) => setOdeKind(e.target.value as 'rlc' | 'rc' | 'sho')}
+                  onChange={(e) => {
+                    const nextKind = e.target.value as 'rlc' | 'rc' | 'sho';
+                    const preset = ODE_PRESETS.find((p) => p.kind === nextKind);
+                    runOde(nextKind, preset?.params ?? odeParams);
+                  }}
                   aria-label="ODE model"
                   className="rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-2 text-xs font-mono-code"
                 >
@@ -1239,7 +1244,11 @@ export const Workbench: React.FC<WorkbenchProps> = ({ wasmGzKib = '210.3' }) => 
               <div className="flex gap-2">
                 <select
                   value={chemKind}
-                  onChange={(e) => setChemKind(e.target.value as 'ph-weak' | 'gibbs' | 'stoich')}
+                  onChange={(e) => {
+                    const nextKind = e.target.value as 'ph-weak' | 'gibbs' | 'stoich';
+                    const preset = CHEM_LAB_PRESETS.find((p) => p.kind === nextKind);
+                    runChem(nextKind, preset?.params ?? chemParams);
+                  }}
                   aria-label="Chemistry mode"
                   className="rounded-md border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-2 text-xs font-mono-code"
                 >

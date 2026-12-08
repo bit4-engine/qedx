@@ -320,12 +320,15 @@ pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
             Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string())),
         },
         "matmul" => {
-            let b = match parse_exact_matrix(extra_b, &mut budget) {
+            let mut b = match parse_exact_matrix(extra_b, &mut budget) {
                 Ok(m) => m,
                 Err(err) => {
                     return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err.to_string()));
                 }
             };
+            if a.cols != b.rows && b.rows == 1 && b.cols == a.cols {
+                b = b.transpose();
+            }
             match a.matmul(&b, &mut budget) {
                 Ok(prod) => format!(
                     "{{\"ok\":true,\"op\":\"matmul\",\"rows\":{},\"cols\":{},\"plain\":{},\"latex\":{}}}",
@@ -454,12 +457,25 @@ pub fn matrix_op_json(op: &str, matrix_a: &str, extra_b: &str) -> String {
                     pairs_json.join(","),
                     num_eigs_json.join(",")
                 ),
-                Err(err) => format!(
-                    "{{\"ok\":false,\"error\":{},\"char_poly_plain\":{},\"char_poly_latex\":{}}}",
-                    json_str(&err.to_string()),
-                    json_opt_str(Some(&char_plain)),
-                    json_opt_str(Some(&char_latex)),
-                ),
+                Err(err) => {
+                    if !num_eigs_json.is_empty() {
+                        format!(
+                            "{{\"ok\":true,\"op\":\"eig\",\"status\":\"numeric_only\",\"note\":{},\"char_poly_plain\":{},\"char_poly_latex\":{},\"eigenvalues_plain\":[],\"eigenvalues_latex\":[],\"eigenvectors\":[{}],\"numeric_eigenvalues\":[{}]}}",
+                            json_str(&err.to_string()),
+                            json_str(&char_plain),
+                            json_str(&char_latex),
+                            pairs_json.join(","),
+                            num_eigs_json.join(",")
+                        )
+                    } else {
+                        format!(
+                            "{{\"ok\":false,\"error\":{},\"char_poly_plain\":{},\"char_poly_latex\":{}}}",
+                            json_str(&err.to_string()),
+                            json_opt_str(Some(&char_plain)),
+                            json_opt_str(Some(&char_latex)),
+                        )
+                    }
+                }
             }
         }
         "lu" => match lu_decompose(&exact_matrix_to_f64(&a), &mut budget) {

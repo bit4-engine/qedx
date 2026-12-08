@@ -359,3 +359,29 @@ fn v05_wasm_tir_and_json_endpoints() {
     let pe_hit = sess.exec("<c>photoelectric(400, 2.0)</c>");
     assert!(pe_hit.starts_with("<r>") && pe_hit.ends_with(" eV</r>"), "pe_hit={pe_hit}");
 }
+
+#[test]
+fn web_demo_regression_fixes_phys_ohm_matmul_and_cubic_eig() {
+    let phys_ohm = solve_physics_json("P", "V=12 V; R=4 ohm");
+    assert!(
+        phys_ohm.contains("\"ok\":true") && phys_ohm.contains("\"value_plain\":\"36\""),
+        "phys_ohm={phys_ohm}"
+    );
+
+    let phys_bad = solve_physics_json("P", "V=12 V; R=4 nope");
+    assert!(phys_bad.contains("\"ok\":false") && !phys_bad.contains("<err"), "phys_bad={phys_bad}");
+
+    let matmul_vec = matrix_op_json("matmul", "[[1, 2], [3, 4]]", "[5, 11]");
+    assert!(
+        matmul_vec.contains("\"ok\":true") && matmul_vec.contains("[[27], [59]]"),
+        "matmul_vec={matmul_vec}"
+    );
+
+    let eig_cubic = matrix_op_json("eig", "[[2, 1, -1], [-3, -1, 2], [-2, 1, 2]]", "");
+    assert!(
+        eig_cubic.contains("\"ok\":true")
+            && eig_cubic.contains("\"status\":\"numeric_only\"")
+            && eig_cubic.contains("\"numeric_eigenvalues\":["),
+        "eig_cubic={eig_cubic}"
+    );
+}

@@ -11,6 +11,8 @@ qedx-tcb = { path = "../tcb" }
 qedx-units = { path = "../units" }
 qedx-parse = { path = "../parse" }
 qedx-chem = { path = "../chem" }
+
+[dev-dependencies]
 qedx-phys = { path = "../phys" }
 
 [lints]

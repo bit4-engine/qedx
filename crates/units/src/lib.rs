@@ -368,8 +368,8 @@ fn base_unit_info(sym: &str) -> Option<(DimVec, ExactRat)> {
         "Pa" => Some((DimVec::PRESSURE, ExactRat::one())),
         "C" | "Coul" => Some((DimVec::CHARGE, ExactRat::one())),
         "V" => Some((DimVec::VOLTAGE, ExactRat::one())),
-        "Ohm" | "Ω" => Some((DimVec::RESISTANCE, ExactRat::one())),
-        "Hz" => Some((DimVec::FREQUENCY, ExactRat::one())),
+        "Ohm" | "ohm" | "Ohms" | "ohms" | "Ω" => Some((DimVec::RESISTANCE, ExactRat::one())),
+        "Hz" | "hz" => Some((DimVec::FREQUENCY, ExactRat::one())),
         _ => None,
     }
 }
@@ -499,5 +499,26 @@ trait IntoExact {
 impl IntoExact for i64 {
     fn into_exact(self) -> qedx_core::ExactInt {
         qedx_core::ExactInt::from_i64(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_lookup_case_aliases_ohm_kohm_and_hz() {
+        let mut budget = Budget::default_native();
+        let ohm = lookup_unit("ohm", &mut budget).unwrap();
+        assert_eq!(ohm.dim, DimVec::RESISTANCE);
+        assert_eq!(ohm.scale, ExactRat::one());
+
+        let kohm = lookup_unit("kohm", &mut budget).unwrap();
+        assert_eq!(kohm.dim, DimVec::RESISTANCE);
+        assert_eq!(kohm.scale, ExactRat::from_i32(1000));
+
+        let hz = lookup_unit("hz", &mut budget).unwrap();
+        assert_eq!(hz.dim, DimVec::FREQUENCY);
+        assert_eq!(hz.scale, ExactRat::one());
     }
 }

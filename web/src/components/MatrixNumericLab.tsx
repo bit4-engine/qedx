@@ -11,14 +11,17 @@ import {
   numericOp,
 } from '../lib/qedxWasm';
 
-const MATRIX_PRESETS: { label: string; rows: string[][]; extraB?: string }[] = [
+const SQUARE_ONLY_OPS: MatrixOpKind[] = ['det', 'inv', 'eig', 'lu'];
+
+const MATRIX_PRESETS: { label: string; rows: string[][]; rhsB: string; matB: string }[] = [
   {
     label: 'Invertible 2×2',
     rows: [
       ['1', '2'],
       ['3', '4'],
     ],
-    extraB: '[5, 11]',
+    rhsB: '[5, 11]',
+    matB: '[[2, 0], [1, 2]]',
   },
   {
     label: 'Singular 2×2',
@@ -26,7 +29,8 @@ const MATRIX_PRESETS: { label: string; rows: string[][]; extraB?: string }[] = [
       ['1', '2'],
       ['2', '4'],
     ],
-    extraB: '[3, 6]',
+    rhsB: '[3, 6]',
+    matB: '[[2, -1], [-1, 1]]',
   },
   {
     label: 'Eigen 2×2',
@@ -34,7 +38,8 @@ const MATRIX_PRESETS: { label: string; rows: string[][]; extraB?: string }[] = [
       ['2', '1'],
       ['1', '2'],
     ],
-    extraB: '[1, 0]',
+    rhsB: '[1, 0]',
+    matB: '[[1, 0], [0, 1]]',
   },
   {
     label: '3×3 Eigen',
@@ -43,7 +48,8 @@ const MATRIX_PRESETS: { label: string; rows: string[][]; extraB?: string }[] = [
       ['0', '2', '1'],
       ['0', '0', '3'],
     ],
-    extraB: '[1, 2, 3]',
+    rhsB: '[1, 2, 3]',
+    matB: '[[1, 0, 0], [0, 1, 0], [0, 0, 1]]',
   },
   {
     label: '3×3 System',
@@ -52,7 +58,8 @@ const MATRIX_PRESETS: { label: string; rows: string[][]; extraB?: string }[] = [
       ['-3', '-1', '2'],
       ['-2', '1', '2'],
     ],
-    extraB: '[8, -11, -3]',
+    rhsB: '[8, -11, -3]',
+    matB: '[[1, 0, 2], [0, 1, -1], [2, 1, 0]]',
   },
   {
     label: 'Overdetermined 3×2',
@@ -61,12 +68,55 @@ const MATRIX_PRESETS: { label: string; rows: string[][]; extraB?: string }[] = [
       ['1', '2'],
       ['1', '3'],
     ],
-    extraB: '[2, 3, 4]',
+    rhsB: '[2, 3, 4]',
+    matB: '[[2, 0], [1, -1]]',
   },
 ];
 
 function serializeGrid(rows: string[][]): string {
   return `[${rows.map((r) => `[${r.map((v) => v.trim() || '0').join(', ')}]`).join(', ')}]`;
+}
+
+function isMatrixTextSquare(text: string, fallback: boolean): boolean {
+  let inner = text.trim();
+  if (!inner) return fallback;
+  if (inner.startsWith('[') && inner.endsWith(']')) {
+    inner = inner.slice(1, -1).trim();
+  }
+  let rowStrs: string[] = [];
+  if (inner.includes(';')) {
+    rowStrs = inner
+      .split(';')
+      .map((r) => r.trim().replace(/^\[|\]$/g, '').trim())
+      .filter(Boolean);
+  } else if (inner.startsWith('[')) {
+    let depth = 0;
+    let start = -1;
+    for (let i = 0; i < inner.length; i++) {
+      if (inner[i] === '[') {
+        if (depth === 0) start = i + 1;
+        depth++;
+      } else if (inner[i] === ']') {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0 && start >= 0) {
+          const s = inner.slice(start, i).trim();
+          if (s) rowStrs.push(s);
+          start = -1;
+        }
+      }
+    }
+  } else {
+    rowStrs = [inner];
+  }
+  if (rowStrs.length === 0) return fallback;
+  const colCounts = rowStrs.map((r) =>
+    r.includes(',')
+      ? r.split(',').filter((x) => x.trim().length > 0).length
+      : r.trim().split(/\s+/).filter(Boolean).length
+  );
+  const cols = colCounts[0] ?? 0;
+  if (cols === 0 || colCounts.some((c) => c !== cols)) return fallback;
+  return rowStrs.length === cols;
 }
 
 export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
@@ -75,16 +125,25 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
   // --- Exact Matrix Lab State ---
   const [grid, setGrid] = React.useState<string[][]>(MATRIX_PRESETS[0].rows);
   const [matrixText, setMatrixText] = React.useState(() => serializeGrid(MATRIX_PRESETS[0].rows));
-  const [extraB, setExtraB] = React.useState(MATRIX_PRESETS[0].extraB ?? '[1, 0]');
+  const [rhsB, setRhsB] = React.useState(MATRIX_PRESETS[0].rhsB);
+  const [matB, setMatB] = React.useState(MATRIX_PRESETS[0].matB);
   const [selectedOp, setSelectedOp] = React.useState<MatrixOpKind>('rref');
   const [matOutput, setMatOutput] = React.useState<{
     data: MatrixOpResult;
     elapsedMs: number;
   } | null>(null);
 
-  const runMatOp = (op: MatrixOpKind, matStr = matrixText, bStr = extraB) => {
+  const isSquare = isMatrixTextSquare(matrixText, grid.length === (grid[0]?.length ?? 0));
+
+  const runMatOp = (
+    op: MatrixOpKind,
+    matStr = matrixText,
+    rhsStr = rhsB,
+    matBStr = matB
+  ) => {
     setSelectedOp(op);
-    setMatOutput(matrixOp(rt, op, matStr, bStr));
+    const argB = op === 'matmul' ? matBStr : op === 'linsolve' || op === 'lstsq' ? rhsStr : '';
+    setMatOutput(matrixOp(rt, op, matStr, argB));
   };
 
   React.useEffect(() => {
@@ -133,12 +192,12 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
   const linregCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
   const runNumeric = React.useCallback(
-    (kind = numKind) => {
+    (kind = numKind, fftOverride?: string) => {
       let paramStr = '';
       if (kind === 'nintegrate' || kind === 'nroots') {
         paramStr = `${exprStr}; x; ${boundsA}; ${boundsB}`;
       } else if (kind === 'fft') {
-        paramStr = fftStr;
+        paramStr = fftOverride ?? fftStr;
       } else if (kind === 'stats') {
         paramStr = statsData;
       } else if (kind === 'linreg') {
@@ -464,8 +523,14 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                     setGrid(p.rows);
                     const s = serializeGrid(p.rows);
                     setMatrixText(s);
-                    if (p.extraB) setExtraB(p.extraB);
-                    runMatOp(selectedOp, s, p.extraB ?? extraB);
+                    setRhsB(p.rhsB);
+                    setMatB(p.matB);
+                    const presetSquare = p.rows.length === (p.rows[0]?.length ?? 0);
+                    const nextOp =
+                      !presetSquare && SQUARE_ONLY_OPS.includes(selectedOp)
+                        ? 'lstsq'
+                        : selectedOp;
+                    runMatOp(nextOp, s, p.rhsB, p.matB);
                   }}
                   className="rounded border border-[var(--border-hair)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-mono-code text-[var(--ink)] hover:border-[var(--cobalt)] cursor-pointer"
                 >
@@ -546,12 +611,24 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
 
               <div className="space-y-1">
                 <label className="text-[11px] font-mono-code text-[var(--ink-muted)]">
-                  B Matrix (for A*B) or RHS b (for Ax=b)
+                  RHS Vector b (for Ax=b, LSTSQ)
                 </label>
                 <input
                   type="text"
-                  value={extraB}
-                  onChange={(e) => setExtraB(e.target.value)}
+                  value={rhsB}
+                  onChange={(e) => setRhsB(e.target.value)}
+                  className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--ink)]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-mono-code text-[var(--ink-muted)]">
+                  Matrix B (for A*B)
+                </label>
+                <input
+                  type="text"
+                  value={matB}
+                  onChange={(e) => setMatB(e.target.value)}
                   className="w-full rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--ink)]"
                 />
               </div>
@@ -572,20 +649,27 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                     ['linsolve', 'Ax = b'],
                     ['matmul', 'A * B'],
                   ] as [MatrixOpKind, string][]
-                ).map(([op, label]) => (
-                  <button
-                    key={op}
-                    type="button"
-                    onClick={() => runMatOp(op)}
-                    className={`rounded-md px-2.5 py-1.5 text-xs font-mono-code cursor-pointer transition-colors ${
-                      selectedOp === op
-                        ? 'bg-[var(--cobalt)] text-white'
-                        : 'border border-[var(--border-hair)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--cobalt)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+                ).map(([op, label]) => {
+                  const disabled = !isSquare && SQUARE_ONLY_OPS.includes(op);
+                  return (
+                    <button
+                      key={op}
+                      type="button"
+                      disabled={disabled}
+                      title={disabled ? 'Requires a square matrix' : undefined}
+                      onClick={() => runMatOp(op)}
+                      className={`rounded-md px-2.5 py-1.5 text-xs font-mono-code transition-colors ${
+                        disabled
+                          ? 'border border-[var(--border-hair)] bg-[var(--surface)] text-[var(--ink-muted)] opacity-40 cursor-not-allowed'
+                          : selectedOp === op
+                          ? 'bg-[var(--cobalt)] text-white cursor-pointer'
+                          : 'border border-[var(--border-hair)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--cobalt)] cursor-pointer'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -683,7 +767,8 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                       </div>
                       {matOutput.data.eigenvalues_latex.length === 0 ? (
                         <p className="font-mono-code text-xs text-[var(--amber)]">
-                          No real rational eigenvalues ({matOutput.data.status})
+                          {matOutput.data.note ??
+                            `No rational eigenvalues (${matOutput.data.status}) — exact characteristic polynomial & QR Schur spectrum shown below`}
                         </p>
                       ) : (
                         <MathTex
@@ -834,15 +919,23 @@ export const MatrixNumericLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setFftStr('1, 0, -1, 0, 1, 0, -1, 0')}
-                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 text-[11px] cursor-pointer"
+                    onClick={() => {
+                      const next = '1, 0, -1, 0, 1, 0, -1, 0';
+                      setFftStr(next);
+                      runNumeric('fft', next);
+                    }}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 text-[11px] hover:border-[var(--cobalt)] cursor-pointer"
                   >
                     cos(πn/2)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFftStr('1, 0.7071, 0, -0.7071, -1, -0.7071, 0, 0.7071')}
-                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 text-[11px] cursor-pointer"
+                    onClick={() => {
+                      const next = '1, 0.7071, 0, -0.7071, -1, -0.7071, 0, 0.7071';
+                      setFftStr(next);
+                      runNumeric('fft', next);
+                    }}
+                    className="rounded border border-[var(--border-hair)] bg-[var(--surface)] px-2 py-0.5 text-[11px] hover:border-[var(--cobalt)] cursor-pointer"
                   >
                     8-pt Cosine
                   </button>

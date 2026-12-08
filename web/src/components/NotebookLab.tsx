@@ -197,7 +197,7 @@ export const NotebookLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
         return `\`\`\`qedx\n${c.content}\n\`\`\`\n\n${out}\n`;
       })
       .join('\n---\n\n');
-    downloadText('qedx-notebook.md', `# qedx v0.5 Notebook\n\n${md}`, 'text/markdown;charset=utf-8');
+    downloadText('qedx-notebook.md', `# qedx v0.8.5 Notebook\n\n${md}`, 'text/markdown;charset=utf-8');
   };
 
   const exportLatex = () => {
@@ -212,7 +212,7 @@ export const NotebookLab: React.FC<{ rt: QedxRuntime }> = ({ rt }) => {
         return `\\begin{verbatim}\n${c.content}\n\\end{verbatim}\n${out}\n`;
       })
       .join('\n');
-    const doc = `\\documentclass[11pt]{article}\n\\usepackage{amsmath,amssymb}\n\\begin{document}\n\\section*{qedx v0.5 Verified Notebook}\n${body}\\end{document}\n`;
+    const doc = `\\documentclass[11pt]{article}\n\\usepackage{amsmath,amssymb}\n\\begin{document}\n\\section*{qedx v0.8.5 Verified Notebook}\n${body}\\end{document}\n`;
     downloadText('qedx-notebook.tex', doc, 'application/x-tex;charset=utf-8');
   };
 

@@ -90,18 +90,35 @@ function classifyCurveExpr(raw: string): ClassifiedCurve {
   if (s.startsWith('(') && s.endsWith(')')) {
     let depth = 0;
     let splitIdx = -1;
+    let validOuter = true;
     for (let i = 0; i < s.length; i++) {
       const ch = s[i];
       if (ch === '(') depth++;
-      else if (ch === ')') depth--;
-      else if (ch === ',' && depth === 1) {
+      else if (ch === ')') {
+        depth--;
+        if (depth < 0 || (depth === 0 && i < s.length - 1)) {
+          validOuter = false;
+          break;
+        }
+      } else if (ch === ',' && depth === 1) {
+        if (splitIdx !== -1) {
+          validOuter = false;
+          break;
+        }
         splitIdx = i;
-        break;
       }
     }
-    if (splitIdx > 1 && depth === 0) {
-      const xExpr = s.slice(1, splitIdx).trim();
-      const yExpr = s.slice(splitIdx + 1, -1).trim();
+    if (validOuter && splitIdx > 1 && depth === 0) {
+      const xExpr = s
+        .slice(1, splitIdx)
+        .trim()
+        .replace(/θ/g, 'theta')
+        .replace(/\btheta\b/g, 't');
+      const yExpr = s
+        .slice(splitIdx + 1, -1)
+        .trim()
+        .replace(/θ/g, 'theta')
+        .replace(/\btheta\b/g, 't');
       if (xExpr && yExpr) {
         return { mode: 'parametric', xExpr, yExpr };
       }

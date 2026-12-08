@@ -84,8 +84,8 @@ fn phase3_svd_and_qr_least_squares() {
         for p in 0..k {
             for q in 0..k {
                 let mut dot = 0.0;
-                for i in 0..m {
-                    dot += svd.u[i][p] * svd.u[i][q];
+                for row in svd.u.iter().take(m) {
+                    dot += row[p] * row[q];
                 }
                 approx_eq(dot, if p == q { 1.0 } else { 0.0 }, 1e-9);
             }

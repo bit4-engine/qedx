@@ -351,7 +351,8 @@ export type MatrixOpResult =
   | {
       ok: true;
       op: 'eig';
-      status: 'roots' | 'no_real' | 'all_reals';
+      status: 'roots' | 'no_real' | 'all_reals' | 'numeric_only';
+      note?: string;
       char_poly_plain: string;
       char_poly_latex: string;
       eigenvalues_plain: string[];

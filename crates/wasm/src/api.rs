@@ -582,7 +582,12 @@ pub fn solve_physics_json(target: &str, givens_str: &str) -> String {
     let givens = match crate::tir::parse_phys_givens(givens_str, &mut budget) {
         Ok(g) => g,
         Err(err_xml) => {
-            return format!("{{\"ok\":false,\"error\":{}}}", json_str(&err_xml));
+            let clean_err = err_xml
+                .strip_prefix("<err code=\"")
+                .and_then(|rest| rest.split_once("\">"))
+                .and_then(|(_, msg_rest)| msg_rest.strip_suffix("</err>"))
+                .unwrap_or(&err_xml);
+            return format!("{{\"ok\":false,\"error\":{}}}", json_str(clean_err));
         }
     };
     let mut arena = ExprArena::new();
