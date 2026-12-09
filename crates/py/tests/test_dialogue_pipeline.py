@@ -128,7 +128,7 @@ def test_verbalizer_helpers_and_concept_cards() -> None:
         sk = next(d for d in sk_list if d["turn_specs"][1]["kind"] == "solve")
         sys_p, user_p = build_verbalizer_prompt(sk, concept_card=cards.get(sk["family"]))
         assert "[USER_1]" in user_p and "[ASSISTANT_1]" in user_p
-        assert "STRICT OUTPUT FORMAT RULES" in sys_p
+        assert "STRICT RULES" in sys_p
 
         # Mock LLM fails once (drift), receives feedback, then emits exact delimited natural turns
         calls: list[str] = []

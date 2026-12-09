@@ -7,3 +7,4 @@ pkg/
 web/node_modules/
 web/dist/
 web/.astro/
+out/
