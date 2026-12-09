@@ -9,12 +9,17 @@
 extern crate alloc;
 
 pub mod coach;
+pub mod dialogue;
 pub mod equiv;
 pub mod eval;
 pub mod prm;
 pub mod proof_prm;
 
 pub use coach::{CoachInput, CoachReport, check_answer_leak, diagnose_and_coach};
+pub use dialogue::{
+    DialogueTurnInput, DialogueVerifyReport, TurnCheckSpec, TurnKind, TurnVerifyResult,
+    count_valid_tir_blocks, extract_tir_pairs, verify_dialogue,
+};
 pub use equiv::{
     EquivMode, EquivResult, EquivStatus, QtyTolerance, is_equiv_expr, is_equiv_expr_with_options,
     is_equiv_qty_str, is_equiv_str, is_equiv_str_with_options,

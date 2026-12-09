@@ -7,6 +7,7 @@
 //! - Layer-B verification & PRM filter pipeline (`filter_dataset`) for external datasets
 
 pub mod config;
+pub mod dialogue;
 pub mod drill;
 pub mod factory;
 pub mod families;
@@ -20,6 +21,10 @@ pub use config::{
     AnswerStyle, Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry,
     GenConfig, OutputFormat, StreamGenConfig, SyntheticSample, TraceMode, TraceStyle,
     estimate_tokens,
+};
+pub use dialogue::{
+    DialogueArc, DialogueGenConfig, DialogueLevel, DialogueMessage, DialogueSample,
+    DialogueTurnSpec, generate_dialogues, generate_level_exam,
 };
 pub use drill::{generate_drill, generate_drill_for_families};
 pub use factory::{

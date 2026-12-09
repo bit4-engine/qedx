@@ -5,17 +5,19 @@ use qedx_core::{
 };
 use qedx_tcb::{check_antiderivative_str, check_derivative_str, check_poly_identity_str};
 use qedx_gen::{
-    Compression, CurriculumProfile, DifficultyVec, Domain, FailureTelemetry, FilterConfig,
-    GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
-    generate_batch, generate_batch_for_families, generate_batch_with, generate_drill_for_families,
-    generate_stream, mine_hard_examples, mine_hard_examples_for_families, mine_hard_examples_with,
+    Compression, CurriculumProfile, DialogueGenConfig, DialogueLevel, DifficultyVec, Domain,
+    FailureTelemetry, FilterConfig, GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig,
+    TraceMode, filter_dataset, generate_batch, generate_batch_for_families, generate_batch_with,
+    generate_dialogues, generate_drill_for_families, generate_level_exam, generate_stream,
+    mine_hard_examples, mine_hard_examples_for_families, mine_hard_examples_with,
     prompt_fingerprint,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
-    CoachInput, EquivMode, PrmErrorKind, PrmReport, QtyTolerance, diagnose_and_coach,
-    is_equiv_qty_str, is_equiv_str, is_equiv_str_with_options, score_math_steps,
-    score_math_steps_grounded, score_proof_chain_tcb,
+    CoachInput, DialogueTurnInput, EquivMode, PrmErrorKind, PrmReport, QtyTolerance,
+    TurnCheckSpec, TurnKind, diagnose_and_coach, extract_tir_pairs, is_equiv_qty_str,
+    is_equiv_str, is_equiv_str_with_options, score_math_steps, score_math_steps_grounded,
+    score_proof_chain_tcb, verify_dialogue,
 };
 use qedx_wasm::TirSession;
 
@@ -598,6 +600,24 @@ pub fn generate_drill_jsonl(
     )
 }
 
+fn parse_u64_csv(csv: &str) -> Vec<u64> {
+    let mut out = Vec::new();
+    for tok in csv
+        .split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+            if let Ok(v) = u64::from_str_radix(hex, 16) {
+                out.push(v);
+            }
+        } else if let Ok(v) = tok.parse::<u64>() {
+            out.push(v);
+        }
+    }
+    out
+}
+
 pub fn generate_drill_jsonl_filtered(
     family_or_rule: &str,
     difficulty_tier: u8,
@@ -606,20 +626,7 @@ pub fn generate_drill_jsonl_filtered(
     exclude_fps_csv: &str,
     families_csv: &str,
 ) -> String {
-    let mut exclude = Vec::new();
-    for tok in exclude_fps_csv
-        .split([',', ';', ' '])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
-            if let Ok(v) = u64::from_str_radix(hex, 16) {
-                exclude.push(v);
-            }
-        } else if let Ok(v) = tok.parse::<u64>() {
-            exclude.push(v);
-        }
-    }
+    let exclude = parse_u64_csv(exclude_fps_csv);
     let fams = parse_csv_list(families_csv);
     let samples = generate_drill_for_families(
         family_or_rule,
@@ -758,6 +765,402 @@ fn json_escape(s: &str) -> String {
         }
     }
     out
+}
+
+pub fn generate_dialogues_jsonl(
+    level_str: &str,
+    count: usize,
+    seed: u64,
+    trace_mode_str: &str,
+    include_replay: bool,
+    families_csv: &str,
+) -> String {
+    let level = DialogueLevel::parse_str(level_str).unwrap_or(DialogueLevel::L0);
+    let trace_mode = parse_trace_mode(trace_mode_str);
+    let families = parse_csv_list(families_csv);
+    let cfg = DialogueGenConfig {
+        level,
+        count,
+        seed,
+        trace_mode,
+        include_replay,
+        families,
+    };
+    generate_dialogues(&cfg)
+        .iter()
+        .map(|d| d.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn generate_level_exam_jsonl(
+    level_str: &str,
+    count: usize,
+    eval_seed: u64,
+    trace_mode_str: &str,
+    exclude_fps_csv: &str,
+) -> String {
+    let level = DialogueLevel::parse_str(level_str).unwrap_or(DialogueLevel::L0);
+    let trace_mode = parse_trace_mode(trace_mode_str);
+    let exclude = parse_u64_csv(exclude_fps_csv);
+    generate_level_exam(level, count, eval_seed, trace_mode, &exclude)
+        .iter()
+        .map(|s| s.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[derive(Debug, Clone)]
+enum MiniJson {
+    Null,
+    Bool(bool),
+    Str(String),
+    Arr(Vec<MiniJson>),
+    Obj(Vec<(String, MiniJson)>),
+}
+
+impl MiniJson {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    fn as_arr(&self) -> Option<&[MiniJson]> {
+        match self {
+            Self::Arr(a) => Some(a.as_slice()),
+            _ => None,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&MiniJson> {
+        match self {
+            Self::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+}
+
+struct JsonCursor<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl<'a> JsonCursor<'a> {
+    fn skip_ws(&mut self) {
+        while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.s.get(self.i).copied()
+    }
+
+    fn parse_value(&mut self) -> Result<MiniJson, ()> {
+        let ch = self.peek().ok_or(())?;
+        match ch {
+            b'{' => self.parse_obj(),
+            b'[' => self.parse_arr(),
+            b'"' => Ok(MiniJson::Str(self.parse_str()?)),
+            b't' if self.s[self.i..].starts_with(b"true") => {
+                self.i += 4;
+                Ok(MiniJson::Bool(true))
+            }
+            b'f' if self.s[self.i..].starts_with(b"false") => {
+                self.i += 5;
+                Ok(MiniJson::Bool(false))
+            }
+            b'n' if self.s[self.i..].starts_with(b"null") => {
+                self.i += 4;
+                Ok(MiniJson::Null)
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = self.i;
+                while self.i < self.s.len()
+                    && (self.s[self.i].is_ascii_digit()
+                        || matches!(self.s[self.i], b'-' | b'+' | b'.' | b'e' | b'E'))
+                {
+                    self.i += 1;
+                }
+                let raw = std::str::from_utf8(&self.s[start..self.i]).map_err(|_| ())?;
+                Ok(MiniJson::Str(raw.to_string()))
+            }
+            _ => Err(()),
+        }
+    }
+
+    fn parse_str(&mut self) -> Result<String, ()> {
+        self.skip_ws();
+        if self.s.get(self.i).copied() != Some(b'"') {
+            return Err(());
+        }
+        self.i += 1;
+        let mut out = String::new();
+        while self.i < self.s.len() {
+            let b = self.s[self.i];
+            if b == b'"' {
+                self.i += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.i += 1;
+                let esc = *self.s.get(self.i).ok_or(())?;
+                self.i += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let hex = self.s.get(self.i..self.i + 4).ok_or(())?;
+                        let hs = std::str::from_utf8(hex).map_err(|_| ())?;
+                        let code = u32::from_str_radix(hs, 16).map_err(|_| ())?;
+                        if let Some(c) = char::from_u32(code) {
+                            out.push(c);
+                        }
+                        self.i += 4;
+                    }
+                    other => out.push(other as char),
+                }
+            } else {
+                let rest = std::str::from_utf8(&self.s[self.i..]).map_err(|_| ())?;
+                let ch = rest.chars().next().ok_or(())?;
+                out.push(ch);
+                self.i += ch.len_utf8();
+            }
+        }
+        Err(())
+    }
+
+    fn parse_arr(&mut self) -> Result<MiniJson, ()> {
+        self.skip_ws();
+        if self.s.get(self.i).copied() != Some(b'[') {
+            return Err(());
+        }
+        self.i += 1;
+        let mut out = Vec::new();
+        if self.peek() == Some(b']') {
+            self.i += 1;
+            return Ok(MiniJson::Arr(out));
+        }
+        loop {
+            out.push(self.parse_value()?);
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b']') => {
+                    self.i += 1;
+                    return Ok(MiniJson::Arr(out));
+                }
+                _ => return Err(()),
+            }
+        }
+    }
+
+    fn parse_obj(&mut self) -> Result<MiniJson, ()> {
+        self.skip_ws();
+        if self.s.get(self.i).copied() != Some(b'{') {
+            return Err(());
+        }
+        self.i += 1;
+        let mut out = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.i += 1;
+            return Ok(MiniJson::Obj(out));
+        }
+        loop {
+            let k = self.parse_str()?;
+            if self.peek() != Some(b':') {
+                return Err(());
+            }
+            self.i += 1;
+            let v = self.parse_value()?;
+            out.push((k, v));
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b'}') => {
+                    self.i += 1;
+                    return Ok(MiniJson::Obj(out));
+                }
+                _ => return Err(()),
+            }
+        }
+    }
+}
+
+fn compact_ws_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+pub fn verify_dialogue_json(payload_json: &str) -> String {
+    let mut cur = JsonCursor {
+        s: payload_json.as_bytes(),
+        i: 0,
+    };
+    let Ok(root) = cur.parse_value() else {
+        return String::from("{\"verified\":false,\"reject_reason\":\"InvalidJson\",\"failed_turn\":0,\"answer_leaked\":false,\"tir_blocks_total\":0,\"turns\":[]}");
+    };
+    let Some(msg_arr) = root.get("messages").and_then(MiniJson::as_arr) else {
+        return String::from("{\"verified\":false,\"reject_reason\":\"MissingMessages\",\"failed_turn\":0,\"answer_leaked\":false,\"tir_blocks_total\":0,\"turns\":[]}");
+    };
+    let Some(spec_arr) = root
+        .get("turn_specs")
+        .or_else(|| root.get("specs"))
+        .and_then(MiniJson::as_arr)
+    else {
+        return String::from("{\"verified\":false,\"reject_reason\":\"MissingTurnSpecs\",\"failed_turn\":0,\"answer_leaked\":false,\"tir_blocks_total\":0,\"turns\":[]}");
+    };
+
+    let mut msg_owned: Vec<(String, String)> = Vec::with_capacity(msg_arr.len());
+    for item in msg_arr {
+        let role = item
+            .get("role")
+            .and_then(MiniJson::as_str)
+            .unwrap_or("")
+            .to_string();
+        let content = item
+            .get("content")
+            .and_then(MiniJson::as_str)
+            .unwrap_or("")
+            .to_string();
+        msg_owned.push((role, content));
+    }
+
+    struct OwnedSpec {
+        role: String,
+        kind: TurnKind,
+        expected_answer: Option<String>,
+        expected_unit: Option<String>,
+        require_tir: bool,
+        forbidden_leaks: Vec<String>,
+    }
+
+    let mut specs_owned: Vec<OwnedSpec> = Vec::with_capacity(spec_arr.len());
+    for item in spec_arr {
+        let role = item
+            .get("role")
+            .and_then(MiniJson::as_str)
+            .unwrap_or("assistant")
+            .to_string();
+        let kind = item
+            .get("kind")
+            .and_then(MiniJson::as_str)
+            .and_then(TurnKind::parse_str)
+            .unwrap_or(TurnKind::Solve);
+        let expected_answer = item
+            .get("expected_answer")
+            .and_then(MiniJson::as_str)
+            .map(ToString::to_string);
+        let expected_unit = item
+            .get("expected_unit")
+            .and_then(MiniJson::as_str)
+            .map(ToString::to_string);
+        let require_tir = item
+            .get("require_tir")
+            .and_then(MiniJson::as_bool)
+            .unwrap_or(false);
+        let forbidden_leaks: Vec<String> = item
+            .get("forbidden_leaks")
+            .and_then(MiniJson::as_arr)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(MiniJson::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        specs_owned.push(OwnedSpec {
+            role,
+            kind,
+            expected_answer,
+            expected_unit,
+            require_tir,
+            forbidden_leaks,
+        });
+    }
+
+    let turns: Vec<DialogueTurnInput<'_>> = msg_owned
+        .iter()
+        .map(|(r, c)| DialogueTurnInput {
+            role: r.as_str(),
+            content: c.as_str(),
+        })
+        .collect();
+    let leak_refs: Vec<Vec<&str>> = specs_owned
+        .iter()
+        .map(|s| s.forbidden_leaks.iter().map(String::as_str).collect())
+        .collect();
+    let specs: Vec<TurnCheckSpec<'_>> = specs_owned
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| TurnCheckSpec {
+            role: s.role.as_str(),
+            kind: s.kind,
+            expected_answer: s.expected_answer.as_deref(),
+            expected_unit: s.expected_unit.as_deref(),
+            require_tir: s.require_tir,
+            forbidden_leaks: &leak_refs[idx],
+        })
+        .collect();
+
+    let mut budget = Budget::default_native();
+    let mut report = verify_dialogue(&turns, &specs, &mut budget);
+
+    // Live stateful TirSession re-execution over every <c>...</c><r>...</r> pair
+    if report.verified && report.tir_blocks_total > 0 {
+        let mut sess = TirSession::new();
+        for (idx, (role, content)) in msg_owned.iter().enumerate() {
+            if !role.trim().eq_ignore_ascii_case("assistant") {
+                continue;
+            }
+            let Some(pairs) = extract_tir_pairs(content) else {
+                continue;
+            };
+            for (cmd, claimed_r) in pairs {
+                let live = sess.exec(&cmd);
+                let live_ok = live
+                    .strip_prefix("<r>")
+                    .and_then(|s| s.strip_suffix("</r>"))
+                    .is_some_and(|actual| {
+                        compact_ws_lower(actual) == compact_ws_lower(&claimed_r)
+                            || is_equiv_str(actual, &claimed_r, &mut budget).equivalent
+                            || is_equiv_qty_str(
+                                actual,
+                                &claimed_r,
+                                QtyTolerance::stem_default(),
+                                &mut budget,
+                            )
+                            .equivalent
+                    });
+                if !live_ok {
+                    report.verified = false;
+                    report.reject_reason = Some("BadTir");
+                    report.failed_turn = Some(idx);
+                    if let Some(tr) = report.turns.get_mut(idx) {
+                        tr.passed = false;
+                        tr.reject_reason = Some("BadTir");
+                    }
+                    return report.to_json();
+                }
+            }
+        }
+    }
+
+    report.to_json()
 }
 
 #[cfg(test)]

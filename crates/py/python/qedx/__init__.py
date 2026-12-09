@@ -198,6 +198,28 @@ _LIB.qedx_score_proof_chain_tcb_json.restype = ctypes.c_void_p
 _LIB.qedx_eval_ball_json.argtypes = [ctypes.c_char_p]
 _LIB.qedx_eval_ball_json.restype = ctypes.c_void_p
 
+_LIB.qedx_generate_dialogues_jsonl.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+    ctypes.c_uint64,
+    ctypes.c_char_p,
+    ctypes.c_bool,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_dialogues_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_generate_level_exam_jsonl.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+    ctypes.c_uint64,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_level_exam_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_verify_dialogue_json.argtypes = [ctypes.c_char_p]
+_LIB.qedx_verify_dialogue_json.restype = ctypes.c_void_p
+
 _LIB.qedx_generate_stream_json.argtypes = [
     ctypes.c_char_p,
     ctypes.c_uint64,
@@ -599,6 +621,72 @@ def eval_ball(expr: str) -> dict[str, Any]:
     if not res.get("ok", False):
         raise ValueError(res.get("error", "eval_ball failed"))
     return res
+
+
+def render_chatml(messages: list[dict[str, str]]) -> str:
+    """Format a multi-turn message list into standard ChatML text."""
+    parts = []
+    for m in messages:
+        parts.append(f"<|im_start|>{m['role']}\n{m['content'].strip()}<|im_end|>")
+    return "\n".join(parts)
+
+
+def generate_dialogues(
+    level: str = "L0",
+    count: int = 64,
+    seed: int = 42,
+    trace_mode: str = "mixed",
+    include_replay: bool = True,
+    families: list[str] | None = None,
+    fmt: str = "jsonl",
+) -> list[dict[str, Any]] | list[str]:
+    """Generate prerequisite-ordered multi-turn verified STEM dialogues (`L0..L6`)."""
+    fams_csv = ",".join(str(f).strip() for f in (families or []) if str(f).strip())
+    raw = _take_c_str(
+        _LIB.qedx_generate_dialogues_jsonl(
+            level.encode("utf-8"),
+            int(count),
+            int(seed),
+            trace_mode.encode("utf-8"),
+            bool(include_replay),
+            fams_csv.encode("utf-8"),
+        )
+    )
+    items = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    if fmt.lower() == "chatml":
+        return [render_chatml(it["messages"]) for it in items]
+    return items
+
+
+def generate_level_exam(
+    level: str = "L0",
+    count: int = 200,
+    seed: int = 99991,
+    trace_mode: str = "mixed",
+    exclude_prompt_fps: list[int] | set[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Generate a held-out single-turn promotion exam strictly scoped to `level`."""
+    csv = ",".join(str(int(fp)) for fp in (exclude_prompt_fps or []))
+    raw = _take_c_str(
+        _LIB.qedx_generate_level_exam_jsonl(
+            level.encode("utf-8"),
+            int(count),
+            int(seed),
+            trace_mode.encode("utf-8"),
+            csv.encode("utf-8"),
+        )
+    )
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def verify_dialogue(
+    messages: list[dict[str, Any]],
+    skeleton: dict[str, Any] | list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Verify every turn of a multi-turn STEM dialogue (equivalence, anti-leak Socratic hint, live TIR)."""
+    turn_specs = skeleton["turn_specs"] if isinstance(skeleton, dict) else list(skeleton)
+    payload = json.dumps({"messages": messages, "turn_specs": turn_specs})
+    return json.loads(_take_c_str(_LIB.qedx_verify_dialogue_json(payload.encode("utf-8"))))
 
 
 from .mastery import MasteryExamSession  # noqa: E402, F401

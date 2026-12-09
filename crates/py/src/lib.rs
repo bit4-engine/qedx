@@ -692,6 +692,67 @@ pub unsafe extern "C" fn qedx_eval_ball_json(expr: *const c_char) -> *mut c_char
 }
 
 /// # Safety
+/// `level`, `trace_mode`, and `families_csv` must be valid NUL-terminated UTF-8 C strings (`families_csv` nullable).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_dialogues_jsonl(
+    level: *const c_char,
+    count: usize,
+    seed: u64,
+    trace_mode: *const c_char,
+    include_replay: bool,
+    families_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let lvl = unsafe { cstr_to_str(level) }.unwrap_or("L0");
+        let tm = unsafe { cstr_to_str(trace_mode) }.unwrap_or("mixed");
+        let fams = unsafe { cstr_to_str(families_csv) }.unwrap_or("");
+        into_c_ptr(api::generate_dialogues_jsonl(
+            lvl,
+            count,
+            seed,
+            tm,
+            include_replay,
+            fams,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `level`, `trace_mode`, and `exclude_fps_csv` must be valid NUL-terminated UTF-8 C strings (`exclude_fps_csv` nullable).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_level_exam_jsonl(
+    level: *const c_char,
+    count: usize,
+    eval_seed: u64,
+    trace_mode: *const c_char,
+    exclude_fps_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let lvl = unsafe { cstr_to_str(level) }.unwrap_or("L0");
+        let tm = unsafe { cstr_to_str(trace_mode) }.unwrap_or("mixed");
+        let exc = unsafe { cstr_to_str(exclude_fps_csv) }.unwrap_or("");
+        into_c_ptr(api::generate_level_exam_jsonl(
+            lvl, count, eval_seed, tm, exc,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `payload_json` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_verify_dialogue_json(payload_json: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(p_s) = (unsafe { cstr_to_str(payload_json) }) else {
+            return into_c_ptr(String::from("{\"verified\":false,\"reject_reason\":\"InvalidUtf8\",\"failed_turn\":0,\"answer_leaked\":false,\"tir_blocks_total\":0,\"turns\":[]}"));
+        };
+        into_c_ptr(api::verify_dialogue_json(p_s))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"verified\":false,\"reject_reason\":\"Panic\",\"failed_turn\":0,\"answer_leaked\":false,\"tir_blocks_total\":0,\"turns\":[]}")))
+}
+
+/// # Safety
 /// `ptr` must have been allocated by `qedx_*` and not previously freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_free_str(ptr: *mut c_char) {
