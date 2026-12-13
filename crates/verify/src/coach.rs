@@ -1,10 +1,12 @@
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use qedx_core::Budget;
 
 use crate::equiv::{QtyTolerance, is_equiv_qty_str, is_equiv_str, strip_answer_wrappers};
 use crate::prm::{PrmErrorKind, score_chem_reaction_step, score_math_steps_grounded};
+use crate::prose::extract_all_math_from_step;
 
 #[derive(Debug, Clone)]
 pub struct CoachInput<'a> {
@@ -152,13 +154,23 @@ pub fn check_answer_leak(text: &str, reference_answer: &str, budget: &mut Budget
     let candidates = [ref_clean, ref_val];
 
     let text_compact = compact_ascii_lower(text);
+    let text_mul_norm = normalize_implicit_mul_compact(text);
+    let extracted_spans = extract_all_math_from_step(text, budget);
     for cand in candidates {
         let cand_compact = compact_ascii_lower(cand);
+        let cand_mul_norm = normalize_implicit_mul_compact(cand);
         if cand_compact.is_empty() {
             continue;
         }
-        if cand_compact.len() >= 3 && text_compact.contains(&cand_compact) {
+        if (cand_compact.len() >= 3 && text_compact.contains(&cand_compact))
+            || (cand_mul_norm.len() >= 3 && text_mul_norm.contains(&cand_mul_norm))
+        {
             return true;
+        }
+        for span in &extracted_spans {
+            if is_equiv_str(span, cand, budget).equivalent {
+                return true;
+            }
         }
         // Token-by-token check (keep decimal dots like 0.375 intact, trim trailing sentence punctuation)
         for raw_tok in text.split(|c: char| {
@@ -184,6 +196,29 @@ pub fn check_answer_leak(text: &str, reference_answer: &str, budget: &mut Budget
     }
 
     false
+}
+
+fn normalize_implicit_mul_compact(s: &str) -> String {
+    let mut no_ws = Vec::with_capacity(s.len());
+    for b in s.bytes() {
+        if !b.is_ascii_whitespace() {
+            no_ws.push(b.to_ascii_lowercase());
+        }
+    }
+    let mut out = String::with_capacity(no_ws.len() + 8);
+    for i in 0..no_ws.len() {
+        let cur = no_ws[i];
+        if i > 0 {
+            let prev = no_ws[i - 1];
+            let need_mul = (prev.is_ascii_digit() && cur.is_ascii_alphabetic() && cur != b'e')
+                || (prev == b')' && (cur == b'(' || cur.is_ascii_alphabetic() || cur.is_ascii_digit()));
+            if need_mul {
+                out.push('*');
+            }
+        }
+        out.push(cur as char);
+    }
+    out
 }
 
 fn check_outcome_ok(
@@ -417,6 +452,22 @@ fn detect_tir_coaching(
     let fam = input.family.unwrap_or("").to_ascii_lowercase();
     let dom = input.domain.unwrap_or("").to_ascii_lowercase();
     let prompt = input.problem_prompt.to_ascii_lowercase();
+
+    if matches!(
+        prm_kind,
+        Some(PrmErrorKind::AnswerMismatch) | Some(PrmErrorKind::AlgebraicMismatch)
+    ) && !input.steps.iter().any(|s| s.contains("<err"))
+    {
+        return Some((
+            if prm_kind == Some(PrmErrorKind::AnswerMismatch) {
+                "AnswerMismatch"
+            } else {
+                "AlgebraicMismatch"
+            },
+            String::from("CAS command executed, but arguments or final answer mismatched."),
+            String::from("Recheck CAS function arguments against the prompt and copy the exact verified <r> result into your final boxed answer."),
+        ));
+    }
 
     let (kind, tip) = if prm_kind == Some(PrmErrorKind::UnitMismatch)
         || fam == "adv_tir_recovery"

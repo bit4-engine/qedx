@@ -91,6 +91,9 @@ class MasteryExamSession:
         equiv_fn: Callable[[str, str], bool] | None = None,
         equiv_qty_fn: Callable[..., bool] | None = None,
         fingerprint_fn: Callable[[str], int] | None = None,
+        score_prm_fn: Callable[..., dict[str, Any]] | None = None,
+        min_distill_prm: float | None = None,
+        retry_coaching_on_fail: bool = False,
     ) -> None:
         if not (5 <= drill_count <= 10):
             raise ValueError(f"drill_count must be in 5..=10, got {drill_count}")
@@ -104,6 +107,9 @@ class MasteryExamSession:
         self._equiv_fn = equiv_fn or qedx.is_equiv
         self._equiv_qty_fn = equiv_qty_fn or qedx.is_equiv_qty
         self._fingerprint_fn = fingerprint_fn or qedx.prompt_fingerprint
+        self._score_prm_fn = score_prm_fn or qedx.score_prm
+        self.min_distill_prm = min_distill_prm
+        self.retry_coaching_on_fail = retry_coaching_on_fail
 
         self.initial_problem = dict(problem)
         self.drill_count = drill_count
@@ -202,6 +208,55 @@ class MasteryExamSession:
             }
         )
 
+    def _check_reasoning_ok(
+        self,
+        prob: dict[str, Any],
+        clean_resp: str,
+        step_list: list[str],
+        reference: str,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        has_tir = "<c>" in clean_resp or "<r>" in clean_resp
+        if has_tir:
+            rep = self._score_prm_fn(
+                [clean_resp],
+                problem=prob.get("prompt"),
+                reference=reference,
+            )
+            thresh = self.min_distill_prm if self.min_distill_prm is not None else 0.70
+            score = float(rep.get("overall_score", rep.get("mean_prm", 0.0)))
+            ok = rep.get("first_error_step") is None and score >= thresh
+            return ok, rep
+
+        if self.min_distill_prm is None and sum(1 for s in step_list if "=" in s) < 2:
+            return True, None
+
+        rep = self._score_prm_fn(
+            step_list,
+            problem=prob.get("prompt"),
+            reference=reference,
+        )
+        first_err = rep.get("first_error_step")
+        score = float(rep.get("overall_score", rep.get("mean_prm", 0.0)))
+        if self.min_distill_prm is not None:
+            return (first_err is None and score >= self.min_distill_prm), rep
+
+        bad_kinds = {
+            "AlgebraicMismatch",
+            "ExtraneousRoot",
+            "ToolSyntaxError",
+            "ToolResultMismatch",
+            "InvalidIdentity",
+            "SignError",
+            "DomainDropped",
+        }
+        if first_err is not None:
+            steps_scores = rep.get("steps") or rep.get("step_scores") or []
+            if isinstance(first_err, int) and 0 <= first_err < len(steps_scores):
+                ek = str(steps_scores[first_err].get("error_kind", ""))
+                if ek in bad_kinds:
+                    return False, rep
+        return True, rep
+
     def submit(
         self,
         response: str,
@@ -268,11 +323,13 @@ class MasteryExamSession:
                     else REWARD_COACH_ROUND2_PASS
                 )
                 rew = self._add_reward(base_rew)
-                self._record_distill(
-                    prob,
-                    clean_resp,
-                    source=f"coach_distill_round_{self.remediation_rounds_used}",
-                )
+                reasoning_ok, _ = self._check_reasoning_ok(prob, clean_resp, step_list, ref)
+                if reasoning_ok:
+                    self._record_distill(
+                        prob,
+                        clean_resp,
+                        source=f"coach_distill_round_{self.remediation_rounds_used}",
+                    )
                 self._last_coach = None
                 self._spawn_drill_wave(prob)
                 ev = {
@@ -282,11 +339,35 @@ class MasteryExamSession:
                     "total_reward": self.total_reward,
                     "state": self.state,
                     "coach": None,
+                    "distill_accepted": reasoning_ok,
                 }
                 self.events.append(ev)
                 return ev
 
             rew = self._add_reward(REWARD_COACH_FAIL)
+            if self.retry_coaching_on_fail and self.remediation_rounds_used < self.max_remediation_rounds:
+                self.remediation_rounds_used += 1
+                coach = self._coach_fn(
+                    str(prob.get("prompt", "")),
+                    ref,
+                    cand or clean_resp,
+                    steps=step_list,
+                    family=fam,
+                    domain=dom,
+                )
+                self._last_coach = coach
+                self.state = "COACHING"
+                ev = {
+                    "phase": f"COACHING_R{self.remediation_rounds_used}",
+                    "correct": False,
+                    "reward": rew,
+                    "total_reward": self.total_reward,
+                    "state": self.state,
+                    "coach": coach,
+                }
+                self.events.append(ev)
+                return ev
+
             self.state = "DONE"
             self.passed_mastery = False
             ev = {
@@ -308,7 +389,9 @@ class MasteryExamSession:
             rew = self._add_reward(desired)
             self.drill_bonus_earned = round(self.drill_bonus_earned + rew, 6)
             self.drills_passed += 1
-            self._record_distill(prob, clean_resp, source="drill_pass")
+            reasoning_ok, _ = self._check_reasoning_ok(prob, clean_resp, step_list, ref)
+            if reasoning_ok:
+                self._record_distill(prob, clean_resp, source="drill_pass")
 
             if self._drill_queue:
                 self._active_problem = self._drill_queue.pop(0)
@@ -324,6 +407,7 @@ class MasteryExamSession:
                 "total_reward": self.total_reward,
                 "state": self.state,
                 "coach": None,
+                "distill_accepted": reasoning_ok,
             }
             self.events.append(ev)
             return ev

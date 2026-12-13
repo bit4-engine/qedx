@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use qedx_core::{
     Budget, ConstKind, ExactRat, ExprArena, ExprId, ExprNode, QedxError, SymId, UniPoly,
-    simplify, simplify_identities,
+    simplify, simplify_identities, substitute,
 };
 use qedx_parse::{ParseMode, parse_expr};
 use qedx_units::{convert_rat, lookup_unit};
@@ -289,8 +289,8 @@ pub fn is_equiv_str_with_options(
     seed: u64,
     budget: &mut Budget,
 ) -> EquivResult {
-    let a_owned = clean_answer_str(lhs);
-    let b_owned = clean_answer_str(rhs);
+    let a_owned = clean_answer_str(lhs, budget);
+    let b_owned = clean_answer_str(rhs, budget);
     let a_clean = a_owned.as_str();
     let b_clean = b_owned.as_str();
 
@@ -321,7 +321,7 @@ pub fn is_equiv_str_with_options(
         {
             return compare_structured_sets(&a_set, &b_set, mode, seed, budget);
         }
-        return compare_solution_sets(&a_set, &b_set, budget);
+        return compare_solution_sets(&a_set, &b_set, mode, seed, budget);
     }
 
     // 6. Vectors, matrices, intervals, and coordinate tuples (with optional trailing unit)
@@ -399,7 +399,7 @@ fn collect_ast_constants(arena: &ExprArena, id: ExprId, out: &mut Vec<ExactRat>)
     }
 }
 
-fn collect_ast_boundary_probes(
+pub(crate) fn collect_ast_boundary_probes(
     arena: &ExprArena,
     a: ExprId,
     b: ExprId,
@@ -408,34 +408,36 @@ fn collect_ast_boundary_probes(
     let mut consts = Vec::new();
     collect_ast_constants(arena, a, &mut consts);
     collect_ast_constants(arena, b, &mut consts);
-    let offset = ExactRat::Small(7, 3);
+    let offsets = [ExactRat::Small(7, 3), ExactRat::Small(17, 3)];
     let mut out = Vec::new();
     for c in consts {
-        if let Ok(hi) = c.add(&offset, budget)
-            && !hi.is_zero()
-            && !out.contains(&hi)
-        {
-            out.push(hi);
-        }
-        if let Ok(lo) = c.sub(&offset, budget)
-            && !lo.is_zero()
-            && !out.contains(&lo)
-        {
-            out.push(lo);
-        }
-        if let Ok(neg_c) = c.neg(budget)
-            && let Ok(opp) = neg_c.add(&offset, budget)
-            && !opp.is_zero()
-            && !out.contains(&opp)
-        {
-            out.push(opp);
+        for offset in &offsets {
+            if let Ok(hi) = c.add(offset, budget)
+                && !hi.is_zero()
+                && !out.contains(&hi)
+            {
+                out.push(hi);
+            }
+            if let Ok(lo) = c.sub(offset, budget)
+                && !lo.is_zero()
+                && !out.contains(&lo)
+            {
+                out.push(lo);
+            }
+            if let Ok(neg_c) = c.neg(budget)
+                && let Ok(opp) = neg_c.add(offset, budget)
+                && !opp.is_zero()
+                && !out.contains(&opp)
+            {
+                out.push(opp);
+            }
         }
     }
     out
 }
 
 fn check_denominator_poles(
-    arena: &ExprArena,
+    arena: &mut ExprArena,
     a: ExprId,
     b: ExprId,
     budget: &mut Budget,
@@ -456,42 +458,112 @@ fn check_denominator_poles(
 
     for denom in denoms {
         let vars = arena.free_vars(denom);
-        if vars.len() != 1 {
+        if vars.is_empty() {
             continue;
         }
-        let var = vars[0];
-        let Ok(Some(poly)) = UniPoly::from_expr(arena, denom, var, budget) else {
+        if vars.len() == 1 {
+            let var = vars[0];
+            if let Some(pole_err) =
+                check_univariate_denom_poles(arena, a, b, denom, var, &all_vars, &[], budget)
+            {
+                return Some(pole_err);
+            }
             continue;
-        };
-        let Ok(fact) = poly.factor_over_q(budget) else {
-            continue;
-        };
-        for (factor, _) in fact.factors {
-            if factor.degree() == 1 {
-                let c0 = &factor.coeffs[0];
-                let c1 = &factor.coeffs[1];
-                if !c1.is_zero()
-                    && let Ok(neg_c0) = c0.neg(budget)
-                    && let Ok(root) = neg_c0.div(c1, budget)
-                {
-                    let env: Vec<(SymId, ExactRat)> = all_vars
-                        .iter()
-                        .map(|&v| {
-                            if v == var {
-                                (v, root.clone())
-                            } else {
-                                (v, ExactRat::Small(11, 3))
-                            }
-                        })
-                        .collect();
-                    let def_a = is_defined_at(arena, a, &env, budget);
-                    let def_b = is_defined_at(arena, b, &env, budget);
-                    if def_a != def_b {
-                        return Some(EquivResult::no(
-                            "domain_pole",
-                            format!("domain mismatch at pole {} = {}", arena.sym_name(var), root),
-                        ));
+        }
+
+        // Multivariate denominator: substitute deterministic rational values for other variables,
+        // factor in each remaining variable `vars[v_idx]`, and verify domain agreement at roots.
+        let mut tuple_offsets = [0usize, 3, 7];
+        for v_idx in 0..vars.len().min(3) {
+            let var = vars[v_idx];
+            for &offset in &tuple_offsets {
+                let mut sub_denom = denom;
+                let mut fixed: Vec<(SymId, ExactRat)> = Vec::with_capacity(all_vars.len());
+                let mut sub_ok = true;
+                let mut pi = 0usize;
+                for &ov in &all_vars {
+                    if ov == var {
+                        continue;
                     }
+                    let (n, d) = PROBE_VALUES[(offset + pi * 5) % PROBE_VALUES.len()];
+                    let rat = ExactRat::Small(n, d);
+                    fixed.push((ov, rat.clone()));
+                    if vars.contains(&ov) {
+                        match arena.rat(rat, budget).and_then(|repl| substitute(arena, sub_denom, ov, repl, budget)) {
+                            Ok(next) => sub_denom = next,
+                            Err(_) => {
+                                sub_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    pi += 1;
+                }
+                if sub_ok
+                    && let Some(pole_err) = check_univariate_denom_poles(
+                        arena,
+                        a,
+                        b,
+                        sub_denom,
+                        var,
+                        &all_vars,
+                        &fixed,
+                        budget,
+                    )
+                {
+                    return Some(pole_err);
+                }
+            }
+            tuple_offsets[0] += 1;
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_univariate_denom_poles(
+    arena: &ExprArena,
+    a: ExprId,
+    b: ExprId,
+    denom_expr: ExprId,
+    var: SymId,
+    all_vars: &[SymId],
+    fixed_other: &[(SymId, ExactRat)],
+    budget: &mut Budget,
+) -> Option<EquivResult> {
+    let Ok(Some(poly)) = UniPoly::from_expr(arena, denom_expr, var, budget) else {
+        return None;
+    };
+    let Ok(fact) = poly.factor_over_q(budget) else {
+        return None;
+    };
+    for (factor, _) in fact.factors {
+        if factor.degree() == 1 {
+            let c0 = &factor.coeffs[0];
+            let c1 = &factor.coeffs[1];
+            if !c1.is_zero()
+                && let Ok(neg_c0) = c0.neg(budget)
+                && let Ok(root) = neg_c0.div(c1, budget)
+            {
+                let env: Vec<(SymId, ExactRat)> = all_vars
+                    .iter()
+                    .map(|&v| {
+                        if v == var {
+                            (v, root.clone())
+                        } else if let Some((_, r)) = fixed_other.iter().find(|(ov, _)| *ov == v) {
+                            (v, r.clone())
+                        } else {
+                            (v, ExactRat::Small(11, 3))
+                        }
+                    })
+                    .collect();
+                let def_a = is_defined_at(arena, a, &env, budget);
+                let def_b = is_defined_at(arena, b, &env, budget);
+                if def_a != def_b {
+                    return Some(EquivResult::no(
+                        "domain_pole",
+                        format!("domain mismatch at pole {} = {}", arena.sym_name(var), root),
+                    ));
                 }
             }
         }
@@ -499,7 +571,7 @@ fn check_denominator_poles(
     None
 }
 
-fn collect_denominators(arena: &ExprArena, id: ExprId, out: &mut Vec<ExprId>) {
+pub(crate) fn collect_denominators(arena: &ExprArena, id: ExprId, out: &mut Vec<ExprId>) {
     match arena.node(id) {
         ExprNode::Pow(base, exp) => {
             if let ExprNode::Rat(r) = arena.node(*exp)
@@ -525,7 +597,7 @@ fn collect_denominators(arena: &ExprArena, id: ExprId, out: &mut Vec<ExprId>) {
     }
 }
 
-fn is_defined_at(
+pub(crate) fn is_defined_at(
     arena: &ExprArena,
     id: ExprId,
     env: &[(SymId, ExactRat)],
@@ -545,8 +617,8 @@ pub fn is_equiv_qty_str(
     tol: QtyTolerance,
     budget: &mut Budget,
 ) -> EquivResult {
-    let a_owned = clean_answer_str(lhs);
-    let b_owned = clean_answer_str(rhs);
+    let a_owned = clean_answer_str(lhs, budget);
+    let b_owned = clean_answer_str(rhs, budget);
     let (a_val_s, a_unit_s) = split_value_and_unit(&a_owned);
     let (b_val_s, b_unit_s) = split_value_and_unit(&b_owned);
 
@@ -691,12 +763,40 @@ fn split_solution_set(s: &str) -> Option<Vec<&str>> {
     None
 }
 
-fn clean_answer_str(s: &str) -> String {
+fn clean_answer_str(s: &str, budget: &mut Budget) -> String {
     let stripped = strip_answer_wrappers(s);
-    strip_parenthetical_approx(stripped)
+    strip_parenthetical_approx(stripped, budget)
 }
 
-fn strip_parenthetical_approx(s: &str) -> String {
+fn parenthetical_matches_primary(
+    primary: &str,
+    paren_val: &str,
+    rel_tol: f64,
+    budget: &mut Budget,
+) -> bool {
+    let p = primary.trim();
+    let v = paren_val.trim();
+    if p.is_empty() || v.is_empty() {
+        return false;
+    }
+    let mut arena = ExprArena::new();
+    let Ok(id_p) = parse_expr(p, ParseMode::Lenient, &mut arena, budget) else {
+        return false;
+    };
+    let Ok(id_v) = parse_expr(v, ParseMode::Lenient, &mut arena, budget) else {
+        return false;
+    };
+    if is_equiv_expr_with_options(&mut arena, id_p, id_v, EquivMode::AlgebraicGeneric, 0, budget).equivalent {
+        return true;
+    }
+    if let (Some(fp), Some(fv)) = (eval_f64_strict(&arena, id_p, &[]), eval_f64_strict(&arena, id_v, &[])) {
+        let bound = 1e-6_f64.max(rel_tol * fp.abs().max(fv.abs()));
+        return (fp - fv).abs() <= bound;
+    }
+    false
+}
+
+fn strip_parenthetical_approx(s: &str, budget: &mut Budget) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0usize;
@@ -706,17 +806,35 @@ fn strip_parenthetical_approx(s: &str) -> String {
         {
             let inner = s[i + 1..end].trim();
             let lower = inner.to_ascii_lowercase();
-            let is_approx = inner.starts_with('=')
-                || inner.starts_with('~')
-                || inner.starts_with('≈')
-                || lower == "exact"
-                || lower.starts_with("exact ")
-                || lower.starts_with("exact:")
-                || lower == "approx"
-                || lower.starts_with("approx ")
-                || lower.starts_with("approx:")
-                || lower.starts_with("approx.");
-            if is_approx {
+            let strip_pure_label = lower == "exact" || lower == "approx";
+            let approx_val_and_tol: Option<(&str, f64)> = if let Some(rest) = inner.strip_prefix('=') {
+                Some((rest.trim(), 1e-4))
+            } else if let Some(rest) = inner.strip_prefix('~').or_else(|| inner.strip_prefix('≈')) {
+                Some((rest.trim(), 1e-2))
+            } else if let Some(rest) = lower
+                .strip_prefix("approx:")
+                .or_else(|| lower.strip_prefix("approx."))
+                .or_else(|| lower.strip_prefix("approx "))
+            {
+                let offset = inner.len() - rest.len();
+                Some((inner[offset..].trim(), 1e-2))
+            } else if let Some(rest) = lower.strip_prefix("exact:").or_else(|| lower.strip_prefix("exact ")) {
+                let offset = inner.len() - rest.len();
+                Some((inner[offset..].trim(), 1e-6))
+            } else {
+                None
+            };
+
+            let should_strip = if strip_pure_label {
+                true
+            } else if let Some((pval, rtol)) = approx_val_and_tol {
+                let preceded_by_ws = i == 0 || out.ends_with(char::is_whitespace);
+                preceded_by_ws && parenthetical_matches_primary(&out, pval, rtol, budget)
+            } else {
+                false
+            };
+
+            if should_strip {
                 let tail_has_space = bytes
                     .get(end + 1)
                     .is_some_and(|b| b.is_ascii_whitespace());
@@ -1331,7 +1449,13 @@ fn normalize_verdict_text(s: &str) -> String {
     out
 }
 
-fn compare_solution_sets(a: &[&str], b: &[&str], budget: &mut Budget) -> EquivResult {
+fn compare_solution_sets(
+    a: &[&str],
+    b: &[&str],
+    mode: EquivMode,
+    seed: u64,
+    budget: &mut Budget,
+) -> EquivResult {
     let mut arena = ExprArena::new();
     let mut a_ids = Vec::with_capacity(a.len());
     let mut b_ids = Vec::with_capacity(b.len());
@@ -1349,15 +1473,37 @@ fn compare_solution_sets(a: &[&str], b: &[&str], budget: &mut Budget) -> EquivRe
         }
     }
 
+    if a_ids.len() != b_ids.len() {
+        return EquivResult::no(
+            "solution_set",
+            format!("solution set cardinality mismatch: {} vs {}", a_ids.len(), b_ids.len()),
+        );
+    }
+
+    for (set_name, ids) in [("LHS", &a_ids), ("RHS", &b_ids)] {
+        for i in 0..ids.len() {
+            for j in i + 1..ids.len() {
+                if is_equiv_expr_with_options(&mut arena, ids[i], ids[j], mode, seed, budget)
+                    .equivalent
+                {
+                    return EquivResult::no(
+                        "solution_set",
+                        format!("{set_name} solution set contains duplicate elements"),
+                    );
+                }
+            }
+        }
+    }
+
     let all_a_in_b = a_ids.iter().all(|&ai| {
         b_ids
             .iter()
-            .any(|&bi| is_equiv_expr(&mut arena, ai, bi, budget).equivalent)
+            .any(|&bi| is_equiv_expr_with_options(&mut arena, ai, bi, mode, seed, budget).equivalent)
     });
     let all_b_in_a = b_ids.iter().all(|&bi| {
         a_ids
             .iter()
-            .any(|&ai| is_equiv_expr(&mut arena, ai, bi, budget).equivalent)
+            .any(|&ai| is_equiv_expr_with_options(&mut arena, ai, bi, mode, seed, budget).equivalent)
     });
 
     if all_a_in_b && all_b_in_a {

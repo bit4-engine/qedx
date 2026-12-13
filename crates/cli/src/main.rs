@@ -947,9 +947,10 @@ fn run_filter(args: &[String]) {
                 prose_steps_mode = match args.get(i).map(String::as_str) {
                     Some("strict") => ProseStepsMode::Strict,
                     Some("extract") => ProseStepsMode::Extract,
+                    Some("extract-strict") | Some("extract_strict") => ProseStepsMode::ExtractStrict,
                     Some("skip") => ProseStepsMode::Skip,
                     _ => {
-                        eprintln!("--prose-steps must be extract, strict, or skip");
+                        eprintln!("--prose-steps must be extract, extract-strict, strict, or skip");
                         process::exit(2);
                     }
                 };

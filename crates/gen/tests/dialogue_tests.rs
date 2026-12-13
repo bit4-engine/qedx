@@ -7,7 +7,8 @@ use qedx_gen::{
 };
 use qedx_verify::{DialogueTurnInput, TurnCheckSpec, verify_dialogue};
 
-fn verify_dialogue_sample(d: &qedx_gen::DialogueSample, budget: &mut Budget) {
+fn verify_dialogue_sample(d: &qedx_gen::DialogueSample) {
+    let mut budget = Budget::default_native();
     let turns: Vec<DialogueTurnInput<'_>> = d
         .messages
         .iter()
@@ -37,7 +38,7 @@ fn verify_dialogue_sample(d: &qedx_gen::DialogueSample, budget: &mut Budget) {
         })
         .collect();
 
-    let rep = verify_dialogue(&turns, &specs, budget);
+    let rep = verify_dialogue(&turns, &specs, &mut budget);
     assert!(
         rep.verified,
         "dialogue id={} level={} arc={} family={} failed verify_dialogue: {}\nJSON: {}",
@@ -52,7 +53,6 @@ fn verify_dialogue_sample(d: &qedx_gen::DialogueSample, budget: &mut Budget) {
 
 #[test]
 fn all_seven_levels_respect_prerequisites_replay_and_verify() {
-    let mut budget = Budget::default_native();
     let l0_allowed: HashSet<&str> = DialogueLevel::L0.families().iter().copied().collect();
     let l1_allowed: HashSet<&str> = DialogueLevel::L1.families().iter().copied().collect();
 
@@ -70,7 +70,7 @@ fn all_seven_levels_respect_prerequisites_replay_and_verify() {
         let mut replay_count = 0usize;
         let mut arcs_seen = HashSet::new();
         for d in &batch {
-            verify_dialogue_sample(d, &mut budget);
+            verify_dialogue_sample(d);
             if d.is_replay {
                 replay_count += 1;
                 assert!(d.level < lvl, "replay item level {:?} must be < {:?}", d.level, lvl);

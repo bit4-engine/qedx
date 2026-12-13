@@ -15,11 +15,19 @@ use qedx_gen::{
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_verify::{
     CoachInput, DialogueTurnInput, EquivMode, PrmErrorKind, PrmReport, QtyTolerance,
-    TurnCheckSpec, TurnKind, diagnose_and_coach, extract_tir_pairs, is_equiv_qty_str,
-    is_equiv_str, is_equiv_str_with_options, score_math_steps, score_math_steps_grounded,
-    score_proof_chain_tcb, verify_dialogue,
+    TirExecutor, TurnCheckSpec, TurnKind, diagnose_and_coach, is_equiv_qty_str, is_equiv_str,
+    is_equiv_str_with_options, score_math_steps_grounded_with_tir, score_proof_chain_tcb,
+    verify_dialogue_with_tir,
 };
 use qedx_wasm::TirSession;
+
+struct LiveTirAdapter(TirSession);
+
+impl TirExecutor for LiveTirAdapter {
+    fn exec_tir(&mut self, cmd: &str) -> String {
+        self.0.exec(cmd)
+    }
+}
 
 pub fn is_equiv(lhs: &str, rhs: &str) -> bool {
     let mut budget = Budget::default_native();
@@ -78,7 +86,8 @@ fn format_prm_report_json(report: &PrmReport) -> String {
 
 pub fn score_prm_json(steps: &[&str]) -> String {
     let mut budget = Budget::default_native();
-    let report = score_math_steps(steps, &mut budget);
+    let mut adapter = LiveTirAdapter(TirSession::new());
+    let report = score_math_steps_grounded_with_tir(steps, None, None, Some(&mut adapter), &mut budget);
     format_prm_report_json(&report)
 }
 
@@ -88,7 +97,9 @@ pub fn score_prm_grounded_json(
     reference: Option<&str>,
 ) -> String {
     let mut budget = Budget::default_native();
-    let report = score_math_steps_grounded(steps, problem, reference, &mut budget);
+    let mut adapter = LiveTirAdapter(TirSession::new());
+    let report =
+        score_math_steps_grounded_with_tir(steps, problem, reference, Some(&mut adapter), &mut budget);
     format_prm_report_json(&report)
 }
 
@@ -396,6 +407,7 @@ pub fn filter_dataset_json(
 ) -> Result<String, String> {
     let pmode = match prose_steps_mode.trim().to_ascii_lowercase().as_str() {
         "strict" => ProseStepsMode::Strict,
+        "extract-strict" | "extract_strict" => ProseStepsMode::ExtractStrict,
         "skip" => ProseStepsMode::Skip,
         _ => ProseStepsMode::Extract,
     };
@@ -999,13 +1011,6 @@ impl<'a> JsonCursor<'a> {
     }
 }
 
-fn compact_ws_lower(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
 pub fn verify_dialogue_json(payload_json: &str) -> String {
     let mut cur = JsonCursor {
         s: payload_json.as_bytes(),
@@ -1117,49 +1122,33 @@ pub fn verify_dialogue_json(payload_json: &str) -> String {
         })
         .collect();
 
+    let source_owned: Option<Vec<String>> = root
+        .get("source_messages")
+        .or_else(|| root.get("skeleton_messages"))
+        .and_then(MiniJson::as_arr)
+        .map(|arr| {
+            arr.iter()
+                .map(|item| {
+                    item.get("content")
+                        .and_then(MiniJson::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .collect()
+        });
+    let source_refs: Option<Vec<&str>> = source_owned
+        .as_ref()
+        .map(|v| v.iter().map(String::as_str).collect());
+
     let mut budget = Budget::default_native();
-    let mut report = verify_dialogue(&turns, &specs, &mut budget);
-
-    // Live stateful TirSession re-execution over every <c>...</c><r>...</r> pair
-    if report.verified && report.tir_blocks_total > 0 {
-        let mut sess = TirSession::new();
-        for (idx, (role, content)) in msg_owned.iter().enumerate() {
-            if !role.trim().eq_ignore_ascii_case("assistant") {
-                continue;
-            }
-            let Some(pairs) = extract_tir_pairs(content) else {
-                continue;
-            };
-            for (cmd, claimed_r) in pairs {
-                let live = sess.exec(&cmd);
-                let live_ok = live
-                    .strip_prefix("<r>")
-                    .and_then(|s| s.strip_suffix("</r>"))
-                    .is_some_and(|actual| {
-                        compact_ws_lower(actual) == compact_ws_lower(&claimed_r)
-                            || is_equiv_str(actual, &claimed_r, &mut budget).equivalent
-                            || is_equiv_qty_str(
-                                actual,
-                                &claimed_r,
-                                QtyTolerance::stem_default(),
-                                &mut budget,
-                            )
-                            .equivalent
-                    });
-                if !live_ok {
-                    report.verified = false;
-                    report.reject_reason = Some("BadTir");
-                    report.failed_turn = Some(idx);
-                    if let Some(tr) = report.turns.get_mut(idx) {
-                        tr.passed = false;
-                        tr.reject_reason = Some("BadTir");
-                    }
-                    return report.to_json();
-                }
-            }
-        }
-    }
-
+    let mut adapter = LiveTirAdapter(TirSession::new());
+    let report = verify_dialogue_with_tir(
+        &turns,
+        &specs,
+        source_refs.as_deref(),
+        Some(&mut adapter),
+        &mut budget,
+    );
     report.to_json()
 }
 
@@ -1213,7 +1202,14 @@ mod tests {
             );
 
             let steps: Vec<&str> = s.response.lines().collect();
-            let prm = score_math_steps_grounded(&steps, Some(&s.prompt), Some(&s.final_answer), &mut budget);
+            let mut adapter = LiveTirAdapter(TirSession::new());
+            let prm = score_math_steps_grounded_with_tir(
+                &steps,
+                Some(&s.prompt),
+                Some(&s.final_answer),
+                Some(&mut adapter),
+                &mut budget,
+            );
             assert!(
                 prm.overall_score > 0.5,
                 "expected PRM > 0.5 for grad TIR sample ({}), got {}",

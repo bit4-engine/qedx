@@ -5,14 +5,23 @@ use alloc::vec::Vec;
 use qedx_chem::{BalancedReaction, verify_conservation};
 use qedx_core::{
     Budget, EquationSolution, ExactInt, ExactRat, ExprArena, ExprId, ExprNode, QuadMethod, RelOp,
-    SymId, solve_equation,
+    SymId, UnaryOp, simplify_identities, solve_equation, substitute,
 };
 use qedx_parse::{ParseMode, parse_expr};
 
 use crate::equiv::{
-    QtyTolerance, is_equiv_expr, is_equiv_qty_str, is_equiv_str, strip_answer_wrappers,
+    EquivMode, QtyTolerance, collect_ast_boundary_probes, collect_denominators, is_defined_at,
+    is_equiv_expr, is_equiv_expr_with_options, is_equiv_qty_str, is_equiv_str,
+    strip_answer_wrappers,
 };
-use crate::eval::{ExactEvalVal, PROBE_VALUES, eval_exact_rat, eval_f64_strict};
+use crate::eval::{ExactEvalVal, PROBE_VALUES, eval_exact_rat, eval_f64_strict, expand_bounded};
+use crate::prose::{extract_all_math_from_step, is_true_if_constant_eq};
+
+/// Callback trait allowing `qedx-verify` (which stays decoupled from `qedx-wasm`)
+/// to execute `<c>...</c>` commands sequentially inside a stateful `TirSession`.
+pub trait TirExecutor {
+    fn exec_tir(&mut self, cmd: &str) -> String;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrmErrorKind {
@@ -49,7 +58,69 @@ pub struct PrmReport {
 /// along `(soundness, progress, bridgeability)` and pinpoint `first_error_step`.
 pub fn score_math_steps(steps: &[&str], budget: &mut Budget) -> PrmReport {
     if steps.iter().any(|s| s.contains("<c>") || s.contains("</c>")) {
-        return score_tir_steps(steps, None, None, budget);
+        return score_tir_steps(steps, None, None, None, budget);
+    }
+
+    if steps.is_empty() {
+        return PrmReport {
+            step_scores: Vec::new(),
+            first_error_step: None,
+            overall_score: 0.0,
+        };
+    }
+
+    // Fast path: all steps parse cleanly as direct mathematical expressions/root-sets.
+    let all_direct_parse = steps.iter().all(|s| {
+        let mut a = ExprArena::new();
+        parse_expr(strip_answer_wrappers(s), ParseMode::Lenient, &mut a, budget).is_ok()
+            || parse_root_set(s, &mut a, budget).is_some()
+    });
+
+    if !all_direct_parse {
+        // Prose-aware CoT path: validate every constant equation and extract math transitions.
+        let mut extracted: Vec<(usize, String)> = Vec::new();
+        for (orig_idx, step) in steps.iter().enumerate() {
+            let parts = extract_all_math_from_step(step, budget);
+            for p in parts {
+                if !is_true_if_constant_eq(&p, budget) {
+                    return PrmReport {
+                        step_scores: alloc::vec![StepScore {
+                            step_index: orig_idx,
+                            soundness: 0.0,
+                            progress: 0.0,
+                            bridgeability: 0.0,
+                            error_kind: PrmErrorKind::AlgebraicMismatch,
+                            note: format!("false mathematical equality in prose step: {p}"),
+                        }],
+                        first_error_step: Some(orig_idx),
+                        overall_score: 0.0,
+                    };
+                }
+                extracted.push((orig_idx, p));
+            }
+        }
+        if extracted.len() >= 2 {
+            let mut scores = Vec::with_capacity(extracted.len() - 1);
+            let mut first_error_step = None;
+            for i in 0..extracted.len() - 1 {
+                let score = score_single_prose_transition(
+                    i,
+                    &extracted[i].1,
+                    &extracted[i + 1].1,
+                    budget,
+                );
+                if score.soundness < 0.5 && first_error_step.is_none() {
+                    first_error_step = Some(i);
+                }
+                scores.push(score);
+            }
+            let overall_score = summarize_scores(&scores, first_error_step);
+            return PrmReport {
+                step_scores: scores,
+                first_error_step,
+                overall_score,
+            };
+        }
     }
 
     if steps.len() < 2 {
@@ -71,7 +142,17 @@ pub fn score_math_steps(steps: &[&str], budget: &mut Budget) -> PrmReport {
         scores.push(score);
     }
 
-    let overall_score = if scores.is_empty() {
+    let overall_score = summarize_scores(&scores, first_error_step);
+
+    PrmReport {
+        step_scores: scores,
+        first_error_step,
+        overall_score,
+    }
+}
+
+fn summarize_scores(scores: &[StepScore], first_error_step: Option<usize>) -> f32 {
+    if scores.is_empty() {
         1.0
     } else if first_error_step.is_some() {
         let valid_prefix = first_error_step.unwrap_or(0) as f32;
@@ -88,12 +169,6 @@ pub fn score_math_steps(steps: &[&str], budget: &mut Budget) -> PrmReport {
             })
             .sum();
         sum / (scores.len() as f32)
-    };
-
-    PrmReport {
-        step_scores: scores,
-        first_error_step,
-        overall_score,
     }
 }
 
@@ -105,12 +180,24 @@ pub fn score_math_steps_grounded(
     reference: Option<&str>,
     budget: &mut Budget,
 ) -> PrmReport {
+    score_math_steps_grounded_with_tir(steps, problem, reference, None, budget)
+}
+
+/// Problem- and reference-grounded 3-axis PRM scorer with optional live `TirExecutor`
+/// for executing `<c>...</c>` commands and verifying `<r>...</r>` authenticity.
+pub fn score_math_steps_grounded_with_tir(
+    steps: &[&str],
+    problem: Option<&str>,
+    reference: Option<&str>,
+    tir_exec: Option<&mut dyn TirExecutor>,
+    budget: &mut Budget,
+) -> PrmReport {
     if steps.iter().any(|s| s.contains("<c>") || s.contains("</c>")) {
-        return score_tir_steps(steps, problem, reference, budget);
+        return score_tir_steps(steps, problem, reference, tir_exec, budget);
     }
 
     let mut report = score_math_steps(steps, budget);
-    if steps.len() < 2 || report.step_scores.is_empty() {
+    if report.step_scores.is_empty() {
         return report;
     }
 
@@ -134,9 +221,16 @@ pub fn score_math_steps_grounded(
     if let Some(ref_raw) = reference {
         let ref_clean = strip_answer_wrappers(ref_raw).trim();
         let last_step = steps.last().copied().unwrap_or("");
-        let last_clean = strip_answer_wrappers(last_step).trim();
+        let mut last_cand = strip_answer_wrappers(last_step).trim().to_string();
+        if let Some(boxed) = extract_last_boxed(last_step) {
+            last_cand = boxed;
+        } else if let Some(ext) = extract_all_math_from_step(last_step, budget).last().cloned()
+            && !check_step_matches_reference(&last_cand, ref_clean, budget)
+        {
+            last_cand = ext;
+        }
         let matches_ref = !ref_clean.is_empty()
-            && check_step_matches_reference(last_clean, ref_clean, budget);
+            && check_step_matches_reference(&last_cand, ref_clean, budget);
         if !matches_ref {
             let last_idx = report.step_scores.len().saturating_sub(1);
             if report.first_error_step.is_none() {
@@ -206,7 +300,6 @@ fn is_off_task_steps(problem: &str, steps: &[&str]) -> bool {
     }
 
     let step0 = steps.first().copied().unwrap_or("");
-    let step0_vars = extract_math_vars(step0);
     let step0_funcs = extract_math_funcs(step0);
     let step0_nums = extract_nontrivial_nums(step0);
 
@@ -227,14 +320,13 @@ fn is_off_task_steps(problem: &str, steps: &[&str]) -> bool {
     if !prob_vars.is_empty() && !vars_overlap && !funcs_overlap && !step0_nums_overlap {
         return true;
     }
-    if !prob_big_nums.is_empty() && !step0_nums_overlap && !funcs_overlap && step0_vars != prob_vars {
-        return true;
-    }
-    if !prob_big_nums.is_empty() && !step0_nums_overlap && !funcs_overlap {
-        // Also ensure big problem numbers (>= 3) weren't completely ignored on step 0
+    if !prob_big_nums.is_empty() {
         let all_nums = extract_nontrivial_nums(&all_steps);
         let any_big_in_all = prob_big_nums.iter().any(|n| all_nums.contains(*n));
-        if !any_big_in_all {
+        if !any_big_in_all && !funcs_overlap {
+            return true;
+        }
+        if !step0_nums_overlap && !funcs_overlap && prob_vars.is_empty() && all_nums.is_empty() {
             return true;
         }
     }
@@ -271,11 +363,10 @@ fn extract_nontrivial_nums(text: &str) -> Vec<String> {
 }
 
 fn extract_math_vars(text: &str) -> Vec<u8> {
-    const CANDIDATES: [u8; 10] = *b"xytunkwzsr";
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     for (i, &b) in bytes.iter().enumerate() {
-        if !CANDIDATES.contains(&b) {
+        if !b.is_ascii_alphabetic() {
             continue;
         }
         let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
@@ -285,13 +376,15 @@ fn extract_math_vars(text: &str) -> Vec<u8> {
         if prev_alpha || next_alpha {
             continue;
         }
-        // Must touch math punctuation or standalone single-letter variable context (excluding plain English prose 'a'/'i')
+        let touches_math_op = matches!(prev, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b'(' | b'=' | b'<'))
+            || matches!(next, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b')' | b'=' | b'>' | b'\''));
+        // Never treat standalone English articles/pronouns ("a", "I") surrounded by prose whitespace as math vars
+        if matches!(b, b'a' | b'A' | b'I') && !touches_math_op {
+            continue;
+        }
         let near_math = matches!(prev, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b'(' | b'=' | b'\'' | b' '))
             && matches!(next, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b')' | b'=' | b'\'' | b',' | b' ') | None);
-        let is_math_context = prev.is_none()
-            || matches!(prev, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b'(' | b'='))
-            || matches!(next, Some(b'*' | b'+' | b'-' | b'/' | b'^' | b')' | b'=' | b'\''))
-            || near_math;
+        let is_math_context = touches_math_op || (prev.is_none() && next.is_some()) || near_math;
         if is_math_context && !out.contains(&b) {
             out.push(b);
         }
@@ -448,6 +541,95 @@ fn compare_root_sets(
     }
 }
 
+pub(crate) fn score_prose_equation_chain(eqs: &[&str], budget: &mut Budget) -> PrmReport {
+    if eqs.len() < 2 {
+        return PrmReport {
+            step_scores: Vec::new(),
+            first_error_step: None,
+            overall_score: 0.0,
+        };
+    }
+    let mut scores = Vec::with_capacity(eqs.len() - 1);
+    let mut first_error_step = None;
+    for i in 0..eqs.len() - 1 {
+        let score = score_single_prose_transition(i, eqs[i], eqs[i + 1], budget);
+        if score.soundness < 0.5 && first_error_step.is_none() {
+            first_error_step = Some(i);
+        }
+        scores.push(score);
+    }
+    let overall_score = summarize_scores(&scores, first_error_step);
+    PrmReport {
+        step_scores: scores,
+        first_error_step,
+        overall_score,
+    }
+}
+
+pub(crate) fn score_single_prose_transition(
+    idx: usize,
+    prev_s: &str,
+    next_s: &str,
+    budget: &mut Budget,
+) -> StepScore {
+    let mut arena = ExprArena::new();
+    let eq_vars = |expr_id: ExprId, ar: &ExprArena| -> Option<Vec<SymId>> {
+        if let ExprNode::Rel(RelOp::Eq, l, r) = ar.node(expr_id).clone() {
+            let mut vs = ar.free_vars(l);
+            for v in ar.free_vars(r) {
+                if !vs.contains(&v) {
+                    vs.push(v);
+                }
+            }
+            vs.sort();
+            Some(vs)
+        } else {
+            None
+        }
+    };
+
+    let pa = parse_expr(strip_answer_wrappers(prev_s), ParseMode::Lenient, &mut arena, budget).ok();
+    let pb = parse_expr(strip_answer_wrappers(next_s), ParseMode::Lenient, &mut arena, budget).ok();
+
+    let va = pa
+        .and_then(|id| eq_vars(id, &arena))
+        .or_else(|| parse_root_set(prev_s, &mut arena, budget).and_then(|(s, _)| s.map(|v| alloc::vec![v])));
+    let vb = pb
+        .and_then(|id| eq_vars(id, &arena))
+        .or_else(|| parse_root_set(next_s, &mut arena, budget).and_then(|(s, _)| s.map(|v| alloc::vec![v])));
+
+    if let (Some(vars1), Some(vars2)) = (va, vb) {
+        if vars1 != vars2 || vars1.len() >= 2 {
+            return StepScore {
+                step_index: idx,
+                soundness: 1.0,
+                progress: 0.5,
+                bridgeability: 0.8,
+                error_kind: PrmErrorKind::None,
+                note: String::from("independent prose mathematical statement"),
+            };
+        }
+        // In prose derivations, stating a generic identity like `(y-4)(y+4)/(y-4) = y+4`
+        // followed by testing a domain/evaluation point `y = 4` is NOT a root-set drop.
+        if let Some(id_a) = pa
+            && let ExprNode::Rel(RelOp::Eq, l1, r1) = arena.node(id_a).clone()
+            && is_equiv_expr_with_options(&mut arena, l1, r1, EquivMode::AlgebraicGeneric, 0, budget)
+                .equivalent
+        {
+            return StepScore {
+                step_index: idx,
+                soundness: 1.0,
+                progress: 0.5,
+                bridgeability: 0.8,
+                error_kind: PrmErrorKind::None,
+                note: String::from("prose algebraic identity followed by evaluation point"),
+            };
+        }
+    }
+
+    score_single_transition(idx, prev_s, next_s, budget)
+}
+
 fn score_single_transition(
     idx: usize,
     prev_s: &str,
@@ -519,10 +701,20 @@ fn score_single_transition(
                         note: String::from("root set variable does not match equation"),
                     };
                 }
-                if let Ok(sol) = solve_equation(&mut arena, l1, r1, var, QuadMethod::QuadraticFormula, budget)
-                    && let EquationSolution::Roots(roots1) = sol.solution
-                {
-                    return compare_root_sets(&mut arena, idx, &roots1, r2, budget);
+                if let Ok(sol) = solve_equation(&mut arena, l1, r1, var, QuadMethod::QuadraticFormula, budget) {
+                    match sol.solution {
+                        EquationSolution::Roots(roots1) => {
+                            return compare_root_sets(&mut arena, idx, &roots1, r2, budget);
+                        }
+                        EquationSolution::NoRealSolution if r2.len() >= 2 => {
+                            if let Some(sc) = verify_complex_roots_by_substitution(
+                                &mut arena, idx, l1, r1, var, r2, 0.7, 1.0, budget,
+                            ) {
+                                return sc;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -666,14 +858,14 @@ fn score_equation_transition(
         }
     }
 
-    // If univariate degree <= 3 polynomial equation, compare exact root sets to detect ExtraneousRoot / DomainDropped
+    // If univariate rational/polynomial equation, compare exact root sets (clearing variable denominators with pole filtering)
     if vars.len() == 1 {
         let var = vars[0];
-        if let (Ok(s1), Ok(s2)) = (
-            solve_equation(arena, l1, r1, var, QuadMethod::QuadraticFormula, budget),
-            solve_equation(arena, l2, r2, var, QuadMethod::QuadraticFormula, budget),
+        if let (Some(sol1), Some(sol2)) = (
+            solve_univariate_with_denom_clear(arena, l1, r1, var, budget),
+            solve_univariate_with_denom_clear(arena, l2, r2, var, budget),
         ) {
-            match (s1.solution, s2.solution) {
+            match (sol1, sol2) {
                 (EquationSolution::Roots(roots1), EquationSolution::Roots(roots2)) => {
                     let all_1_in_2 = roots1
                         .iter()
@@ -727,6 +919,31 @@ fn score_equation_transition(
                         note: String::from("equivalent degenerate equation"),
                     };
                 }
+                (EquationSolution::NoRealSolution, EquationSolution::Roots(roots2))
+                    if roots2.len() >= 2 =>
+                {
+                    if let Some(sc) = verify_complex_roots_by_substitution(
+                        arena,
+                        idx,
+                        l1,
+                        r1,
+                        var,
+                        &roots2,
+                        progress,
+                        bridgeability,
+                        budget,
+                    ) {
+                        return sc;
+                    }
+                    return StepScore {
+                        step_index: idx,
+                        soundness: 0.0,
+                        progress: 0.0,
+                        bridgeability: 0.0,
+                        error_kind: PrmErrorKind::AlgebraicMismatch,
+                        note: String::from("equation solution set changed"),
+                    };
+                }
                 _ => {
                     return StepScore {
                         step_index: idx,
@@ -741,23 +958,34 @@ fn score_equation_transition(
         }
     }
 
-    // General equation check: test constant nonzero ratio `(l1 - r1) / (l2 - r2)` across sign-diverse probes
+    // Monotonic nonlinear transformations: sqrt(u) = c -> u = c^2 (c >= 0), ln(u) = c -> u = exp(c), exp(u) = c -> u = ln(c) (c > 0)
+    if let Some(mono_score) =
+        check_monotonic_nonlinear_eq(arena, idx, l1, r1, l2, r2, &vars, progress, bridgeability, budget)
+    {
+        return mono_score;
+    }
+
+    // General equation check: test constant nonzero ratio `(l1 - r1) / (l2 - r2)` across sign-diverse + AST-boundary probes
     let Ok(d1) = arena.sub(l1, r1, budget) else {
         return bad_eq(idx, "failed to form d1");
     };
     let Ok(d2) = arena.sub(l2, r2, budget) else {
         return bad_eq(idx, "failed to form d2");
     };
+    let mut probes: Vec<ExactRat> = PROBE_VALUES
+        .iter()
+        .map(|&(n, d)| ExactRat::Small(n, d))
+        .collect();
+    probes.extend(collect_ast_boundary_probes(arena, d1, d2, budget));
+
     let mut ratio_f64: Option<f64> = None;
-    let trials = if vars.is_empty() { 1 } else { PROBE_VALUES.len() };
+    let mut valid_trials = 0usize;
+    let trials = if vars.is_empty() { 1 } else { probes.len() };
     for trial in 0..trials {
         let env: Vec<(SymId, ExactRat)> = vars
             .iter()
             .enumerate()
-            .map(|(vi, &sym)| {
-                let (n, d) = PROBE_VALUES[(trial + vi) % PROBE_VALUES.len()];
-                (sym, ExactRat::Small(n, d))
-            })
+            .map(|(vi, &sym)| (sym, probes[(trial + vi) % probes.len()].clone()))
             .collect();
         let v1 = match eval_exact_rat(arena, d1, &env, budget) {
             Ok(ExactEvalVal::Rat(r)) => r.to_f64_approx(),
@@ -777,12 +1005,14 @@ fn score_equation_transition(
             if v1.abs() > 1e-9 {
                 return bad_eq(idx, "equation zero mismatch");
             }
+            valid_trials += 1;
             continue;
         }
         let k = v1 / v2;
         if k.abs() < 1e-12 {
             return bad_eq(idx, "equation collapsed to zero");
         }
+        valid_trials += 1;
         if let Some(prev_k) = ratio_f64 {
             if (k - prev_k).abs() > 1e-7 * prev_k.abs().max(1.0) {
                 return bad_eq(idx, "equations are not equivalent");
@@ -790,6 +1020,10 @@ fn score_equation_transition(
         } else {
             ratio_f64 = Some(k);
         }
+    }
+
+    if valid_trials == 0 {
+        return bad_eq(idx, "equation probes undefined on all test points");
     }
 
     StepScore {
@@ -800,6 +1034,190 @@ fn score_equation_transition(
         error_kind: PrmErrorKind::None,
         note: String::from("equations are scalar-equivalent"),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_univariate_with_denom_clear(
+    arena: &mut ExprArena,
+    l: ExprId,
+    r: ExprId,
+    var: SymId,
+    budget: &mut Budget,
+) -> Option<EquationSolution> {
+    if let Ok(sol) = solve_equation(arena, l, r, var, QuadMethod::QuadraticFormula, budget) {
+        return Some(sol.solution);
+    }
+    let mut denoms = Vec::new();
+    collect_denominators(arena, l, &mut denoms);
+    collect_denominators(arena, r, &mut denoms);
+    if denoms.is_empty() || denoms.len() > 4 {
+        return None;
+    }
+    let prod = arena.mul(denoms, budget).ok()?;
+    let l_mul = arena.mul(alloc::vec![l, prod], budget).ok()?;
+    let r_mul = arena.mul(alloc::vec![r, prod], budget).ok()?;
+    let l_exp = expand_bounded(arena, l_mul, budget).unwrap_or(l_mul);
+    let r_exp = expand_bounded(arena, r_mul, budget).unwrap_or(r_mul);
+    let l_c = simplify_identities(arena, l_exp, budget)
+        .map_or(l_exp, |g| g.final_expr);
+    let r_c = simplify_identities(arena, r_exp, budget)
+        .map_or(r_exp, |g| g.final_expr);
+    let sol = solve_equation(arena, l_c, r_c, var, QuadMethod::QuadraticFormula, budget).ok()?;
+    match sol.solution {
+        EquationSolution::Roots(roots) => {
+            let filtered: Vec<ExprId> = roots
+                .into_iter()
+                .filter(|&root_id| {
+                    if let ExprNode::Rat(rv) = arena.node(root_id).clone() {
+                        let env = [(var, rv)];
+                        is_defined_at(arena, l, &env, budget)
+                            && is_defined_at(arena, r, &env, budget)
+                    } else {
+                        let ok_l = substitute(arena, l, var, root_id, budget)
+                            .ok()
+                            .and_then(|sl| eval_f64_strict(arena, sl, &[]))
+                            .is_some();
+                        let ok_r = substitute(arena, r, var, root_id, budget)
+                            .ok()
+                            .and_then(|sr| eval_f64_strict(arena, sr, &[]))
+                            .is_some();
+                        ok_l && ok_r
+                    }
+                })
+                .collect();
+            Some(EquationSolution::Roots(filtered))
+        }
+        other => Some(other),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_complex_roots_by_substitution(
+    arena: &mut ExprArena,
+    idx: usize,
+    l1: ExprId,
+    r1: ExprId,
+    var: SymId,
+    roots: &[ExprId],
+    progress: f32,
+    bridgeability: f32,
+    budget: &mut Budget,
+) -> Option<StepScore> {
+    if roots.len() < 2 {
+        return None;
+    }
+    let all_roots_satisfy = roots.iter().all(|&root_id| {
+        let Ok(sl) = substitute(arena, l1, var, root_id, budget) else {
+            return false;
+        };
+        let Ok(sr) = substitute(arena, r1, var, root_id, budget) else {
+            return false;
+        };
+        is_equiv_expr(arena, sl, sr, budget).equivalent
+    });
+    let distinct_pair = !is_equiv_expr(arena, roots[0], roots[1], budget).equivalent;
+    if all_roots_satisfy && distinct_pair {
+        Some(StepScore {
+            step_index: idx,
+            soundness: 1.0,
+            progress,
+            bridgeability,
+            error_kind: PrmErrorKind::None,
+            note: String::from("equivalent complex root set"),
+        })
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_monotonic_nonlinear_eq(
+    arena: &mut ExprArena,
+    idx: usize,
+    l1: ExprId,
+    r1: ExprId,
+    l2: ExprId,
+    r2: ExprId,
+    vars: &[SymId],
+    progress: f32,
+    bridgeability: f32,
+    budget: &mut Budget,
+) -> Option<StepScore> {
+    let mut probes: Vec<ExactRat> = PROBE_VALUES
+        .iter()
+        .map(|&(n, d)| ExactRat::Small(n, d))
+        .collect();
+    probes.extend(collect_ast_boundary_probes(arena, l1, r1, budget));
+    probes.extend(collect_ast_boundary_probes(arena, l2, r2, budget));
+
+    let mut reduced_diffs = Vec::new();
+    for (side_a, side_b) in [(l1, r1), (r1, l1)] {
+        match arena.node(side_a).clone() {
+            ExprNode::Unary(UnaryOp::Sqrt, inner) => {
+                // Only valid real equivalence if side_b >= 0 wherever side_b evaluates
+                let rhs_nonneg = if vars.is_empty() {
+                    eval_f64_strict(arena, side_b, &[]).is_some_and(|v| v >= -1e-12)
+                } else {
+                    (0..probes.len()).any(|t| {
+                        let env: Vec<(SymId, ExactRat)> = vars
+                            .iter()
+                            .enumerate()
+                            .map(|(vi, &sym)| (sym, probes[(t + vi) % probes.len()].clone()))
+                            .collect();
+                        eval_f64_strict(arena, side_b, &env).is_some_and(|v| v >= -1e-12)
+                    })
+                };
+                if rhs_nonneg
+                    && let Ok(sq) = arena.mul(alloc::vec![side_b, side_b], budget)
+                    && let Ok(diff) = arena.sub(inner, sq, budget)
+                {
+                    reduced_diffs.push(diff);
+                }
+            }
+            ExprNode::Unary(UnaryOp::Ln, inner) => {
+                if let Ok(exp_rhs) = arena.unary(UnaryOp::Exp, side_b, budget)
+                    && let Ok(diff) = arena.sub(inner, exp_rhs, budget)
+                {
+                    reduced_diffs.push(diff);
+                }
+            }
+            ExprNode::Unary(UnaryOp::Exp, inner) => {
+                let rhs_pos = if vars.is_empty() {
+                    eval_f64_strict(arena, side_b, &[]).is_some_and(|v| v > 1e-12)
+                } else {
+                    false
+                };
+                if rhs_pos
+                    && let Ok(ln_rhs) = arena.unary(UnaryOp::Ln, side_b, budget)
+                    && let Ok(diff) = arena.sub(inner, ln_rhs, budget)
+                {
+                    reduced_diffs.push(diff);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let target_diff = arena.sub(l2, r2, budget).ok()?;
+    for rd in reduced_diffs {
+        if is_equiv_expr_with_options(arena, rd, target_diff, EquivMode::AlgebraicGeneric, 0, budget)
+            .equivalent
+            || arena.neg(target_diff, budget).ok().is_some_and(|nt| {
+                is_equiv_expr_with_options(arena, rd, nt, EquivMode::AlgebraicGeneric, 0, budget)
+                    .equivalent
+            })
+        {
+            return Some(StepScore {
+                step_index: idx,
+                soundness: 1.0,
+                progress,
+                bridgeability,
+                error_kind: PrmErrorKind::None,
+                note: String::from("valid monotonic nonlinear equation transformation"),
+            });
+        }
+    }
+    None
 }
 
 fn compute_bridgeability(size_a: usize, size_b: usize) -> f32 {
@@ -1084,6 +1502,7 @@ fn score_tir_steps(
     steps: &[&str],
     problem: Option<&str>,
     reference: Option<&str>,
+    mut tir_exec: Option<&mut dyn TirExecutor>,
     budget: &mut Budget,
 ) -> PrmReport {
     let mut full_text = String::new();
@@ -1110,10 +1529,10 @@ fn score_tir_steps(
         };
     }
 
-    // Problem grounding gate: reject off-task <c> calls immediately with 0.0
+    // Problem grounding gate: reject off-task <c> calls and trivial literal echoes immediately with 0.0
     if let Some(prob) = problem
         && !prob.trim().is_empty()
-        && is_off_task_tir(prob, &blocks)
+        && (is_off_task_tir(prob, &blocks) || is_trivial_eval_echo(prob, &blocks, reference))
     {
         return PrmReport {
             step_scores: alloc::vec![StepScore {
@@ -1127,6 +1546,32 @@ fn score_tir_steps(
             first_error_step: Some(0),
             overall_score: 0.0,
         };
+    }
+
+    // Pass 1: Execute every well-formed <c> sequentially in live TirSession when executor is provided
+    let mut live_results: Vec<Option<bool>> = Vec::with_capacity(blocks.len());
+    for blk in &blocks {
+        if blk.malformed || !validate_tir_cmd(blk.cmd, budget) {
+            live_results.push(Some(false));
+            continue;
+        }
+        if let Some(exec) = tir_exec.as_deref_mut() {
+            let live = exec.exec_tir(blk.cmd);
+            let live_t = live.trim();
+            if blk.err_code.is_some() {
+                live_results.push(Some(live_t.starts_with("<err")));
+            } else if let Some(claimed) = blk.result {
+                let ok = live_t
+                    .strip_prefix("<r>")
+                    .and_then(|s| s.strip_suffix("</r>"))
+                    .is_some_and(|actual| tir_result_matches(actual.trim(), claimed.trim(), budget));
+                live_results.push(Some(ok));
+            } else {
+                live_results.push(Some(false));
+            }
+        } else {
+            live_results.push(None);
+        }
     }
 
     let mut scores = Vec::with_capacity(blocks.len() + 1);
@@ -1151,13 +1596,33 @@ fn score_tir_steps(
             continue;
         }
 
+        if live_results[i] == Some(false) {
+            if first_error_step.is_none() {
+                first_error_step = Some(i);
+            }
+            scores.push(StepScore {
+                step_index: i,
+                soundness: 0.0,
+                progress: 0.0,
+                bridgeability: 0.0,
+                error_kind: PrmErrorKind::AlgebraicMismatch,
+                note: format!("claimed TIR output did not match live CAS execution: {}", blk.cmd.trim()),
+            });
+            continue;
+        }
+
         any_valid_cmd = true;
-        let has_later_r = blocks[i + 1..]
-            .iter()
-            .any(|later| !later.malformed && validate_tir_cmd(later.cmd, budget) && later.result.is_some_and(|r| !r.trim().is_empty()));
+        let has_grounded_recovery = blocks[i + 1..].iter().enumerate().any(|(offset, later)| {
+            let later_idx = i + 1 + offset;
+            !later.malformed
+                && validate_tir_cmd(later.cmd, budget)
+                && later.result.is_some_and(|r| !r.trim().is_empty())
+                && live_results[later_idx] != Some(false)
+                && shares_recovery_grounding(blk.cmd, later.cmd)
+        });
 
         if let Some(code) = blk.err_code {
-            if has_later_r {
+            if has_grounded_recovery {
                 scores.push(StepScore {
                     step_index: i,
                     soundness: 0.85,
@@ -1267,25 +1732,23 @@ fn score_tir_steps(
     }
 
     let overall_score = if !ref_clean.is_empty() && !ref_ok {
-        // Strict RLVR wrong-final cap (<= 0.02): still gives tiny dense signal for well-formed on-task TIR
-        if first_error_step == Some(0) {
-            if any_valid_exec {
-                0.02
-            } else if any_valid_cmd {
-                0.01
-            } else {
-                0.0
-            }
-        } else if any_valid_exec {
+        // Strict RLVR wrong-final cap (<= 0.02): still gives tiny dense signal only when ALL TIR calls executed validly
+        if first_error_step == Some(0) && !any_valid_exec {
+            if any_valid_cmd { 0.01 } else { 0.0 }
+        } else if any_valid_exec && !any_live_mismatch(&scores) {
             0.02
-        } else if any_valid_cmd {
+        } else if any_valid_cmd && !any_live_mismatch(&scores) {
             0.01
         } else {
             0.0
         }
     } else if first_error_step.is_some() {
-        let prefix = first_error_step.unwrap_or(0) as f32;
-        (prefix / (scores.len().max(1) as f32)).min(0.15)
+        if any_live_mismatch(&scores) {
+            0.0
+        } else {
+            let prefix = first_error_step.unwrap_or(0) as f32;
+            (prefix / (scores.len().max(1) as f32)).min(0.15)
+        }
     } else {
         let sum: f32 = scores
             .iter()
@@ -1299,6 +1762,76 @@ fn score_tir_steps(
         first_error_step,
         overall_score,
     }
+}
+
+fn any_live_mismatch(scores: &[StepScore]) -> bool {
+    scores
+        .iter()
+        .any(|s| s.error_kind == PrmErrorKind::AlgebraicMismatch && s.note.contains("live CAS"))
+}
+
+fn tir_result_matches(actual: &str, claimed: &str, budget: &mut Budget) -> bool {
+    if eq_ws_collapsed(actual, claimed) {
+        return true;
+    }
+    if is_equiv_str(actual, claimed, budget).equivalent {
+        return true;
+    }
+    let has_unit_or_float = actual.contains('.')
+        || claimed.contains('.')
+        || actual.contains(' ')
+        || claimed.contains(' ');
+    if has_unit_or_float
+        && is_equiv_qty_str(actual, claimed, QtyTolerance::stem_default(), budget).equivalent
+    {
+        return true;
+    }
+    false
+}
+
+fn shares_recovery_grounding(err_cmd: &str, later_cmd: &str) -> bool {
+    let n1 = extract_nontrivial_nums(err_cmd);
+    let n2 = extract_nontrivial_nums(later_cmd);
+    if n1.iter().any(|n| n2.contains(n)) {
+        return true;
+    }
+    let v1 = extract_math_vars(err_cmd);
+    let v2 = extract_math_vars(later_cmd);
+    if v1.iter().any(|v| v2.contains(v)) {
+        return true;
+    }
+    for unit_tok in ["km/h", "m/s", "km", "cm", "mol", "atm", "pa", "kpa", "ohm", "hz", "kj"] {
+        if err_cmd.to_ascii_lowercase().contains(unit_tok)
+            && later_cmd.to_ascii_lowercase().contains(unit_tok)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_trivial_eval_echo(prob: &str, blocks: &[TirBlock<'_>], reference: Option<&str>) -> bool {
+    let prob_vars = extract_math_vars(prob);
+    let prob_funcs = extract_math_funcs(prob);
+    let prob_nums = extract_nontrivial_nums(prob);
+    if prob_vars.is_empty() && prob_funcs.is_empty() && prob_nums.len() < 2 {
+        return false;
+    }
+    blocks.iter().all(|b| {
+        if let Some((fn_name, inner)) = strip_balanced_call(b.cmd.trim())
+            && fn_name == "eval"
+        {
+            if let Some(ref_s) = reference
+                && eq_ws_collapsed(strip_answer_wrappers(inner), strip_answer_wrappers(ref_s))
+            {
+                return true;
+            }
+            let inner_vars = extract_math_vars(inner);
+            return inner_vars.is_empty()
+                && !inner.bytes().any(|c| matches!(c, b'+' | b'*' | b'/'));
+        }
+        false
+    })
 }
 
 fn parse_tir_blocks(text: &str) -> (Vec<TirBlock<'_>>, usize) {
@@ -1625,6 +2158,27 @@ fn validate_tir_stmt(stmt: &str, budget: &mut Budget) -> bool {
     found_comb_call && !stmt.contains('?') && !stmt.contains(':')
 }
 
+pub(crate) fn is_off_task_tir_for_dialogue(
+    cumulative_ctx: &str,
+    last_user_ctx: &str,
+    text: &str,
+) -> bool {
+    let (blocks, _) = parse_tir_blocks(text);
+    if blocks.is_empty() {
+        return false;
+    }
+    if !is_off_task_tir(cumulative_ctx, &blocks) {
+        return false;
+    }
+    let lu = last_user_ctx.trim();
+    if !lu.is_empty()
+        && (!extract_nontrivial_nums(lu).is_empty() || !extract_math_vars(lu).is_empty())
+    {
+        return is_off_task_tir(lu, &blocks);
+    }
+    true
+}
+
 fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
     let mut all_cmds = String::new();
     for (i, b) in blocks.iter().enumerate() {
@@ -1683,17 +2237,23 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         || (cmd_lower.contains("sylow(") && (prob_lower.contains("sylow") || prob_lower.contains("group")))
         || (cmd_lower.contains("euler_lagrange(") && prob_lower.contains("lagrangian"))
         || (cmd_lower.contains("hamiltonian(") && (prob_lower.contains("hamiltonian") || prob_lower.contains("legendre")))
-        || (cmd_lower.contains("pde_mode(") && (prob_lower.contains("heat") || prob_lower.contains("wave") || prob_lower.contains("laplace") || prob_lower.contains("pde")));
+        || (cmd_lower.contains("pde_mode(") && (prob_lower.contains("heat") || prob_lower.contains("wave") || prob_lower.contains("laplace") || prob_lower.contains("pde")))
+        || (cmd_lower.contains("series_test(") && prob_lower.contains("series"));
 
     if prob_has_chem && !shared_chem_or_kw && !domain_kw_overlap && !big_nums_overlap {
         return true;
     }
 
-    if !prob_big_nums.is_empty() && !big_nums_overlap && !funcs_overlap && !shared_chem_or_kw && !domain_kw_overlap {
+    if !prob_big_nums.is_empty()
+        && !big_nums_overlap
+        && !shared_chem_or_kw
+        && !domain_kw_overlap
+        && !(vars_overlap && funcs_overlap)
+    {
         return true;
     }
 
-    if !prob_vars.is_empty() && !vars_overlap && !nums_overlap && !funcs_overlap && !domain_kw_overlap {
+    if !prob_vars.is_empty() && !vars_overlap && !nums_overlap && !domain_kw_overlap {
         return true;
     }
 
@@ -1746,7 +2306,7 @@ fn extract_last_boxed(s: &str) -> Option<String> {
     None
 }
 
-fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budget: &mut Budget) -> bool {
+pub(crate) fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budget: &mut Budget) -> bool {
     let fa = strip_answer_wrappers(final_ans).trim();
     let lr = strip_answer_wrappers(last_r).trim();
     if fa.is_empty() || lr.is_empty() {
@@ -1781,6 +2341,37 @@ fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budget: &mut Bud
     {
         return true;
     }
+    // Comparison answer `lhs < rhs` backed by difference evaluation `eval(lhs - rhs)` in `<r>`
+    for (op, expect_neg, expect_zero, expect_pos) in [
+        ("<=", true, true, false),
+        (">=", false, true, true),
+        ("<", true, false, false),
+        (">", false, false, true),
+        ("=", false, true, false),
+    ] {
+        if let Some((lhs, rhs)) = fa.split_once(op)
+            && !lhs.contains("->")
+            && !rhs.contains("->")
+            && !lhs.contains(['=', '<', '>'])
+            && !rhs.contains(['=', '<', '>'])
+        {
+            let diff_expr = format!("({}) - ({})", lhs.trim(), rhs.trim());
+            if is_equiv_str(&diff_expr, lr, budget).equivalent {
+                let mut diff_arena = ExprArena::new();
+                if let Ok(lr_id) = parse_expr(lr, ParseMode::Lenient, &mut diff_arena, budget)
+                    && let Some(val) = eval_f64_strict(&diff_arena, lr_id, &[])
+                {
+                    let sign_ok = (val < -1e-12 && expect_neg)
+                        || (val.abs() <= 1e-12 && expect_zero)
+                        || (val > 1e-12 && expect_pos);
+                    if sign_ok {
+                        return true;
+                    }
+                }
+            }
+            break;
+        }
+    }
     // Faraday / labeled output: "<label>=<qty> (...)" (e.g. "m=0.5788 g (0.0104 mol)" vs "0.5788 g")
     let lr_stripped = lr
         .split_once('(')
@@ -1808,7 +2399,11 @@ fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budget: &mut Bud
             .split([',', '(', ')'])
             .filter(|p| !p.is_empty())
             .collect();
-        let all_match = !fa_parts.is_empty()
+        let lr_kv_count = lr_parts.iter().filter(|lp| lp.contains('=')).count();
+        let fa_kv_count = fa_parts.iter().filter(|fp| fp.contains('=')).count();
+        let covers_all_kv = lr_kv_count == 0 || fa_kv_count >= 1 || !fa.contains('=');
+        let all_match = covers_all_kv
+            && !fa_parts.is_empty()
             && fa_parts.iter().all(|p| {
                 if lr_compact.contains(p) {
                     return true;
@@ -1819,7 +2414,7 @@ fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budget: &mut Bud
                             && lk == k
                         {
                             if let (Some(fv), Some(rv)) = (leading_f64(v), leading_f64(lv)) {
-                                let bound = 0.02_f64.max(1e-2 * rv.abs());
+                                let bound = 1e-4_f64.max(5e-3 * rv.abs());
                                 return (fv - rv).abs() <= bound;
                             }
                             return v == lv;

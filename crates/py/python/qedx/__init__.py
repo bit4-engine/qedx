@@ -682,10 +682,17 @@ def generate_level_exam(
 def verify_dialogue(
     messages: list[dict[str, Any]],
     skeleton: dict[str, Any] | list[dict[str, Any]],
+    source_messages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Verify every turn of a multi-turn STEM dialogue (equivalence, anti-leak Socratic hint, live TIR)."""
     turn_specs = skeleton["turn_specs"] if isinstance(skeleton, dict) else list(skeleton)
-    payload = json.dumps({"messages": messages, "turn_specs": turn_specs})
+    payload_obj: dict[str, Any] = {"messages": messages, "turn_specs": turn_specs}
+    src_msgs = source_messages
+    if src_msgs is None and isinstance(skeleton, dict) and "messages" in skeleton and messages is not skeleton["messages"]:
+        src_msgs = skeleton["messages"]
+    if src_msgs is not None:
+        payload_obj["source_messages"] = src_msgs
+    payload = json.dumps(payload_obj)
     return json.loads(_take_c_str(_LIB.qedx_verify_dialogue_json(payload.encode("utf-8"))))
 
 
