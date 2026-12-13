@@ -2108,7 +2108,8 @@ fn validate_tir_stmt(stmt: &str, budget: &mut Budget) -> bool {
         }
         return match fn_name {
             "balance" | "balance_chem" => args.len() == 1 && inner.contains("->"),
-            "convert" | "resistors" => args.len() == 3,
+            "convert" => args.len() == 2 || args.len() == 3,
+            "resistors" => args.len() == 3,
             "add" | "equiv" | "comb" | "perm" | "gcd" | "mod" | "linreg" | "ph_weak"
             | "photoelectric" | "relativity" | "bohr" => args.len() == 2,
             "lorentz" => args.len() == 10,
@@ -2133,6 +2134,16 @@ fn validate_tir_stmt(stmt: &str, budget: &mut Budget) -> bool {
             && lt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && !rt.is_empty()
         {
+            if rt.starts_with('[') && rt.ends_with(']') {
+                return !has_adjacent_word_prose(rt);
+            }
+            if let Some((v_part, u_part)) = rt.rsplit_once(char::is_whitespace)
+                && !u_part.contains(['(', ')', '+', '='])
+                && qedx_units::lookup_unit(u_part.trim(), budget).is_ok()
+                && parse_expr(v_part.trim(), ParseMode::Lenient, &mut ExprArena::new(), budget).is_ok()
+            {
+                return true;
+            }
             return !has_adjacent_word_prose(rt)
                 && (strip_balanced_call(rt).is_some_and(|_| validate_tir_stmt(rt, budget))
                     || parse_expr(rt, ParseMode::Lenient, &mut ExprArena::new(), budget).is_ok());
@@ -2387,6 +2398,51 @@ pub(crate) fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budge
         }
     }
 
+    // Compact canonical list summary (relativity, bohr, faraday, smiles, stats, linreg, ph_weak, fft)
+    if lr.starts_with('[') && lr.ends_with(']') && !lr.starts_with("[[") {
+        let lr_inner = &lr[1..lr.len() - 1];
+        let lr_elems = split_top_commas(lr_inner);
+        if !lr_elems.is_empty() {
+            if lr_elems.len() == 4
+                && let Some(rest) = fa.replace(' ', "").strip_prefix("y=")
+                && let Some((slope_s, rhs_after_x)) = rest.split_once("*x")
+            {
+                let (inter_s, r2_opt) = if let Some((b_part, r2_part)) = rhs_after_x.split_once("(R^2=") {
+                    (
+                        b_part.trim_start_matches('+'),
+                        r2_part.strip_suffix(')').map(|s| s.trim()),
+                    )
+                } else {
+                    (rhs_after_x.trim_start_matches('+'), None)
+                };
+                if approx_str_match(slope_s, lr_elems[0])
+                    && approx_str_match(inter_s, lr_elems[1])
+                    && r2_opt.is_none_or(|r2s| approx_str_match(r2s, lr_elems[2]))
+                {
+                    return true;
+                }
+            }
+
+            let fa_segs: Vec<&str> = fa
+                .split([',', '(', ')'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !fa_segs.is_empty()
+                && fa_segs.iter().all(|seg| {
+                    let seg_val = if let Some((_, rhs)) = seg.split_once('=') {
+                        rhs.trim()
+                    } else {
+                        *seg
+                    };
+                    lr_elems.iter().any(|re| compact_elem_matches(seg_val, re))
+                })
+            {
+                return true;
+            }
+        }
+    }
+
     // Multi-field summary (e.g. relativity / bohr / smiles / stats / linreg): check shared normalized segments
     if lr.contains('=') && (fa.contains('=') || lr.contains('(')) {
         let fa_compact = fa.replace("std_sample=", "std=").replace(' ', "");
@@ -2444,4 +2500,66 @@ fn leading_f64(s: &str) -> Option<f64> {
         return None;
     }
     s[..end].parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn approx_str_match(cand: &str, reference: &str) -> bool {
+    if eq_ws_collapsed(cand, reference) {
+        return true;
+    }
+    let (Ok(fv), Ok(rv)) = (cand.trim().parse::<f64>(), reference.trim().parse::<f64>()) else {
+        return false;
+    };
+    if !fv.is_finite() || !rv.is_finite() {
+        return false;
+    }
+    let bound = if rv == 0.0 {
+        5.5e-5
+    } else if rv.abs() < 1e-5 {
+        5e-3 * rv.abs() + 1e-12
+    } else {
+        5.5e-5 + 5e-3 * rv.abs()
+    };
+    (fv - rv).abs() <= bound
+}
+
+fn compact_elem_matches(seg_val: &str, lr_elem: &str) -> bool {
+    if eq_ws_collapsed(seg_val, lr_elem) {
+        return true;
+    }
+    let trimmed = seg_val.trim();
+    if let Ok(rv) = lr_elem.trim().parse::<f64>()
+        && rv.is_finite()
+        && let Some((head_f, tail)) = split_leading_f64_with_unit(trimmed)
+    {
+        let _ = tail;
+        let bound = if rv == 0.0 {
+            5.5e-5
+        } else if rv.abs() < 1e-5 {
+            5e-3 * rv.abs() + 1e-12
+        } else {
+            5.5e-5 + 5e-3 * rv.abs()
+        };
+        return (head_f - rv).abs() <= bound;
+    }
+    false
+}
+
+fn split_leading_f64_with_unit(s: &str) -> Option<(f64, &str)> {
+    let mut end = 0usize;
+    for (idx, b) in s.bytes().enumerate() {
+        if b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'e' | b'E') {
+            end = idx + 1;
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let num = s[..end].parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let tail = s[end..].trim();
+    if tail.contains(['=', ',']) || tail.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((num, tail))
 }

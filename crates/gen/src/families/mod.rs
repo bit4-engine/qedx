@@ -14,6 +14,39 @@ use crate::config::{CurriculumProfile, DifficultyVec, Domain, SyntheticSample, T
 use crate::format_helpers::sample_matches_trace_mode;
 use crate::rng::SplitMix64;
 
+pub(crate) fn fmt_compact_f64(v: f64) -> String {
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    if v.abs() < 1e-12 {
+        return String::from("0");
+    }
+    let av = v.abs();
+    if !(1e-4..1e6).contains(&av) {
+        let s = format!("{v:.6e}");
+        if let Some((mant, exp)) = s.split_once('e') {
+            let m_trim = if mant.contains('.') {
+                mant.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                mant
+            };
+            return format!("{m_trim}e{exp}");
+        }
+        return s;
+    }
+    let s = format!("{v:.6}");
+    if s.contains('.') {
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed == "-0" {
+            String::from("0")
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        s
+    }
+}
+
 /// Pick a `(difficulty_tier, family_bucket)` according to requested domain and curriculum profile.
 pub fn pick_tier(profile: CurriculumProfile, rng: &mut SplitMix64) -> u8 {
     match profile {

@@ -123,8 +123,9 @@ pub fn gen_chem_advanced_v06(
                 (
                     TraceStyle::Tir,
                     format!(
-                        "<c>faraday({cur}, {time_s}, {n_e}, {molar_m})</c><r>m={:.4} g ({:.4} mol)</r>",
-                        res.mass_deposited_g, res.moles_deposited
+                        "<c>faraday({cur}, {time_s}, {n_e}, {molar_m})</c><r>[{},{}]</r>",
+                        super::fmt_compact_f64(res.mass_deposited_g),
+                        super::fmt_compact_f64(res.moles_deposited)
                     ),
                 )
             } else {
@@ -207,8 +208,10 @@ pub fn gen_chem_advanced_v06(
                 (
                     TraceStyle::Tir,
                     format!(
-                        "<c>smiles({smiles})</c><r>{} (M={mass_f64:.4} g/mol, IHD={})</r>",
-                        analysis.hill_formula, analysis.ihd
+                        "<c>smiles({smiles})</c><r>[{},{},{}]</r>",
+                        analysis.hill_formula,
+                        super::fmt_compact_f64(mass_f64),
+                        analysis.ihd
                     ),
                 )
             } else {

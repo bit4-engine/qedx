@@ -579,7 +579,7 @@ pub fn solve_physics_json(target: &str, givens_str: &str) -> String {
             json_str(&format!("unknown physics target variable '{}'", target.trim()))
         );
     };
-    let givens = match crate::tir::parse_phys_givens(givens_str, &mut budget) {
+    let givens = match crate::tir::parse_phys_givens(givens_str, &[], &mut budget) {
         Ok(g) => g,
         Err(err_xml) => {
             let clean_err = err_xml

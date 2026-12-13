@@ -12,7 +12,7 @@ use wasm_bindgen::prelude::*;
 pub use qedx_core::{Budget, ExprArena, simplify, verify_graph};
 pub use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 pub use qedx_units::{convert_rat, lookup_unit};
-pub use tir::TirSession;
+pub use tir::{TirSession, TirValue};
 
 #[wasm_bindgen]
 pub struct WasmTirSession {

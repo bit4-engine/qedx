@@ -197,18 +197,20 @@ fn v05_wasm_tir_and_json_endpoints() {
 
     assert_eq!(sess.exec("<c>cross(1, 0, 0, 0, 1, 0)</c>"), "<r>[0, 0, 1]</r>");
     let rel_r = sess.exec("<c>relativity(1, 0.6)</c>");
-    assert!(rel_r.contains("gamma=1.250000"), "got {rel_r}");
+    assert!(rel_r.starts_with("<r>[1.25,") && rel_r.ends_with("]</r>"), "got {rel_r}");
     let bohr_r = sess.exec("<c>bohr(3, 2)</c>");
-    assert!(bohr_r.contains("lambda=656."), "got {bohr_r}");
+    assert!(bohr_r.starts_with("<r>[") && bohr_r.contains(",656."), "got {bohr_r}");
     let smi_r = sess.exec("<c>smiles(CC(=O)Oc1ccccc1C(=O)O)</c>");
-    assert!(smi_r.contains("C9H8O4") && smi_r.contains("IHD=6"), "got {smi_r}");
+    assert!(smi_r.starts_with("<r>[C9H8O4,") && smi_r.ends_with(",6]</r>"), "got {smi_r}");
     let far_r = sess.exec("<c>faraday(2, 964.8533, 2, 63.546)</c>");
-    assert!(far_r.contains("0.6355 g"), "got {far_r}");
+    assert_eq!(far_r, "<r>[0.63546,0.01]</r>");
 
     // v0.6 Track B endpoints & TIR
-    assert!(sess.exec("<c>lu([[2, 1], [4, 3]])</c>").contains("det=2"));
-    assert!(sess.exec("<c>qr([[1, 1], [1, -1]])</c>").contains("Q=2x2"));
-    assert!(sess.exec("<c>fft(1, 0, -1, 0)</c>").contains("2.0000"));
+    let lu_r = sess.exec("<c>lu([[2, 1], [4, 3]])</c>");
+    assert!(lu_r.starts_with("<r>[[") && lu_r.ends_with(",2]</r>"), "got {lu_r}");
+    let qr_r = sess.exec("<c>qr([[1, 1], [1, -1]])</c>");
+    assert!(qr_r.starts_with("<r>[[[") && qr_r.ends_with("]]]</r>"), "got {qr_r}");
+    assert_eq!(sess.exec("<c>fft(1, 0, -1, 0)</c>"), "<r>[0,2,0,2]</r>");
 
     let eig3 = matrix_op_json("eig", "[[1, 1, 0], [0, 2, 1], [0, 0, 3]]", "");
     assert!(eig3.contains("\"eigenvectors\":[") && eig3.contains("\"numeric_eigenvalues\":["));
@@ -297,13 +299,13 @@ fn v05_wasm_tir_and_json_endpoints() {
 
     // v0.7 Phase 3 TIR & JSON endpoints: SVD, LSTSQ, stats, linreg, erf/normal_cdf, hessian, critical2d
     let svd_tir = sess.exec("<c>svd([[3, 0], [0, 4]])</c>");
-    assert!(svd_tir.contains("4.0000") && svd_tir.contains("3.0000"), "svd_tir: {svd_tir}");
+    assert!(svd_tir.starts_with("<r>[[4,3],"), "svd_tir: {svd_tir}");
     let ls_tir = sess.exec("<c>lstsq([[1, 1], [1, 2], [1, 3]], [2, 3, 4])</c>");
-    assert!(ls_tir.contains("1.0000") && ls_tir.contains("residual=0.0000"), "ls_tir: {ls_tir}");
+    assert_eq!(ls_tir, "<r>[[1,1],0,2]</r>");
     let stats_tir = sess.exec("<c>stats(2, 4, 4, 4, 5, 5, 7, 9)</c>");
-    assert!(stats_tir.contains("mean=5.0000") && stats_tir.contains("median=4.5000"), "stats_tir: {stats_tir}");
+    assert!(stats_tir.starts_with("<r>[5,4.5,"), "stats_tir: {stats_tir}");
     let linreg_tir = sess.exec("<c>linreg([1, 2, 3, 4], [3, 5, 7, 9])</c>");
-    assert!(linreg_tir.contains("2.0000*x + 1.0000") && linreg_tir.contains("R^2=1.0000"), "linreg_tir: {linreg_tir}");
+    assert_eq!(linreg_tir, "<r>[2,1,1,1]</r>");
     assert_eq!(sess.exec("<c>erf(0)</c>"), "<r>0.000000</r>");
     assert_eq!(sess.exec("<c>normal_cdf(0)</c>"), "<r>0.500000</r>");
     let hess_tir = sess.exec("<c>hessian(x^2 + 3*x*y + y^2, x, y)</c>");

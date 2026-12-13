@@ -245,8 +245,10 @@ pub fn gen_phys_modern_vec(
                 (
                     TraceStyle::Tir,
                     format!(
-                        "<c>relativity({mass_kg}, {beta:.2})</c><r>gamma={:.6}, E={:.4e} J, K={:.4e} J</r>",
-                        res.gamma, res.total_energy_j, res.kinetic_energy_j
+                        "<c>relativity({mass_kg}, {beta:.2})</c><r>[{},{},{}]</r>",
+                        super::fmt_compact_f64(res.gamma),
+                        super::fmt_compact_f64(res.total_energy_j),
+                        super::fmt_compact_f64(res.kinetic_energy_j)
                     ),
                 )
             } else {
@@ -341,7 +343,11 @@ pub fn gen_phys_modern_vec(
             let (style, steps) = if use_tir {
                 (
                     TraceStyle::Tir,
-                    format!("<c>bohr({n_init}, {n_final})</c><r>dE={:.4} eV, lambda={:.2} nm</r>", b.delta_e_ev, b.wavelength_nm),
+                    format!(
+                        "<c>bohr({n_init}, {n_final})</c><r>[{},{}]</r>",
+                        super::fmt_compact_f64(b.delta_e_ev),
+                        super::fmt_compact_f64(b.wavelength_nm)
+                    ),
                 )
             } else {
                 (

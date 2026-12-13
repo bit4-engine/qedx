@@ -711,8 +711,13 @@ pub fn gen_v07_stats_linreg(
             (
                 TraceStyle::Tir,
                 format!(
-                    "<c>stats({data_str})</c><r>mean={:.4}, median={:.4}, std={:.4}, var={:.4}, min={:.4}, max={:.4}</r>",
-                    s.mean, s.median, s.std_sample, s.variance_sample, s.min, s.max
+                    "<c>stats({data_str})</c><r>[{},{},{},{},{},{}]</r>",
+                    super::fmt_compact_f64(s.mean),
+                    super::fmt_compact_f64(s.median),
+                    super::fmt_compact_f64(s.std_sample),
+                    super::fmt_compact_f64(s.variance_sample),
+                    super::fmt_compact_f64(s.min),
+                    super::fmt_compact_f64(s.max)
                 ),
             )
         } else {
@@ -782,8 +787,11 @@ pub fn gen_v07_stats_linreg(
             lr.slope, lr.intercept, lr.r_squared
         );
         let tir_res = format!(
-            "y = {:.4}*x + {:.4} (R^2={:.4}, r={:.4})",
-            lr.slope, lr.intercept, lr.r_squared, lr.r
+            "[{},{},{},{}]",
+            super::fmt_compact_f64(lr.slope),
+            super::fmt_compact_f64(lr.intercept),
+            super::fmt_compact_f64(lr.r_squared),
+            super::fmt_compact_f64(lr.r)
         );
         let use_tir = should_emit_tir(trace_mode, 25, rng);
         let (style, steps) = if use_tir {

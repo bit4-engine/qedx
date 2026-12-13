@@ -1,18 +1,20 @@
+use qedx_core::linalg::ExactMatrix;
 use qedx_core::{
     Bound, Budget, CriticalPointKind, EquationSolution, ExactInt, ExactRat, ExprArena, ExprId,
     ExprNode, LimitPoint, LimitValue, OdeForcing, QedxError, QuadMethod, RelOp, UnaryOp, UniPoly,
-    catalan, classify_critical_2d, combinations, diff, erf_f64, expand_expr, extended_gcd,
-    factorial, fft_1d, gradient, hessian, integrate, is_prime, least_squares_qr, limit,
-    linear_regression, lu_decompose, mod_euclid, nintegrate_simpson, normal_cdf, nroots_interval,
-    partial_fractions, permutations, prime_factorize, qr_decompose, simplify, simplify_identities,
-    solve_crt, solve_equation, solve_equation_complex, solve_inequality, solve_ode2_const_coeff,
-    solve_system_2x2, substitute, summarize, svd_decompose, taylor_series, verify_graph,
+    catalan, classify_critical_2d, combinations, diff, erf_f64, eval_expr_f64, expand_expr,
+    extended_gcd, factorial, fft_1d, gradient, hessian, integrate, is_prime, least_squares_qr,
+    limit, linear_regression, lu_decompose, mod_euclid, nintegrate_simpson, normal_cdf,
+    nroots_interval, partial_fractions, permutations, prime_factorize, qr_decompose, simplify,
+    simplify_identities, solve_crt, solve_equation, solve_equation_complex, solve_inequality,
+    solve_ode2_const_coeff, solve_system_2x2, substitute, summarize, svd_decompose, taylor_series,
+    verify_graph,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_units::{Unit, UnitError, convert_rat, lookup_unit};
 use qedx_verify::is_equiv_str;
 
-use crate::matrix_api::{format_matrix_plain, parse_exact_matrix, parse_rat_vector};
+use crate::matrix_api::{format_matrix_plain, parse_exact_matrix};
 
 #[cfg(feature = "chem")]
 use qedx_chem::{
@@ -27,13 +29,42 @@ use qedx_phys::{
     solve_rc_charging, solve_rotation_const_alpha,
 };
 
+/// Typed session binding value stored inside [`TirSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TirValue {
+    Expr(String),
+    Rat(ExactRat),
+    Qty { value: ExactRat, unit: String },
+    Matrix(ExactMatrix),
+    Set { var: String, elements: Vec<String> },
+    Tuple(Vec<String>),
+    List(Vec<String>),
+    Raw(String),
+}
+
+impl TirValue {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Expr(_) => "Expr",
+            Self::Rat(_) => "Rat",
+            Self::Qty { .. } => "Qty",
+            Self::Matrix(_) => "Matrix",
+            Self::Set { .. } => "Set",
+            Self::Tuple(_) => "Tuple",
+            Self::List(_) => "List",
+            Self::Raw(_) => "Raw",
+        }
+    }
+}
+
 /// Stateful Tool-Integrated Reasoning (TIR) session for Bit4 live browser inference.
 ///
-/// Supports `<c>...</c>` tool calls, AST-scoped session-local bindings (`e1 = ...`),
-/// and zero-panic structured `<r>...</r>` / `<err code="...">...</err>` responses.
+/// Supports `<c>...</c>` tool calls, typed session-local bindings (`e1 = ...`, `A = [[...]]`, `q = 10 m`),
+/// indexing (`s[0]`, `qr_r[0]`), `;`-chained statements, and structured `<r>...</r>` / `<err code="...">...</err>` responses.
 #[derive(Debug, Clone)]
 pub struct TirSession {
     bindings: Vec<(String, String)>,
+    typed_bindings: Vec<(String, TirValue)>,
     budget_template: Budget,
 }
 
@@ -47,6 +78,7 @@ impl TirSession {
     pub fn new() -> Self {
         Self {
             bindings: Vec::new(),
+            typed_bindings: Vec::new(),
             budget_template: Budget::default_wasm(),
         }
     }
@@ -54,19 +86,45 @@ impl TirSession {
     pub fn with_budget(budget: Budget) -> Self {
         Self {
             bindings: Vec::new(),
+            typed_bindings: Vec::new(),
             budget_template: budget,
         }
     }
 
     pub fn reset(&mut self) {
         self.bindings.clear();
+        self.typed_bindings.clear();
     }
 
     pub fn bindings(&self) -> &[(String, String)] {
         &self.bindings
     }
 
-    /// Execute a single `<c>...</c>` command (or bare command string) and return
+    pub fn typed_bindings(&self) -> &[(String, TirValue)] {
+        &self.typed_bindings
+    }
+
+    pub fn get_binding(&self, name: &str) -> Option<&TirValue> {
+        self.typed_bindings
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
+    }
+
+    fn set_binding(&mut self, name: &str, raw_val: &str, typed: TirValue) {
+        if let Some(existing) = self.bindings.iter_mut().find(|(k, _)| k == name) {
+            existing.1 = raw_val.to_string();
+        } else {
+            self.bindings.push((name.to_string(), raw_val.to_string()));
+        }
+        if let Some(existing) = self.typed_bindings.iter_mut().find(|(k, _)| k == name) {
+            existing.1 = typed;
+        } else {
+            self.typed_bindings.push((name.to_string(), typed));
+        }
+    }
+
+    /// Execute a single or `;`-chained `<c>...</c>` command and return
     /// `<r>...</r>` or `<err code="...">...</err>`.
     pub fn exec(&mut self, raw_cmd: &str) -> String {
         let cmd = strip_calc_tags(raw_cmd).trim();
@@ -74,6 +132,24 @@ impl TirSession {
             return err_tag("EmptyCommand", "empty tool command");
         }
 
+        let stmts = split_top_semicolons(cmd);
+        if stmts.is_empty() {
+            return err_tag("EmptyCommand", "empty statement in tool command");
+        }
+
+        let mut last_result = String::new();
+        for stmt in stmts {
+            let res = self.exec_single_stmt(stmt);
+            if res.starts_with("<err") {
+                return res;
+            }
+            last_result = res;
+        }
+        last_result
+    }
+
+    fn exec_single_stmt(&mut self, cmd: &str) -> String {
+        let mut budget = self.budget_template;
         match classify_assignment(cmd) {
             AssignmentKind::Reserved(ident) => {
                 return err_tag(
@@ -84,11 +160,8 @@ impl TirSession {
             AssignmentKind::Assign(lhs, rhs) => {
                 let result = self.exec_inner(rhs);
                 if let Some(val) = strip_result_tag(&result) {
-                    if let Some(existing) = self.bindings.iter_mut().find(|(k, _)| k == lhs) {
-                        existing.1 = val.to_string();
-                    } else {
-                        self.bindings.push((lhs.to_string(), val.to_string()));
-                    }
+                    let typed = classify_tir_value(val, &mut budget);
+                    self.set_binding(lhs, val, typed);
                 }
                 return result;
             }
@@ -103,198 +176,198 @@ impl TirSession {
         let mut budget = self.budget_template;
 
         if let Some(inner) = strip_call(trimmed, "eval") {
-            return exec_eval(inner, &self.bindings, &mut budget);
+            return exec_eval(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "solve") {
-            return exec_solve(inner, &self.bindings, &mut budget);
+            return exec_solve(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "convert") {
-            return exec_convert(inner, &self.bindings, &mut budget);
+            return exec_convert(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "add") {
-            return exec_add_qty(inner, &self.bindings, &mut budget);
+            return exec_add_qty(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "equiv") {
-            return exec_equiv(inner, &self.bindings, &mut budget);
+            return exec_equiv(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "diff") {
-            return exec_diff(inner, &self.bindings, &mut budget);
+            return exec_diff(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "grad") {
-            return exec_grad(inner, &self.bindings, &mut budget);
+            return exec_grad(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "sys2") {
-            return exec_sys2(inner, &self.bindings, &mut budget);
+            return exec_sys2(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "ode2") {
-            return exec_ode2(inner, &mut budget);
+            return exec_ode2(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "integrate") {
-            return exec_integrate(inner, &self.bindings, &mut budget);
+            return exec_integrate(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "limit") {
-            return exec_limit(inner, &self.bindings, &mut budget);
+            return exec_limit(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "taylor") {
-            return exec_taylor(inner, &self.bindings, &mut budget);
+            return exec_taylor(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "factor") {
-            return exec_factor(inner, &self.bindings, &mut budget);
+            return exec_factor(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "expand") {
-            return exec_expand(inner, &self.bindings, &mut budget);
+            return exec_expand(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "partial_fractions") {
-            return exec_partial_fractions(inner, &self.bindings, &mut budget);
+            return exec_partial_fractions(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "solve_complex") {
-            return exec_solve_complex(inner, &self.bindings, &mut budget);
+            return exec_solve_complex(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "nintegrate") {
-            return exec_nintegrate(inner, &self.bindings, &mut budget);
+            return exec_nintegrate(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "nroots") {
-            return exec_nroots(inner, &self.bindings, &mut budget);
+            return exec_nroots(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "rref") {
-            return exec_matrix_unary(inner, "rref", &mut budget);
+            return exec_matrix_unary(inner, "rref", &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "det") {
-            return exec_matrix_unary(inner, "det", &mut budget);
+            return exec_matrix_unary(inner, "det", &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "inv") {
-            return exec_matrix_unary(inner, "inv", &mut budget);
+            return exec_matrix_unary(inner, "inv", &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "eig") {
-            return exec_matrix_unary(inner, "eig", &mut budget);
+            return exec_matrix_unary(inner, "eig", &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "lu") {
-            return exec_matrix_unary(inner, "lu", &mut budget);
+            return exec_matrix_unary(inner, "lu", &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "qr") {
-            return exec_matrix_unary(inner, "qr", &mut budget);
+            return exec_matrix_unary(inner, "qr", &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "fft") {
-            return exec_fft(inner, &mut budget);
+            return exec_fft(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "factor_int") {
-            return exec_factor_int(inner, &mut budget);
+            return exec_factor_int(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "is_prime") {
-            return exec_is_prime(inner, &mut budget);
+            return exec_is_prime(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "gcd") {
-            return exec_gcd(inner, &mut budget);
+            return exec_gcd(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "crt") {
-            return exec_crt(inner, &mut budget);
+            return exec_crt(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "factorial") {
-            return exec_factorial(inner, &self.bindings, &mut budget);
+            return exec_factorial(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "comb") {
-            return exec_comb(inner, &self.bindings, &mut budget);
+            return exec_comb(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "perm") {
-            return exec_perm(inner, &self.bindings, &mut budget);
+            return exec_perm(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "catalan") {
-            return exec_catalan(inner, &self.bindings, &mut budget);
+            return exec_catalan(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "mod") {
-            return exec_mod(inner, &self.bindings, &mut budget);
+            return exec_mod(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "sum") {
-            return exec_sum_or_prod(inner, &self.bindings, false, &mut budget);
+            return exec_sum_or_prod(inner, &self.typed_bindings, false, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "prod") {
-            return exec_sum_or_prod(inner, &self.bindings, true, &mut budget);
+            return exec_sum_or_prod(inner, &self.typed_bindings, true, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "svd") {
-            return exec_svd(inner, &mut budget);
+            return exec_svd(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "lstsq") {
-            return exec_lstsq(inner, &mut budget);
+            return exec_lstsq(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "stats") {
-            return exec_stats(inner);
+            return exec_stats(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "linreg") {
-            return exec_linreg(inner);
+            return exec_linreg(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "erf") {
-            return exec_erf(inner);
+            return exec_erf(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "normal_cdf") {
-            return exec_normal_cdf(inner);
+            return exec_normal_cdf(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "hessian") {
-            return exec_hessian(inner, &self.bindings, &mut budget);
+            return exec_hessian(inner, &self.typed_bindings, &mut budget);
         }
         if let Some(inner) = strip_call(trimmed, "critical2d") {
-            return exec_critical2d(inner, &self.bindings, &mut budget);
+            return exec_critical2d(inner, &self.typed_bindings, &mut budget);
         }
 
         #[cfg(feature = "chem")]
         if let Some(inner) = strip_call(trimmed, "balance_chem").or_else(|| strip_call(trimmed, "balance")) {
-            return exec_balance(inner, &mut budget);
+            return exec_balance(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "chem")]
         if let Some(inner) = strip_call(trimmed, "ph_weak") {
-            return exec_ph_weak(inner);
+            return exec_ph_weak(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "chem")]
         if let Some(inner) = strip_call(trimmed, "gibbs") {
-            return exec_gibbs(inner, &mut budget);
+            return exec_gibbs(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "chem")]
         if let Some(inner) = strip_call(trimmed, "smiles") {
-            return exec_smiles(inner, &mut budget);
+            return exec_smiles(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "chem")]
         if let Some(inner) = strip_call(trimmed, "faraday") {
-            return exec_faraday(inner);
+            return exec_faraday(inner, &self.typed_bindings, &mut budget);
         }
 
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "dimcheck") {
-            return exec_dimcheck(inner, &mut budget);
+            return exec_dimcheck(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "phys") {
-            return exec_phys(inner, &mut budget);
+            return exec_phys(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "ode") {
-            return exec_ode(inner, &mut budget);
+            return exec_ode(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "cross") {
-            return exec_cross(inner, &mut budget);
+            return exec_cross(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "relativity") {
-            return exec_relativity(inner);
+            return exec_relativity(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "lorentz") {
-            return exec_lorentz(inner, &mut budget);
+            return exec_lorentz(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "rotation") {
-            return exec_rotation(inner, &mut budget);
+            return exec_rotation(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "resistors") {
-            return exec_resistors(inner, &mut budget);
+            return exec_resistors(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "photoelectric") {
-            return exec_photoelectric(inner);
+            return exec_photoelectric(inner, &self.typed_bindings, &mut budget);
         }
         #[cfg(feature = "phys")]
         if let Some(inner) = strip_call(trimmed, "bohr") {
-            return exec_bohr(inner);
+            return exec_bohr(inner, &self.typed_bindings, &mut budget);
         }
 
         // Graduate v0.8.5 & TCB/Ball single-call TIR verbs
@@ -303,25 +376,373 @@ impl TirSession {
         {
             let fn_name = trimmed[..paren_idx].trim();
             let inner = trimmed[paren_idx + 1..trimmed.len() - 1].trim();
-            if let Some(res) = crate::grad_tir::try_exec_grad(fn_name, inner, &self.bindings, &mut budget) {
+            if let Some(res) = crate::grad_tir::try_exec_grad(fn_name, inner, &self.typed_bindings, &mut budget) {
                 return res;
             }
         }
 
-        exec_eval(trimmed, &self.bindings, &mut budget)
+        // Direct reference to bound non-scalar variable
+        if let Some((_, val)) = self.typed_bindings.iter().find(|(k, _)| k == trimmed)
+            && !matches!(val, TirValue::Expr(_) | TirValue::Rat(_))
+            && let Some((_, raw)) = self.bindings.iter().find(|(k, _)| k == trimmed)
+        {
+            return ok_tag(raw);
+        }
+
+        // Matrix literal: [[1, 2], [3, 4]]
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if looks_like_matrix_str(trimmed) {
+                return match resolve_matrix(trimmed, &self.typed_bindings, &mut budget) {
+                    Ok(mat) => ok_tag(&format_matrix_plain(&mat)),
+                    Err(e) => e,
+                };
+            }
+            return eval_list_literal(trimmed, &self.typed_bindings, &mut budget);
+        }
+
+        // Quantity literal: e.g. `10 m` or `50 cm`
+        if let Some(qty_res) = try_eval_qty_literal(trimmed, &self.typed_bindings, &mut budget) {
+            return qty_res;
+        }
+
+        exec_eval(trimmed, &self.typed_bindings, &mut budget)
     }
 }
 
-/// Parse `expr_str` and substitute only free occurrences of session bindings
+fn eval_list_literal(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let resolved = match resolve_indexed_bindings(s.trim(), bindings) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let t = resolved.trim();
+    let Some(inner) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
+        return err_tag("ParseError", "malformed list literal");
+    };
+    let parts = split_top_args(inner);
+    let mut rendered = Vec::with_capacity(parts.len());
+    for part in parts {
+        let pt = part.trim();
+        if pt.starts_with('[') && pt.ends_with(']') {
+            let sub = if looks_like_matrix_str(pt) {
+                match resolve_matrix(pt, bindings, budget) {
+                    Ok(mat) => ok_tag(&format_matrix_plain(&mat)),
+                    Err(e) => return e,
+                }
+            } else {
+                eval_list_literal(pt, bindings, budget)
+            };
+            if let Some(val) = strip_result_tag(&sub) {
+                rendered.push(val.to_string());
+            } else {
+                return sub;
+            }
+        } else {
+            let mut arena = ExprArena::new();
+            let id = match parse_with_bindings(pt, bindings, &[], &mut arena, budget) {
+                Ok(id) => id,
+                Err(e) => return e,
+            };
+            let g = match simplify_identities(&mut arena, id, budget) {
+                Ok(g) => g,
+                Err(e) => return err_from_qedx(&e),
+            };
+            rendered.push(format_expr(&arena, g.final_expr, FormatKind::Plain));
+        }
+    }
+    ok_tag(&format!("[{}]", rendered.join(", ")))
+}
+
+fn try_eval_qty_literal(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Option<String> {
+    let (val_s, unit_s) = split_qty_arg(s)?;
+    if unit_s.contains(['(', ')', '+', '-', '*', '=']) {
+        // Note: `/` is allowed inside unit strings like `km/h` or `m/s`,
+        // so require val_s not to be empty and unit_s not to have spaces or operator ambiguity.
+    }
+    if unit_s.contains(['(', ')', '+', '=']) {
+        return None;
+    }
+    if bindings.iter().any(|(k, _)| k == unit_s) {
+        return None;
+    }
+    if matches!(unit_s, "x" | "y" | "z" | "i" | "e" | "pi" | "t" | "n" | "k") {
+        return None;
+    }
+    let unit = lookup_unit(unit_s, budget).ok()?;
+    let val = resolve_rat(val_s, bindings, budget).ok()?;
+    Some(ok_tag(&format!("{val} {}", unit.symbol)))
+}
+
+fn split_top_semicolons(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut p = 0i32;
+    let mut b = 0i32;
+    let mut c = 0i32;
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => p += 1,
+            ')' => p = p.saturating_sub(1),
+            '[' => b += 1,
+            ']' => b = b.saturating_sub(1),
+            '{' => c += 1,
+            '}' => c = c.saturating_sub(1),
+            ';' if p == 0 && b == 0 && c == 0 => {
+                let seg = s[start..idx].trim();
+                if seg.is_empty() {
+                    return Vec::new();
+                }
+                out.push(seg);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if tail.is_empty() {
+        return Vec::new();
+    }
+    out.push(tail);
+    out
+}
+
+fn is_single_balanced_outer(s: &str, open: char, close: char) -> bool {
+    if !s.starts_with(open) || !s.ends_with(close) {
+        return false;
+    }
+    let mut depth = 0i32;
+    for (idx, ch) in s.char_indices() {
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth -= 1;
+            if depth == 0 {
+                return idx + ch.len_utf8() == s.len();
+            }
+        }
+    }
+    false
+}
+
+fn looks_like_matrix_str(s: &str) -> bool {
+    let t = s.trim();
+    if !t.starts_with('[') || !t.ends_with(']') {
+        return false;
+    }
+    let inner = t[1..t.len() - 1].trim();
+    if inner.is_empty() {
+        return false;
+    }
+    if inner.contains(';') {
+        return !inner.contains("[[");
+    }
+    let rows = split_top_args(inner);
+    if rows.is_empty() {
+        return false;
+    }
+    rows.iter().all(|row| {
+        let rt = row.trim();
+        rt.starts_with('[')
+            && rt.ends_with(']')
+            && is_single_balanced_outer(rt, '[', ']')
+            && !rt[1..rt.len() - 1].contains(['[', ']'])
+    })
+}
+
+fn try_parse_qty_output(val: &str, budget: &mut Budget) -> Option<(ExactRat, String)> {
+    let t = val.trim();
+    let rhs = if let Some((lhs, rest)) = t.split_once('=') {
+        let lhs_t = lhs.trim();
+        let valid_ident = !lhs_t.is_empty()
+            && lhs_t
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if valid_ident { rest.trim() } else { t }
+    } else {
+        t
+    };
+    let (num_s, unit_s) = split_qty_arg(rhs)?;
+    let num = parse_rat_or_decimal(num_s, budget).ok()?;
+    let unit = lookup_unit(unit_s, budget).ok()?;
+    Some((num, unit.symbol))
+}
+
+fn classify_tir_value(val: &str, budget: &mut Budget) -> TirValue {
+    let t = val.trim();
+    if looks_like_matrix_str(t)
+        && let Ok(mat) = parse_exact_matrix(t, budget)
+    {
+        return TirValue::Matrix(mat);
+    }
+    if let Some(pos) = t.find(" in {")
+        && let Some(inner) = t[pos + 5..].strip_suffix('}')
+    {
+        let var = t[..pos].trim().to_string();
+        let elements: Vec<String> = if inner.trim().is_empty() {
+            Vec::new()
+        } else {
+            split_top_args(inner)
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .collect()
+        };
+        return TirValue::Set { var, elements };
+    }
+    if t.starts_with('[') && t.ends_with(']') && is_single_balanced_outer(t, '[', ']') {
+        let inner = &t[1..t.len() - 1];
+        let elems: Vec<String> = if inner.trim().is_empty() {
+            Vec::new()
+        } else {
+            split_top_args(inner)
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .collect()
+        };
+        return TirValue::List(elems);
+    }
+    if t.starts_with('(') && t.ends_with(')') {
+        if is_single_balanced_outer(t, '(', ')') {
+            let inner = &t[1..t.len() - 1];
+            let elems = split_top_args(inner);
+            if elems.len() >= 2 {
+                return TirValue::Tuple(elems.into_iter().map(|s| s.trim().to_string()).collect());
+            }
+        } else {
+            let items = split_top_args(t);
+            if items.len() >= 2 {
+                return TirValue::List(items.into_iter().map(|s| s.trim().to_string()).collect());
+            }
+        }
+    }
+    if let Ok(r) = parse_rat_or_decimal(t, budget) {
+        return TirValue::Rat(r);
+    }
+    if let Some((value, unit)) = try_parse_qty_output(t, budget) {
+        return TirValue::Qty { value, unit };
+    }
+    if !t.is_empty()
+        && parse_expr(t, ParseMode::Lenient, &mut ExprArena::new(), budget).is_ok()
+    {
+        return TirValue::Expr(t.to_string());
+    }
+    TirValue::Raw(t.to_string())
+}
+
+pub(crate) fn resolve_indexed_bindings(
+    s: &str,
+    bindings: &[(String, TirValue)],
+) -> Result<String, String> {
+    if !s.contains('[') || bindings.is_empty() {
+        return Ok(s.to_string());
+    }
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &s[start..i];
+            if i < bytes.len() && bytes[i] == b'[' {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let idx_start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let idx_str = &s[idx_start..j];
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if !idx_str.is_empty()
+                    && j < bytes.len()
+                    && bytes[j] == b']'
+                    && let Some((_, val)) = bindings.iter().find(|(k, _)| k == ident)
+                {
+                    let Ok(idx) = idx_str.parse::<usize>() else {
+                        return Err(err_tag("IndexOutOfBounds", "index out of bounds"));
+                    };
+                    let elem = match val {
+                        TirValue::Set { elements, .. }
+                        | TirValue::List(elements)
+                        | TirValue::Tuple(elements) => elements.get(idx).cloned().ok_or_else(|| {
+                            err_tag(
+                                "IndexOutOfBounds",
+                                &format!("index {idx} out of bounds for '{ident}' (len {})", elements.len()),
+                            )
+                        })?,
+                        TirValue::Matrix(mat) => {
+                            if idx >= mat.rows {
+                                return Err(err_tag(
+                                    "IndexOutOfBounds",
+                                    &format!("row index {idx} out of bounds for '{ident}' ({} rows)", mat.rows),
+                                ));
+                            }
+                            let cols: Vec<String> = (0..mat.cols)
+                                .map(|c| mat.get(idx, c).to_string())
+                                .collect();
+                            format!("[{}]", cols.join(", "))
+                        }
+                        other => {
+                            return Err(err_tag(
+                                "BindingTypeError",
+                                &format!(
+                                    "cannot index scalar binding '{ident}' of type {}",
+                                    other.type_name()
+                                ),
+                            ));
+                        }
+                    };
+                    let trim_e = elem.trim();
+                    if trim_e.starts_with('[')
+                        || trim_e.starts_with('(')
+                        || trim_e.starts_with('{')
+                        || trim_e.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.')
+                    {
+                        out.push_str(trim_e);
+                    } else {
+                        out.push('(');
+                        out.push_str(trim_e);
+                        out.push(')');
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+            out.push_str(ident);
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok(out)
+}
+
+/// Parse `expr_str` and substitute only free occurrences of typed scalar session bindings
 /// that are not shadowed by `bound_vars`.
 pub(crate) fn parse_with_bindings(
     expr_str: &str,
-    bindings: &[(String, String)],
+    bindings: &[(String, TirValue)],
     bound_vars: &[&str],
     arena: &mut ExprArena,
     budget: &mut Budget,
 ) -> Result<ExprId, String> {
-    let mut root = match parse_expr(expr_str, ParseMode::Lenient, arena, budget) {
+    let resolved = resolve_indexed_bindings(expr_str, bindings)?;
+    let mut root = match parse_expr(&resolved, ParseMode::Lenient, arena, budget) {
         Ok(id) => id,
         Err(err) => return Err(err_tag("ParseError", &err.to_string())),
     };
@@ -330,7 +751,7 @@ pub(crate) fn parse_with_bindings(
     }
 
     let free = arena.free_vars(root);
-    for (name, val_str) in bindings {
+    for (name, val) in bindings {
         if bound_vars.contains(&name.as_str()) {
             continue;
         }
@@ -338,17 +759,64 @@ pub(crate) fn parse_with_bindings(
         if !free.contains(&sym) {
             continue;
         }
-        let val_id = match parse_expr(val_str, ParseMode::Lenient, arena, budget) {
-            Ok(id) => id,
-            Err(_) => continue,
+        let val_id = match val {
+            TirValue::Rat(r) => arena.rat(r.clone(), budget).map_err(|e| err_from_qedx(&e))?,
+            TirValue::Expr(s) => match parse_expr(s, ParseMode::Lenient, arena, budget) {
+                Ok(id) => id,
+                Err(e) => {
+                    return Err(err_tag(
+                        "BindingTypeError",
+                        &format!("invalid expression binding '{name}': {e}"),
+                    ));
+                }
+            },
+            other => {
+                return Err(err_tag(
+                    "BindingTypeError",
+                    &format!(
+                        "binding '{name}' has type {}, expected scalar expression",
+                        other.type_name()
+                    ),
+                ));
+            }
         };
         root = substitute(arena, root, sym, val_id, budget).map_err(|e| err_from_qedx(&e))?;
     }
     Ok(root)
 }
 
-fn exec_eval(expr_str: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
-    let expanded = match expand_inline_combinatorics(expr_str, bindings, budget, 0) {
+fn exec_eval(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() >= 2 && args[1..].iter().all(|a| classify_eval_assign(a).is_some()) {
+        let mut local_bindings = bindings.to_vec();
+        for a in &args[1..] {
+            if let Some((lhs, rhs)) = classify_eval_assign(a) {
+                let mut arena = ExprArena::new();
+                let exp_rhs = match expand_inline_combinatorics(rhs, bindings, budget, 0) {
+                    Ok(s) => s,
+                    Err(e) => return e,
+                };
+                let rhs_id = match parse_with_bindings(&exp_rhs, bindings, &[], &mut arena, budget) {
+                    Ok(id) => id,
+                    Err(e) => return e,
+                };
+                let g = match simplify_identities(&mut arena, rhs_id, budget) {
+                    Ok(g) => g,
+                    Err(e) => return err_from_qedx(&e),
+                };
+                let rhs_str = format_expr(&arena, g.final_expr, FormatKind::Plain);
+                let typed = classify_tir_value(&rhs_str, budget);
+                if let Some(ex) = local_bindings.iter_mut().find(|(k, _)| k == lhs) {
+                    ex.1 = typed;
+                } else {
+                    local_bindings.push((lhs.to_string(), typed));
+                }
+            }
+        }
+        return exec_eval(args[0], &local_bindings, budget);
+    }
+
+    let expanded = match expand_inline_combinatorics(inner, bindings, budget, 0) {
         Ok(s) => s,
         Err(err_xml) => return err_xml,
     };
@@ -367,9 +835,23 @@ fn exec_eval(expr_str: &str, bindings: &[(String, String)], budget: &mut Budget)
     ok_tag(&format_expr(&arena, graph.final_expr, FormatKind::Plain))
 }
 
+fn classify_eval_assign(s: &str) -> Option<(&str, &str)> {
+    let (lhs, rhs) = s.split_once(":=").or_else(|| s.split_once('='))?;
+    let lt = lhs.trim();
+    let rt = rhs.trim();
+    if lt.is_empty() || rt.is_empty() {
+        return None;
+    }
+    let valid = lt
+        .bytes()
+        .enumerate()
+        .all(|(i, b)| (b.is_ascii_alphabetic() || b == b'_') || (i > 0 && b.is_ascii_digit()));
+    if valid { Some((lt, rt)) } else { None }
+}
+
 fn expand_inline_combinatorics(
     expr_str: &str,
-    bindings: &[(String, String)],
+    bindings: &[(String, TirValue)],
     budget: &mut Budget,
     depth: usize,
 ) -> Result<String, String> {
@@ -446,7 +928,7 @@ fn expand_inline_combinatorics(
     Ok(out)
 }
 
-fn exec_solve(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_solve(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.is_empty() || args.len() > 2 {
         return err_tag("InvalidArgs", "solve expects solve(<eq_or_ineq>[, <var>])");
@@ -522,35 +1004,64 @@ fn exec_solve(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -
     }
 }
 
-fn exec_convert(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_convert(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
-    if args.len() != 3 {
-        return err_tag(
+    match args.as_slice() {
+        [qty_s, to_s] => {
+            let (val, from) = match resolve_qty(qty_s, bindings, budget) {
+                Ok(q) => q,
+                Err(e) => return e,
+            };
+            let to = match lookup_unit(to_s.trim(), budget) {
+                Ok(u) => u,
+                Err(err) => return err_from_unit(&err),
+            };
+            match convert_rat(&val, &from, &to, budget) {
+                Ok(out) => ok_tag(&format!("{out} {}", to.symbol)),
+                Err(err) => err_from_unit(&err),
+            }
+        }
+        [val_raw, from_s, to_s] => {
+            let trimmed_v = val_raw.trim();
+            let to = match lookup_unit(to_s.trim(), budget) {
+                Ok(u) => u,
+                Err(err) => return err_from_unit(&err),
+            };
+            let explicit_from = match lookup_unit(from_s.trim(), budget) {
+                Ok(u) => u,
+                Err(err) => return err_from_unit(&err),
+            };
+            if let Some((_, TirValue::Qty { value, unit })) =
+                bindings.iter().find(|(k, _)| k == trimmed_v)
+            {
+                let stored_from = match lookup_unit(unit, budget) {
+                    Ok(u) => u,
+                    Err(err) => return err_from_unit(&err),
+                };
+                if stored_from.dim != explicit_from.dim {
+                    return err_tag(
+                        "UnitMismatch",
+                        &format!("binding '{trimmed_v}' has unit {unit}, expected compatible with {}", explicit_from.symbol),
+                    );
+                }
+                return match convert_rat(value, &stored_from, &to, budget) {
+                    Ok(out) => ok_tag(&format!("{out} {}", to.symbol)),
+                    Err(err) => err_from_unit(&err),
+                };
+            }
+            let val = match resolve_rat(trimmed_v, bindings, budget) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            match convert_rat(&val, &explicit_from, &to, budget) {
+                Ok(out) => ok_tag(&format!("{out} {}", to.symbol)),
+                Err(err) => err_from_unit(&err),
+            }
+        }
+        _ => err_tag(
             "InvalidArgs",
-            "convert expects convert(<val>, <from_unit>, <to_unit>)",
-        );
-    }
-    let val_raw = args[0].trim();
-    let val_resolved = bindings
-        .iter()
-        .find(|(k, _)| k == val_raw)
-        .map_or(val_raw, |(_, v)| v.as_str());
-
-    let val = match parse_rat_or_decimal(val_resolved, budget) {
-        Ok(v) => v,
-        Err(err) => return err_from_qedx(&err),
-    };
-    let from = match lookup_unit(args[1].trim(), budget) {
-        Ok(u) => u,
-        Err(err) => return err_from_unit(&err),
-    };
-    let to = match lookup_unit(args[2].trim(), budget) {
-        Ok(u) => u,
-        Err(err) => return err_from_unit(&err),
-    };
-    match convert_rat(&val, &from, &to, budget) {
-        Ok(out) => ok_tag(&format!("{out} {}", to.symbol)),
-        Err(err) => err_from_unit(&err),
+            "convert expects convert(<val>, <from_unit>, <to_unit>) or convert(<qty>, <to_unit>)",
+        ),
     }
 }
 
@@ -565,45 +1076,21 @@ fn split_qty_arg(arg: &str) -> Option<(&str, &str)> {
     Some((val_t, unit_t))
 }
 
-fn exec_add_qty(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_add_qty(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag(
             "InvalidArgs",
-            "add expects add(<val1> <unit1>, <val2> <unit2>)",
+            "add expects add(<qty1>, <qty2>)",
         );
     }
-    let Some((v1_raw, u1_raw)) = split_qty_arg(args[0]) else {
-        return err_tag("InvalidArgs", "add first argument must be '<value> <unit>'");
+    let (v1, u1) = match resolve_qty(args[0], bindings, budget) {
+        Ok(q) => q,
+        Err(e) => return e,
     };
-    let Some((v2_raw, u2_raw)) = split_qty_arg(args[1]) else {
-        return err_tag("InvalidArgs", "add second argument must be '<value> <unit>'");
-    };
-
-    let v1_s = bindings
-        .iter()
-        .find(|(k, _)| k == v1_raw)
-        .map_or(v1_raw, |(_, v)| v.as_str());
-    let v2_s = bindings
-        .iter()
-        .find(|(k, _)| k == v2_raw)
-        .map_or(v2_raw, |(_, v)| v.as_str());
-
-    let v1 = match parse_rat_or_decimal(v1_s, budget) {
-        Ok(v) => v,
-        Err(err) => return err_from_qedx(&err),
-    };
-    let v2 = match parse_rat_or_decimal(v2_s, budget) {
-        Ok(v) => v,
-        Err(err) => return err_from_qedx(&err),
-    };
-    let u1 = match lookup_unit(u1_raw, budget) {
-        Ok(u) => u,
-        Err(err) => return err_from_unit(&err),
-    };
-    let u2 = match lookup_unit(u2_raw, budget) {
-        Ok(u) => u,
-        Err(err) => return err_from_unit(&err),
+    let (v2, u2) = match resolve_qty(args[1], bindings, budget) {
+        Ok(q) => q,
+        Err(e) => return e,
     };
     if u1.dim != u2.dim {
         return err_tag(
@@ -621,7 +1108,7 @@ fn exec_add_qty(inner: &str, bindings: &[(String, String)], budget: &mut Budget)
     }
 }
 
-fn exec_equiv(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_equiv(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "equiv expects equiv(<lhs>, <rhs>)");
@@ -643,7 +1130,7 @@ fn exec_equiv(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -
     ok_tag(if res.equivalent { "true" } else { "false" })
 }
 
-fn exec_diff(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_diff(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.is_empty() || args.len() > 2 {
         return err_tag("InvalidArgs", "diff expects diff(<expr>[, <var>])");
@@ -662,7 +1149,7 @@ fn exec_diff(inner: &str, bindings: &[(String, String)], budget: &mut Budget) ->
     }
 }
 
-fn exec_integrate(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_integrate(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.is_empty() || args.len() > 2 {
         return err_tag(
@@ -684,7 +1171,7 @@ fn exec_integrate(inner: &str, bindings: &[(String, String)], budget: &mut Budge
     }
 }
 
-fn exec_limit(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_limit(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 3 {
         return err_tag("InvalidArgs", "limit expects limit(<expr>, <var>, <point>)");
@@ -696,21 +1183,21 @@ fn exec_limit(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -
         "-inf" | "-oo" => LimitPoint::NegInf,
         _ if pt_str.ends_with('+') => {
             let core = pt_str.strip_suffix('+').unwrap_or(pt_str).trim();
-            match parse_rat_or_decimal(core, budget) {
+            match resolve_rat(core, bindings, budget) {
                 Ok(r) => LimitPoint::FromRight(r),
-                Err(err) => return err_from_qedx(&err),
+                Err(e) => return e,
             }
         }
         _ if pt_str.ends_with('-') => {
             let core = pt_str.strip_suffix('-').unwrap_or(pt_str).trim();
-            match parse_rat_or_decimal(core, budget) {
+            match resolve_rat(core, bindings, budget) {
                 Ok(r) => LimitPoint::FromLeft(r),
-                Err(err) => return err_from_qedx(&err),
+                Err(e) => return e,
             }
         }
-        _ => match parse_rat_or_decimal(pt_str, budget) {
+        _ => match resolve_rat(pt_str, bindings, budget) {
             Ok(r) => LimitPoint::Finite(r),
-            Err(err) => return err_from_qedx(&err),
+            Err(e) => return e,
         },
     };
     let mut arena = ExprArena::new();
@@ -730,7 +1217,7 @@ fn exec_limit(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -
     }
 }
 
-fn exec_taylor(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_taylor(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 4 {
         return err_tag(
@@ -739,12 +1226,13 @@ fn exec_taylor(inner: &str, bindings: &[(String, String)], budget: &mut Budget) 
         );
     }
     let var_name = args[1].trim();
-    let center = match parse_rat_or_decimal(args[2].trim(), budget) {
+    let center = match resolve_rat(args[2].trim(), bindings, budget) {
         Ok(r) => r,
-        Err(err) => return err_from_qedx(&err),
+        Err(e) => return e,
     };
-    let Ok(order) = args[3].trim().parse::<u32>() else {
-        return err_tag("InvalidArgs", "taylor order must be a non-negative integer");
+    let order = match resolve_u32(args[3].trim(), bindings, budget) {
+        Ok(o) => o,
+        Err(e) => return e,
     };
     if order > 12 {
         return err_tag("InvalidArgs", "taylor order capped at 12");
@@ -762,7 +1250,7 @@ fn exec_taylor(inner: &str, bindings: &[(String, String)], budget: &mut Budget) 
     }
 }
 
-fn exec_factor(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_factor(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.is_empty() || args.len() > 2 {
         return err_tag("InvalidArgs", "factor expects factor(<poly>[, <var>])");
@@ -792,55 +1280,68 @@ fn exec_factor(inner: &str, bindings: &[(String, String)], budget: &mut Budget) 
 }
 
 #[cfg(feature = "chem")]
-fn exec_balance(inner: &str, budget: &mut Budget) -> String {
-    match balance_reaction(inner.trim(), budget) {
+fn exec_balance(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let trimmed = inner.trim();
+    let resolved = bindings
+        .iter()
+        .find(|(k, _)| k == trimmed)
+        .and_then(|(_, v)| match v {
+            TirValue::Raw(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .unwrap_or(trimmed);
+    match balance_reaction(resolved, budget) {
         Ok(b) => ok_tag(&b.to_string()),
         Err(err) => err_from_chem(&err),
     }
 }
 
 #[cfg(feature = "chem")]
-fn exec_ph_weak(inner: &str) -> String {
+fn exec_ph_weak(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "ph_weak expects ph_weak(<C>, <Ka>)");
     }
-    let Ok(c) = args[0].trim().parse::<f64>() else {
-        return err_tag("InvalidArgs", "invalid concentration C");
+    let c = match resolve_f64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
     };
-    let Ok(ka) = args[1].trim().parse::<f64>() else {
-        return err_tag("InvalidArgs", "invalid Ka");
+    let ka = match resolve_f64(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
     };
     match ph_weak_acid(c, ka) {
         Ok(res) => ok_tag(&format!(
-            "pH={:.4}, pOH={:.4}, [H+]={:.6e} M",
-            res.ph, res.poh, res.h_plus_m
+            "[{},{},{}]",
+            fmt_compact_f64(res.ph),
+            fmt_compact_f64(res.poh),
+            fmt_compact_f64(res.h_plus_m)
         )),
         Err(err) => err_from_chem(&err),
     }
 }
 
 #[cfg(feature = "chem")]
-fn exec_gibbs(inner: &str, budget: &mut Budget) -> String {
+fn exec_gibbs(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 3 {
         return err_tag("InvalidArgs", "gibbs expects gibbs(<dH_kJ>, <dS_J_K>, <T_K>)");
     }
-    let dh_kj = match parse_rat_or_decimal(args[0].trim(), budget) {
+    let dh_kj = match resolve_rat(args[0], bindings, budget) {
         Ok(v) => v,
-        Err(err) => return err_from_qedx(&err),
+        Err(e) => return e,
     };
     let dh_j = match dh_kj.mul(&ExactRat::from_i32(1000), budget) {
         Ok(v) => v,
         Err(err) => return err_from_qedx(&err),
     };
-    let ds_j = match parse_rat_or_decimal(args[1].trim(), budget) {
+    let ds_j = match resolve_rat(args[1], bindings, budget) {
         Ok(v) => v,
-        Err(err) => return err_from_qedx(&err),
+        Err(e) => return e,
     };
-    let t_k = match parse_rat_or_decimal(args[2].trim(), budget) {
+    let t_k = match resolve_rat(args[2], bindings, budget) {
         Ok(v) => v,
-        Err(err) => return err_from_qedx(&err),
+        Err(e) => return e,
     };
     match gibbs_free_energy(&dh_j, &ds_j, &t_k, budget) {
         Ok(res) => ok_tag(&format!(
@@ -866,12 +1367,13 @@ pub(crate) fn err_from_chem(err: &ChemError) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn exec_dimcheck(inner: &str, budget: &mut Budget) -> String {
+fn exec_dimcheck(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "dimcheck expects dimcheck(<rel>, <var=dim;...>)");
     }
     let mut var_dims = Vec::new();
+    let mut bound_names = Vec::new();
     for pair in args[1].split([';', ',']).filter(|s| !s.trim().is_empty()) {
         let Some((v, d)) = pair.split_once('=') else {
             return err_tag("InvalidArgs", "invalid dim specification");
@@ -879,13 +1381,15 @@ fn exec_dimcheck(inner: &str, budget: &mut Budget) -> String {
         let Some(dv) = parse_dim_name(d) else {
             return err_tag("UnknownDimension", d.trim());
         };
-        var_dims.push((v.trim().to_string(), dv));
+        let vn = v.trim();
+        bound_names.push(vn);
+        var_dims.push((vn.to_string(), dv));
     }
 
     let mut arena = ExprArena::new();
-    let rel = match parse_expr(args[0].trim(), ParseMode::Lenient, &mut arena, budget) {
+    let rel = match parse_with_bindings(args[0].trim(), bindings, &bound_names, &mut arena, budget) {
         Ok(id) => id,
-        Err(err) => return err_tag("ParseError", &err.to_string()),
+        Err(err_xml) => return err_xml,
     };
     let res = prove_dimensional_consistency(&arena, rel, &var_dims);
     if res.valid {
@@ -899,7 +1403,7 @@ fn exec_dimcheck(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn exec_phys(inner: &str, budget: &mut Budget) -> String {
+fn exec_phys(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "phys expects phys(<target>, <k1=v1 u1; ...>)");
@@ -907,7 +1411,7 @@ fn exec_phys(inner: &str, budget: &mut Budget) -> String {
     let Some(target) = PhysVar::from_symbol(args[0].trim()) else {
         return err_tag("InvalidArgs", &format!("unknown physics var '{}'", args[0].trim()));
     };
-    let givens = match parse_phys_givens(args[1], budget) {
+    let givens = match parse_phys_givens(args[1], bindings, budget) {
         Ok(g) => g,
         Err(err_xml) => return err_xml,
     };
@@ -925,7 +1429,7 @@ fn exec_phys(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn exec_ode(inner: &str, budget: &mut Budget) -> String {
+fn exec_ode(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() < 4 {
         return err_tag("InvalidArgs", "ode expects ode(rlc|rc|sho, params...)");
@@ -934,13 +1438,13 @@ fn exec_ode(inner: &str, budget: &mut Budget) -> String {
     let t_sym = arena.intern_sym("t");
     match args[0].trim().to_ascii_lowercase().as_str() {
         "rlc" if args.len() == 4 => {
-            let Ok(r) = parse_rat_or_decimal(args[1].trim(), budget) else {
+            let Ok(r) = resolve_rat(args[1], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid R");
             };
-            let Ok(l) = parse_rat_or_decimal(args[2].trim(), budget) else {
+            let Ok(l) = resolve_rat(args[2], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid L");
             };
-            let Ok(c) = parse_rat_or_decimal(args[3].trim(), budget) else {
+            let Ok(c) = resolve_rat(args[3], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid C");
             };
             match classify_rlc(&r, &l, &c, budget) {
@@ -952,13 +1456,13 @@ fn exec_ode(inner: &str, budget: &mut Budget) -> String {
             }
         }
         "rc" if args.len() == 4 => {
-            let Ok(r) = parse_rat_or_decimal(args[1].trim(), budget) else {
+            let Ok(r) = resolve_rat(args[1], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid R");
             };
-            let Ok(c) = parse_rat_or_decimal(args[2].trim(), budget) else {
+            let Ok(c) = resolve_rat(args[2], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid C");
             };
-            let Ok(v0) = parse_rat_or_decimal(args[3].trim(), budget) else {
+            let Ok(v0) = resolve_rat(args[3], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid V0");
             };
             match solve_rc_charging(&mut arena, &r, &c, &v0, t_sym, budget) {
@@ -971,16 +1475,16 @@ fn exec_ode(inner: &str, budget: &mut Budget) -> String {
             }
         }
         "sho" if args.len() == 5 => {
-            let Ok(m) = parse_rat_or_decimal(args[1].trim(), budget) else {
+            let Ok(m) = resolve_rat(args[1], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid m");
             };
-            let Ok(k) = parse_rat_or_decimal(args[2].trim(), budget) else {
+            let Ok(k) = resolve_rat(args[2], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid k");
             };
-            let Ok(x0) = parse_rat_or_decimal(args[3].trim(), budget) else {
+            let Ok(x0) = resolve_rat(args[3], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid x0");
             };
-            let Ok(v0) = parse_rat_or_decimal(args[4].trim(), budget) else {
+            let Ok(v0) = resolve_rat(args[4], bindings, budget) else {
                 return err_tag("InvalidArgs", "invalid v0");
             };
             match solve_harmonic_oscillator(&mut arena, &m, &k, &x0, &v0, t_sym, budget) {
@@ -998,6 +1502,7 @@ fn exec_ode(inner: &str, budget: &mut Budget) -> String {
 #[cfg(feature = "phys")]
 pub(crate) fn parse_phys_givens(
     givens_str: &str,
+    bindings: &[(String, TirValue)],
     budget: &mut Budget,
 ) -> Result<Vec<(PhysVar, ExactRat, Unit)>, String> {
     let mut givens = Vec::new();
@@ -1011,14 +1516,21 @@ pub(crate) fn parse_phys_givens(
                 &format!("unknown physics var '{}'", lhs.trim()),
             ));
         };
-        let mut parts = rhs.split_whitespace();
-        let Some(val_s) = parts.next() else {
-            return Err(err_tag("InvalidArgs", &format!("missing value in '{item}'")));
-        };
-        let unit_s = parts.next().unwrap_or("1");
-        let val = parse_rat_or_decimal(val_s, budget).map_err(|e| err_from_qedx(&e))?;
-        let unit = lookup_unit(unit_s, budget).map_err(|e| err_from_unit(&e))?;
-        givens.push((pv, val, unit));
+        let rhs_t = rhs.trim();
+        if let Some((_, TirValue::Qty { value, unit })) = bindings.iter().find(|(k, _)| k == rhs_t) {
+            let u = lookup_unit(unit, budget).map_err(|e| err_from_unit(&e))?;
+            givens.push((pv, value.clone(), u));
+            continue;
+        }
+        if let Some((val_s, unit_s)) = split_qty_arg(rhs_t) {
+            let val = resolve_rat(val_s, bindings, budget)?;
+            let unit = lookup_unit(unit_s, budget).map_err(|e| err_from_unit(&e))?;
+            givens.push((pv, val, unit));
+        } else {
+            let val = resolve_rat(rhs_t, bindings, budget)?;
+            let unit = lookup_unit("1", budget).map_err(|e| err_from_unit(&e))?;
+            givens.push((pv, val, unit));
+        }
     }
     Ok(givens)
 }
@@ -1067,7 +1579,7 @@ fn strip_calc_tags(s: &str) -> &str {
     s
 }
 
-fn exec_expand(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_expand(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 1 {
         return err_tag("InvalidArgs", "expand expects 1 expression argument");
@@ -1085,7 +1597,7 @@ fn exec_expand(inner: &str, bindings: &[(String, String)], budget: &mut Budget) 
 
 fn exec_partial_fractions(
     inner: &str,
-    bindings: &[(String, String)],
+    bindings: &[(String, TirValue)],
     budget: &mut Budget,
 ) -> String {
     let args = split_top_args(inner);
@@ -1150,7 +1662,7 @@ fn exec_partial_fractions(
 
 fn exec_solve_complex(
     inner: &str,
-    bindings: &[(String, String)],
+    bindings: &[(String, TirValue)],
     budget: &mut Budget,
 ) -> String {
     let args = split_top_args(inner);
@@ -1190,7 +1702,7 @@ fn exec_solve_complex(
     }
 }
 
-fn exec_nintegrate(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_nintegrate(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     let (expr_s, var_name, a_s, b_s) = match args.as_slice() {
         [e, a, b] => (*e, "x", *a, *b),
@@ -1208,8 +1720,13 @@ fn exec_nintegrate(inner: &str, bindings: &[(String, String)], budget: &mut Budg
         Err(err_xml) => return err_xml,
     };
     let var = arena.intern_sym(var_name);
-    let (Ok(a), Ok(b)) = (a_s.trim().parse::<f64>(), b_s.trim().parse::<f64>()) else {
-        return err_tag("InvalidArgs", "invalid integration bounds");
+    let a = match resolve_f64(a_s, bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let b = match resolve_f64(b_s, bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
     };
     match nintegrate_simpson(&arena, expr, var, a, b, 1e-7, budget) {
         Ok(val) => ok_tag(&format!("{val}")),
@@ -1217,7 +1734,7 @@ fn exec_nintegrate(inner: &str, bindings: &[(String, String)], budget: &mut Budg
     }
 }
 
-fn exec_nroots(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_nroots(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     let (expr_s, var_name, a_s, b_s) = match args.as_slice() {
         [e, a, b] => (*e, "x", *a, *b),
@@ -1232,8 +1749,13 @@ fn exec_nroots(inner: &str, bindings: &[(String, String)], budget: &mut Budget) 
         Err(err_xml) => return err_xml,
     };
     let var = arena.intern_sym(var_name);
-    let (Ok(a), Ok(b)) = (a_s.trim().parse::<f64>(), b_s.trim().parse::<f64>()) else {
-        return err_tag("InvalidArgs", "invalid root interval bounds");
+    let a = match resolve_f64(a_s, bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let b = match resolve_f64(b_s, bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
     };
     match nroots_interval(&arena, expr, var, a, b, 400, budget) {
         Ok(roots) => {
@@ -1244,10 +1766,15 @@ fn exec_nroots(inner: &str, bindings: &[(String, String)], budget: &mut Budget) 
     }
 }
 
-fn exec_matrix_unary(inner: &str, op: &str, budget: &mut Budget) -> String {
-    let m = match parse_exact_matrix(inner, budget) {
+fn exec_matrix_unary(
+    inner: &str,
+    op: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let m = match resolve_matrix(inner, bindings, budget) {
         Ok(mat) => mat,
-        Err(err) => return err_from_qedx(&err),
+        Err(err_xml) => return err_xml,
     };
     match op {
         "rref" => match m.rref(budget) {
@@ -1283,7 +1810,16 @@ fn exec_matrix_unary(inner: &str, op: &str, budget: &mut Budget) -> String {
                 .map(|r| (0..m.cols).map(|c| m.get(r, c).to_f64_approx()).collect())
                 .collect();
             match lu_decompose(&mf, budget) {
-                Ok(lu) => ok_tag(&format!("P={:?}, det={:.4}", lu.p, lu.det_approx)),
+                Ok(lu) => {
+                    let p_str: Vec<String> = lu.p.iter().map(ToString::to_string).collect();
+                    ok_tag(&format!(
+                        "[[{}],{},{},{}]",
+                        p_str.join(","),
+                        fmt_compact_f64_mat(&lu.l),
+                        fmt_compact_f64_mat(&lu.u),
+                        fmt_compact_f64(lu.det_approx)
+                    ))
+                }
                 Err(err) => err_from_qedx(&err),
             }
         }
@@ -1292,7 +1828,11 @@ fn exec_matrix_unary(inner: &str, op: &str, budget: &mut Budget) -> String {
                 .map(|r| (0..m.cols).map(|c| m.get(r, c).to_f64_approx()).collect())
                 .collect();
             match qr_decompose(&mf, budget) {
-                Ok(qr) => ok_tag(&format!("Q={}x{}, R={}x{}", qr.q.len(), qr.q[0].len(), qr.r.len(), qr.r[0].len())),
+                Ok(qr) => ok_tag(&format!(
+                    "[{},{}]",
+                    fmt_compact_f64_mat(&qr.q),
+                    fmt_compact_f64_mat(&qr.r)
+                )),
                 Err(err) => err_from_qedx(&err),
             }
         }
@@ -1300,36 +1840,24 @@ fn exec_matrix_unary(inner: &str, op: &str, budget: &mut Budget) -> String {
     }
 }
 
-fn exec_fft(inner: &str, budget: &mut Budget) -> String {
-    let trimmed = inner.trim().trim_start_matches('[').trim_end_matches(']');
-    let toks: Vec<&str> = if trimmed.contains(',') || trimmed.contains(';') {
-        trimmed
-            .split([',', ';'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect()
-    } else {
-        trimmed.split_whitespace().collect()
+fn exec_fft(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let vals = match resolve_f64_vec(inner, bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
     };
-    let mut vals = Vec::with_capacity(toks.len());
-    for t in toks {
-        let Ok(v) = t.parse::<f64>() else {
-            return err_tag("InvalidArgs", "fft expects comma-separated numeric floats");
-        };
-        vals.push(v);
-    }
     match fft_1d(&vals, budget) {
         Ok(bins) => {
-            let mags: Vec<String> = bins.iter().map(|b| format!("{:.4}", b.magnitude)).collect();
-            ok_tag(&format!("mags=[{}]", mags.join(", ")))
+            let mags: Vec<String> = bins.iter().map(|b| fmt_compact_f64(b.magnitude)).collect();
+            ok_tag(&format!("[{}]", mags.join(",")))
         }
         Err(err) => err_from_qedx(&err),
     }
 }
 
-fn exec_factor_int(inner: &str, budget: &mut Budget) -> String {
-    let Ok(n) = ExactInt::from_str_radix10(inner.trim(), budget) else {
-        return err_tag("InvalidArgs", "factor_int expects a positive integer");
+fn exec_factor_int(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let n = match resolve_int(inner, bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
     };
     match prime_factorize(&n, budget) {
         Ok(factors) => {
@@ -1352,9 +1880,10 @@ fn exec_factor_int(inner: &str, budget: &mut Budget) -> String {
     }
 }
 
-fn exec_is_prime(inner: &str, budget: &mut Budget) -> String {
-    let Ok(n) = ExactInt::from_str_radix10(inner.trim(), budget) else {
-        return err_tag("InvalidArgs", "is_prime expects an integer");
+fn exec_is_prime(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let n = match resolve_int(inner, bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
     };
     match is_prime(&n, budget) {
         Ok(ans) => ok_tag(if ans { "true" } else { "false" }),
@@ -1362,16 +1891,18 @@ fn exec_is_prime(inner: &str, budget: &mut Budget) -> String {
     }
 }
 
-fn exec_gcd(inner: &str, budget: &mut Budget) -> String {
+fn exec_gcd(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "gcd expects gcd(a, b)");
     }
-    let (Ok(a), Ok(b)) = (
-        ExactInt::from_str_radix10(args[0].trim(), budget),
-        ExactInt::from_str_radix10(args[1].trim(), budget),
-    ) else {
-        return err_tag("InvalidArgs", "gcd arguments must be integers");
+    let a = match resolve_int(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
+    };
+    let b = match resolve_int(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
     };
     match extended_gcd(&a, &b, budget) {
         Ok(eg) => ok_tag(&format!("{}", eg.g)),
@@ -1379,7 +1910,7 @@ fn exec_gcd(inner: &str, budget: &mut Budget) -> String {
     }
 }
 
-fn exec_crt(inner: &str, budget: &mut Budget) -> String {
+fn exec_crt(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     let mut congs: Vec<(ExactInt, ExactInt)> = Vec::new();
     if inner.contains(';') || inner.contains("mod") {
@@ -1387,22 +1918,26 @@ fn exec_crt(inner: &str, budget: &mut Budget) -> String {
             let Some((a_s, m_s)) = part.split_once("mod") else {
                 return err_tag("InvalidArgs", "crt expects 'a1 mod m1; a2 mod m2' or crt(a1,m1,a2,m2)");
             };
-            let (Ok(a), Ok(m)) = (
-                ExactInt::from_str_radix10(a_s.trim(), budget),
-                ExactInt::from_str_radix10(m_s.trim(), budget),
-            ) else {
-                return err_tag("InvalidArgs", "invalid integer in crt");
+            let a = match resolve_int(a_s, bindings, budget) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let m = match resolve_int(m_s, bindings, budget) {
+                Ok(v) => v,
+                Err(e) => return e,
             };
             congs.push((a, m));
         }
     } else if args.len() >= 2 && args.len().is_multiple_of(2) {
         let (pairs, _) = args.as_chunks::<2>();
         for pair in pairs {
-            let (Ok(a), Ok(m)) = (
-                ExactInt::from_str_radix10(pair[0].trim(), budget),
-                ExactInt::from_str_radix10(pair[1].trim(), budget),
-            ) else {
-                return err_tag("InvalidArgs", "invalid integer in crt");
+            let a = match resolve_int(pair[0], bindings, budget) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let m = match resolve_int(pair[1], bindings, budget) {
+                Ok(v) => v,
+                Err(e) => return e,
             };
             congs.push((a, m));
         }
@@ -1430,18 +1965,20 @@ enum AssignmentKind<'a> {
 }
 
 fn classify_assignment(s: &str) -> AssignmentKind<'_> {
-    let Some(eq_idx) = s.find('=') else {
+    let (lhs, rhs) = if let Some((l, r)) = s.split_once(":=") {
+        (l.trim(), r.trim())
+    } else if let Some(eq_idx) = s.find('=') {
+        // Ignore <=, >=, !=, ==
+        if eq_idx > 0 && matches!(s.as_bytes()[eq_idx - 1], b'<' | b'>' | b'!') {
+            return AssignmentKind::None;
+        }
+        if s.as_bytes().get(eq_idx + 1) == Some(&b'=') {
+            return AssignmentKind::None;
+        }
+        (s[..eq_idx].trim(), s[eq_idx + 1..].trim())
+    } else {
         return AssignmentKind::None;
     };
-    // Ignore <=, >=, !=, ==
-    if eq_idx > 0 && matches!(s.as_bytes()[eq_idx - 1], b'<' | b'>' | b'!') {
-        return AssignmentKind::None;
-    }
-    if s.as_bytes().get(eq_idx + 1) == Some(&b'=') {
-        return AssignmentKind::None;
-    }
-    let lhs = s[..eq_idx].trim();
-    let rhs = s[eq_idx + 1..].trim();
     if lhs.is_empty() || rhs.is_empty() {
         return AssignmentKind::None;
     }
@@ -1467,8 +2004,10 @@ fn is_reserved_ident(s: &str) -> bool {
             | "solve"
             | "solve_complex"
             | "convert"
+            | "add"
             | "equiv"
             | "balance"
+            | "balance_chem"
             | "dimcheck"
             | "diff"
             | "grad"
@@ -1512,11 +2051,44 @@ fn is_reserved_ident(s: &str) -> bool {
             | "ode"
             | "cross"
             | "relativity"
+            | "lorentz"
+            | "rotation"
+            | "resistors"
+            | "photoelectric"
             | "bohr"
             | "ph_weak"
             | "gibbs"
             | "smiles"
             | "faraday"
+            // Graduate & TCB/Ball TIR verbs
+            | "tcb_poly_eq"
+            | "tcb_deriv"
+            | "tcb_antideriv"
+            | "tcb_sos"
+            | "eval_ball"
+            | "curl"
+            | "laplacian"
+            | "lagrange2d"
+            | "laplace"
+            | "inv_laplace"
+            | "expm2"
+            | "pde_mode"
+            | "groebner"
+            | "residue"
+            | "contour_int"
+            | "asymptotic"
+            | "series_test"
+            | "sylow"
+            | "jordan"
+            | "euler_lagrange"
+            | "hamiltonian"
+            | "poisson"
+            | "commutator"
+            | "minkowski"
+            | "partition_z"
+            | "huckel"
+            | "point_group"
+            | "eyring"
     )
 }
 
@@ -1579,7 +2151,7 @@ pub fn parse_rat_or_decimal(s: &str, budget: &mut Budget) -> Result<ExactRat, Qe
     }
 }
 
-fn exec_grad(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_grad(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.is_empty() {
         return err_tag("InvalidArgs", "grad expects grad(expr, v1, v2, ...)");
@@ -1607,7 +2179,7 @@ fn exec_grad(inner: &str, bindings: &[(String, String)], budget: &mut Budget) ->
     }
 }
 
-fn exec_sys2(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_sys2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 && args.len() != 4 {
         return err_tag("InvalidArgs", "sys2 expects sys2(eq1, eq2 [, x, y])");
@@ -1646,16 +2218,16 @@ fn exec_sys2(inner: &str, bindings: &[(String, String)], budget: &mut Budget) ->
     }
 }
 
-fn exec_ode2(inner: &str, budget: &mut Budget) -> String {
+fn exec_ode2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 5 && args.len() != 6 {
         return err_tag("InvalidArgs", "ode2 expects ode2(a, b, c, y0, dy0 [, const_k])");
     }
     let mut vals = Vec::with_capacity(args.len());
     for a in &args {
-        match parse_rat_or_decimal(a, budget) {
+        match resolve_rat(a, bindings, budget) {
             Ok(r) => vals.push(r),
-            Err(err) => return err_from_qedx(&err),
+            Err(err_xml) => return err_xml,
         }
     }
     let forcing = if vals.len() == 6 {
@@ -1682,13 +2254,22 @@ fn exec_ode2(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "chem")]
-fn exec_smiles(inner: &str, budget: &mut Budget) -> String {
-    let smi = inner.trim().trim_matches('"').trim_matches('\'');
+fn exec_smiles(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let trimmed = inner.trim();
+    let smi_raw = bindings
+        .iter()
+        .find(|(k, _)| k == trimmed)
+        .and_then(|(_, v)| match v {
+            TirValue::Raw(s) | TirValue::Expr(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .unwrap_or(trimmed);
+    let smi = smi_raw.trim_matches('"').trim_matches('\'');
     match parse_smiles_formula(smi, budget) {
         Ok(a) => ok_tag(&format!(
-            "{} (M={:.4} g/mol, IHD={})",
+            "[{},{},{}]",
             a.hill_formula,
-            a.molar_mass_g_mol.to_f64_approx(),
+            fmt_compact_f64(a.molar_mass_g_mol.to_f64_approx()),
             a.ihd
         )),
         Err(err) => err_from_chem(&err),
@@ -1696,23 +2277,32 @@ fn exec_smiles(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "chem")]
-fn exec_faraday(inner: &str) -> String {
+fn exec_faraday(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 4 {
         return err_tag("InvalidArgs", "faraday expects faraday(I_A, t_s, n_e, M_g_mol)");
     }
-    let (Ok(cur), Ok(t), Ok(n), Ok(m)) = (
-        args[0].parse::<f64>(),
-        args[1].parse::<f64>(),
-        args[2].parse::<u32>(),
-        args[3].parse::<f64>(),
-    ) else {
-        return err_tag("InvalidArgs", "invalid numeric arguments for faraday");
+    let cur = match resolve_f64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let t = match resolve_f64(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let n = match resolve_u32(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let m = match resolve_f64(args[3], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
     };
     match faraday_electrolysis(cur, t, n, m) {
         Ok(res) => ok_tag(&format!(
-            "m={:.4} g ({:.4} mol)",
-            res.mass_deposited_g, res.moles_deposited
+            "[{},{}]",
+            fmt_compact_f64(res.mass_deposited_g),
+            fmt_compact_f64(res.moles_deposited)
         )),
         Err(err) => err_from_chem(&err),
     }
@@ -1730,16 +2320,16 @@ pub(crate) fn err_from_phys(err: &PhysError) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn exec_cross(inner: &str, budget: &mut Budget) -> String {
+fn exec_cross(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 6 {
         return err_tag("InvalidArgs", "cross expects cross(ax, ay, az, bx, by, bz)");
     }
     let mut nums = Vec::with_capacity(6);
     for s in args {
-        match parse_rat_or_decimal(s, budget) {
+        match resolve_rat(s, bindings, budget) {
             Ok(r) => nums.push(r),
-            Err(err) => return err_from_qedx(&err),
+            Err(err_xml) => return err_xml,
         }
     }
     let va = Vec3Rat::new(nums[0].clone(), nums[1].clone(), nums[2].clone());
@@ -1751,43 +2341,56 @@ fn exec_cross(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn exec_relativity(inner: &str) -> String {
+fn exec_relativity(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "relativity expects relativity(mass_kg, beta)");
     }
-    let (Ok(m), Ok(beta)) = (args[0].parse::<f64>(), args[1].parse::<f64>()) else {
-        return err_tag("InvalidArgs", "invalid floats for relativity");
+    let m = match resolve_f64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let beta = match resolve_f64(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
     };
     match relativistic_kinematics(m, beta) {
         Ok(r) => ok_tag(&format!(
-            "gamma={:.6}, E={:.4e} J, K={:.4e} J",
-            r.gamma, r.total_energy_j, r.kinetic_energy_j
+            "[{},{},{}]",
+            fmt_compact_f64(r.gamma),
+            fmt_compact_f64(r.total_energy_j),
+            fmt_compact_f64(r.kinetic_energy_j)
         )),
         Err(err) => err_from_phys(&err),
     }
 }
 
 #[cfg(feature = "phys")]
-fn exec_bohr(inner: &str) -> String {
+fn exec_bohr(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "bohr expects bohr(n_init, n_final)");
     }
-    let (Ok(n1), Ok(n2)) = (args[0].parse::<u32>(), args[1].parse::<u32>()) else {
-        return err_tag("InvalidArgs", "bohr levels must be positive integers");
+    let n1 = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let n2 = match resolve_u32(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
     };
     match bohr_hydrogen_transition(n1, n2) {
         Ok(b) => ok_tag(&format!(
-            "dE={:.4} eV, lambda={:.2} nm",
-            b.delta_e_ev, b.wavelength_nm
+            "[{},{}]",
+            fmt_compact_f64(b.delta_e_ev),
+            fmt_compact_f64(b.wavelength_nm)
         )),
         Err(err) => err_from_phys(&err),
     }
 }
 
 #[cfg(feature = "phys")]
-fn exec_lorentz(inner: &str, budget: &mut Budget) -> String {
+fn exec_lorentz(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 10 {
         return err_tag(
@@ -1797,9 +2400,9 @@ fn exec_lorentz(inner: &str, budget: &mut Budget) -> String {
     }
     let mut vals = Vec::with_capacity(10);
     for a in args {
-        match parse_rat_or_decimal(a, budget) {
+        match resolve_rat(a, bindings, budget) {
             Ok(v) => vals.push(v),
-            Err(err) => return err_from_qedx(&err),
+            Err(err_xml) => return err_xml,
         }
     }
     let e_vec = Vec3Rat::new(vals[1].clone(), vals[2].clone(), vals[3].clone());
@@ -1812,7 +2415,7 @@ fn exec_lorentz(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn exec_rotation(inner: &str, budget: &mut Budget) -> String {
+fn exec_rotation(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 4 && args.len() != 5 {
         return err_tag(
@@ -1822,9 +2425,9 @@ fn exec_rotation(inner: &str, budget: &mut Budget) -> String {
     }
     let mut vals = Vec::with_capacity(4);
     for a in &args[..4] {
-        match parse_rat_or_decimal(a, budget) {
+        match resolve_rat(a, bindings, budget) {
             Ok(v) => vals.push(v),
-            Err(err) => return err_from_qedx(&err),
+            Err(err_xml) => return err_xml,
         }
     }
     let mode = args
@@ -1843,16 +2446,16 @@ fn exec_rotation(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn exec_resistors(inner: &str, budget: &mut Budget) -> String {
+fn exec_resistors(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 3 {
         return err_tag("InvalidArgs", "resistors expects resistors(r1, r2, r3)");
     }
     let mut vals = Vec::with_capacity(3);
     for a in args {
-        match parse_rat_or_decimal(a, budget) {
+        match resolve_rat(a, bindings, budget) {
             Ok(v) => vals.push(v),
-            Err(err) => return err_from_qedx(&err),
+            Err(err_xml) => return err_xml,
         }
     }
     let r_par = match resistors_parallel(&[vals[0].clone(), vals[1].clone()], budget) {
@@ -1866,7 +2469,7 @@ fn exec_resistors(inner: &str, budget: &mut Budget) -> String {
 }
 
 #[cfg(feature = "phys")]
-fn exec_photoelectric(inner: &str) -> String {
+fn exec_photoelectric(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag(
@@ -1874,9 +2477,13 @@ fn exec_photoelectric(inner: &str) -> String {
             "photoelectric expects photoelectric(lambda_nm, phi_ev)",
         );
     }
-    let (Ok(lambda_nm), Ok(phi_ev)) = (args[0].trim().parse::<f64>(), args[1].trim().parse::<f64>())
-    else {
-        return err_tag("InvalidArgs", "invalid floats for photoelectric");
+    let lambda_nm = match resolve_f64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let phi_ev = match resolve_f64(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
     };
     match photoelectric_max_ke_ev(lambda_nm, phi_ev) {
         Ok(res) if res.ejected => ok_tag(&format!("{:.3} eV", res.max_ke_ev)),
@@ -1887,22 +2494,13 @@ fn exec_photoelectric(inner: &str) -> String {
 
 fn eval_bound_i64(
     s: &str,
-    bindings: &[(String, String)],
+    bindings: &[(String, TirValue)],
     budget: &mut Budget,
 ) -> Result<i64, String> {
-    let mut arena = ExprArena::new();
-    let id = parse_with_bindings(s, bindings, &[], &mut arena, budget)?;
-    let sim = simplify_identities(&mut arena, id, budget).map_err(|e| err_from_qedx(&e))?;
-    match arena.node(sim.final_expr) {
-        ExprNode::Rat(r) if r.is_int() => r
-            .num()
-            .to_i64()
-            .ok_or_else(|| err_tag("InvalidArgs", "integer bound out of i64 range")),
-        _ => Err(err_tag("InvalidArgs", "bound must evaluate to an integer")),
-    }
+    resolve_i64(s, bindings, budget)
 }
 
-fn exec_factorial(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_factorial(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 1 {
         return err_tag("InvalidArgs", "factorial expects factorial(n)");
@@ -1937,7 +2535,7 @@ fn exec_factorial(inner: &str, bindings: &[(String, String)], budget: &mut Budge
     }
 }
 
-fn exec_comb(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_comb(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "comb expects comb(n, k)");
@@ -1968,7 +2566,7 @@ fn exec_comb(inner: &str, bindings: &[(String, String)], budget: &mut Budget) ->
     }
 }
 
-fn exec_perm(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_perm(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "perm expects perm(n, k)");
@@ -1993,7 +2591,7 @@ fn exec_perm(inner: &str, bindings: &[(String, String)], budget: &mut Budget) ->
     }
 }
 
-fn exec_catalan(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_catalan(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 1 {
         return err_tag("InvalidArgs", "catalan expects catalan(n)");
@@ -2014,7 +2612,7 @@ fn exec_catalan(inner: &str, bindings: &[(String, String)], budget: &mut Budget)
     }
 }
 
-fn exec_mod(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_mod(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "mod expects mod(a, m)");
@@ -2037,7 +2635,7 @@ fn exec_mod(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> 
 
 fn exec_sum_or_prod(
     inner: &str,
-    bindings: &[(String, String)],
+    bindings: &[(String, TirValue)],
     is_prod: bool,
     budget: &mut Budget,
 ) -> String {
@@ -2110,62 +2708,40 @@ fn exec_sum_or_prod(
     ok_tag(&format_expr(&arena, acc, FormatKind::Plain))
 }
 
-fn parse_f64_vec(s: &str) -> Result<Vec<f64>, String> {
-    let t = s.trim().trim_start_matches('[').trim_end_matches(']');
-    let toks: Vec<&str> = if t.contains(',') || t.contains(';') {
-        t.split([',', ';']).map(str::trim).filter(|x| !x.is_empty()).collect()
-    } else {
-        t.split_whitespace().collect()
-    };
-    if toks.is_empty() {
-        return Err(err_tag("InvalidArgs", "numeric vector cannot be empty"));
-    }
-    let mut out = Vec::with_capacity(toks.len());
-    for tok in toks {
-        let Ok(v) = tok.parse::<f64>() else {
-            return Err(err_tag("InvalidArgs", &format!("invalid float '{tok}'")));
-        };
-        out.push(v);
-    }
-    Ok(out)
-}
-
-fn exec_svd(inner: &str, budget: &mut Budget) -> String {
-    let mat = match parse_exact_matrix(inner, budget) {
+fn exec_svd(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let mat = match resolve_matrix(inner, bindings, budget) {
         Ok(m) => m,
-        Err(err) => return err_from_qedx(&err),
+        Err(err_xml) => return err_xml,
     };
     let mf: Vec<Vec<f64>> = (0..mat.rows)
         .map(|r| (0..mat.cols).map(|c| mat.get(r, c).to_f64_approx()).collect())
         .collect();
     match svd_decompose(&mf, budget) {
         Ok(svd) => {
-            let s_str: Vec<String> = svd.s.iter().map(|v| format!("{v:.4}")).collect();
+            let s_str: Vec<String> = svd.s.iter().map(|v| fmt_compact_f64(*v)).collect();
             ok_tag(&format!(
-                "S=[{}], U={}x{}, Vt={}x{}",
-                s_str.join(", "),
-                svd.u.len(),
-                svd.u.first().map_or(0, Vec::len),
-                svd.vt.len(),
-                svd.vt.first().map_or(0, Vec::len)
+                "[[{}],{},{}]",
+                s_str.join(","),
+                fmt_compact_f64_mat(&svd.u),
+                fmt_compact_f64_mat(&svd.vt)
             ))
         }
         Err(err) => err_from_qedx(&err),
     }
 }
 
-fn exec_lstsq(inner: &str, budget: &mut Budget) -> String {
+fn exec_lstsq(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "lstsq expects lstsq(A, b)");
     }
-    let a = match parse_exact_matrix(args[0], budget) {
+    let a = match resolve_matrix(args[0], bindings, budget) {
         Ok(m) => m,
-        Err(err) => return err_from_qedx(&err),
+        Err(err_xml) => return err_xml,
     };
-    let b_rats = match parse_rat_vector(args[1], budget) {
+    let b_rats = match resolve_rat_vec(args[1], bindings, budget) {
         Ok(v) => v,
-        Err(err) => return err_from_qedx(&err),
+        Err(err_xml) => return err_xml,
     };
     let af: Vec<Vec<f64>> = (0..a.rows)
         .map(|r| (0..a.cols).map(|c| a.get(r, c).to_f64_approx()).collect())
@@ -2173,11 +2749,11 @@ fn exec_lstsq(inner: &str, budget: &mut Budget) -> String {
     let bf: Vec<f64> = b_rats.iter().map(ExactRat::to_f64_approx).collect();
     match least_squares_qr(&af, &bf, budget) {
         Ok(ls) => {
-            let xs: Vec<String> = ls.x.iter().map(|v| format!("{v:.4}")).collect();
+            let xs: Vec<String> = ls.x.iter().map(|v| fmt_compact_f64(*v)).collect();
             ok_tag(&format!(
-                "x=[{}], residual={:.4}, rank={}",
-                xs.join(", "),
-                ls.residual_norm,
+                "[[{}],{},{}]",
+                xs.join(","),
+                fmt_compact_f64(ls.residual_norm),
                 ls.rank
             ))
         }
@@ -2185,63 +2761,80 @@ fn exec_lstsq(inner: &str, budget: &mut Budget) -> String {
     }
 }
 
-fn exec_stats(inner: &str) -> String {
-    let vals = match parse_f64_vec(inner) {
+fn exec_stats(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let vals = match resolve_f64_vec(inner, bindings, budget) {
         Ok(v) => v,
         Err(err_xml) => return err_xml,
     };
     match summarize(&vals) {
         Ok(s) => ok_tag(&format!(
-            "mean={:.4}, median={:.4}, std={:.4}, var={:.4}, min={:.4}, max={:.4}",
-            s.mean, s.median, s.std_sample, s.variance_sample, s.min, s.max
+            "[{},{},{},{},{},{}]",
+            fmt_compact_f64(s.mean),
+            fmt_compact_f64(s.median),
+            fmt_compact_f64(s.std_sample),
+            fmt_compact_f64(s.variance_sample),
+            fmt_compact_f64(s.min),
+            fmt_compact_f64(s.max)
         )),
         Err(err) => err_from_qedx(&err),
     }
 }
 
-fn exec_linreg(inner: &str) -> String {
+fn exec_linreg(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     if args.len() != 2 {
         return err_tag("InvalidArgs", "linreg expects linreg([x1, ...], [y1, ...])");
     }
-    let xs = match parse_f64_vec(args[0]) {
+    let xs = match resolve_f64_vec(args[0], bindings, budget) {
         Ok(v) => v,
         Err(err_xml) => return err_xml,
     };
-    let ys = match parse_f64_vec(args[1]) {
+    let ys = match resolve_f64_vec(args[1], bindings, budget) {
         Ok(v) => v,
         Err(err_xml) => return err_xml,
     };
     match linear_regression(&xs, &ys) {
         Ok(lr) => ok_tag(&format!(
-            "y = {:.4}*x + {:.4} (R^2={:.4}, r={:.4})",
-            lr.slope, lr.intercept, lr.r_squared, lr.r
+            "[{},{},{},{}]",
+            fmt_compact_f64(lr.slope),
+            fmt_compact_f64(lr.intercept),
+            fmt_compact_f64(lr.r_squared),
+            fmt_compact_f64(lr.r)
         )),
         Err(err) => err_from_qedx(&err),
     }
 }
 
-fn exec_erf(inner: &str) -> String {
-    let Ok(x) = inner.trim().parse::<f64>() else {
-        return err_tag("InvalidArgs", "erf expects a single finite number");
+fn exec_erf(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let x = match resolve_f64(inner, bindings, budget) {
+        Ok(v) => v,
+        Err(err_xml) => return err_xml,
     };
-    if !x.is_finite() {
-        return err_tag("InvalidArgs", "erf expects a finite number");
-    }
     ok_tag(&format!("{:.6}", erf_f64(x)))
 }
 
-fn exec_normal_cdf(inner: &str) -> String {
+fn exec_normal_cdf(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     let (x, mu, sigma) = match args.as_slice() {
-        [xs] => match xs.parse::<f64>() {
+        [xs] => match resolve_f64(xs, bindings, budget) {
             Ok(v) => (v, 0.0, 1.0),
-            Err(_) => return err_tag("InvalidArgs", "normal_cdf expects numeric x"),
+            Err(e) => return e,
         },
-        [xs, mus, sigs] => match (xs.parse::<f64>(), mus.parse::<f64>(), sigs.parse::<f64>()) {
-            (Ok(xv), Ok(mv), Ok(sv)) => (xv, mv, sv),
-            _ => return err_tag("InvalidArgs", "normal_cdf expects numeric (x, mu, sigma)"),
-        },
+        [xs, mus, sigs] => {
+            let xv = match resolve_f64(xs, bindings, budget) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let mv = match resolve_f64(mus, bindings, budget) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let sv = match resolve_f64(sigs, bindings, budget) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            (xv, mv, sv)
+        }
         _ => return err_tag("InvalidArgs", "normal_cdf expects normal_cdf(x [, mu, sigma])"),
     };
     match normal_cdf(x, mu, sigma) {
@@ -2250,7 +2843,7 @@ fn exec_normal_cdf(inner: &str) -> String {
     }
 }
 
-fn exec_hessian(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_hessian(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     let (expr_s, v1_s, v2_s) = match args.as_slice() {
         [e] => (*e, "x", "y"),
@@ -2281,7 +2874,7 @@ fn exec_hessian(inner: &str, bindings: &[(String, String)], budget: &mut Budget)
     }
 }
 
-fn exec_critical2d(inner: &str, bindings: &[(String, String)], budget: &mut Budget) -> String {
+fn exec_critical2d(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
     let args = split_top_args(inner);
     let (expr_s, v1_s, v2_s) = match args.as_slice() {
         [e] => (*e, "x", "y"),
@@ -2320,6 +2913,406 @@ fn exec_critical2d(inner: &str, bindings: &[(String, String)], budget: &mut Budg
         }
         Err(err) => err_from_qedx(&err),
     }
+}
+
+pub(crate) fn fmt_compact_f64(v: f64) -> String {
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    if v.abs() < 1e-12 {
+        return String::from("0");
+    }
+    let av = v.abs();
+    if !(1e-4..1e6).contains(&av) {
+        let s = format!("{v:.6e}");
+        if let Some((mant, exp)) = s.split_once('e') {
+            let m_trim = if mant.contains('.') {
+                mant.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                mant
+            };
+            return format!("{m_trim}e{exp}");
+        }
+        return s;
+    }
+    let s = format!("{v:.6}");
+    if s.contains('.') {
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed == "-0" {
+            String::from("0")
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        s
+    }
+}
+
+pub(crate) fn fmt_compact_f64_mat(m: &[Vec<f64>]) -> String {
+    let rows: Vec<String> = m
+        .iter()
+        .map(|row| {
+            let cols: Vec<String> = row.iter().map(|&v| fmt_compact_f64(v)).collect();
+            format!("[{}]", cols.join(","))
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
+}
+
+pub(crate) fn resolve_f64(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<f64, String> {
+    let t = s.trim();
+    if let Ok(v) = t.parse::<f64>()
+        && v.is_finite()
+    {
+        return Ok(v);
+    }
+    let mut arena = ExprArena::new();
+    let id = parse_with_bindings(t, bindings, &[], &mut arena, budget)?;
+    let sim = simplify_identities(&mut arena, id, budget).map_err(|e| err_from_qedx(&e))?;
+    let val = eval_expr_f64(&arena, sim.final_expr, &[]).or_else(|| match arena.node(sim.final_expr) {
+        ExprNode::Rat(r) => Some(r.to_f64_approx()),
+        _ => None,
+    });
+    match val {
+        Some(v) if v.is_finite() => Ok(v),
+        _ => Err(err_tag("InvalidArgs", &format!("expected finite real number, got '{t}'"))),
+    }
+}
+
+pub(crate) fn resolve_rat(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<ExactRat, String> {
+    let resolved = resolve_indexed_bindings(s.trim(), bindings)?;
+    let t = resolved.trim();
+    if let Ok(r) = parse_rat_or_decimal(t, budget) {
+        return Ok(r);
+    }
+    let mut arena = ExprArena::new();
+    let id = parse_with_bindings(t, bindings, &[], &mut arena, budget)?;
+    let sim = simplify_identities(&mut arena, id, budget).map_err(|e| err_from_qedx(&e))?;
+    match arena.node(sim.final_expr) {
+        ExprNode::Rat(r) => Ok(r.clone()),
+        _ => Err(err_tag(
+            "InvalidArgs",
+            &format!("expected rational constant, got '{}'", s.trim()),
+        )),
+    }
+}
+
+pub(crate) fn resolve_int(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<ExactInt, String> {
+    let r = resolve_rat(s, bindings, budget)?;
+    if !r.is_int() {
+        return Err(err_tag(
+            "InvalidArgs",
+            &format!("expected integer, got '{r}'"),
+        ));
+    }
+    Ok(r.num().clone())
+}
+
+pub(crate) fn resolve_i64(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<i64, String> {
+    resolve_int(s, bindings, budget)?
+        .to_i64()
+        .ok_or_else(|| err_tag("InvalidArgs", "integer out of i64 range"))
+}
+
+pub(crate) fn resolve_u32(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<u32, String> {
+    let v = resolve_i64(s, bindings, budget)?;
+    u32::try_from(v).map_err(|_| err_tag("InvalidArgs", "expected non-negative u32 integer"))
+}
+
+pub(crate) fn resolve_u64(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<u64, String> {
+    let v = resolve_i64(s, bindings, budget)?;
+    u64::try_from(v).map_err(|_| err_tag("InvalidArgs", "expected non-negative u64 integer"))
+}
+
+pub(crate) fn resolve_usize(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<usize, String> {
+    let v = resolve_i64(s, bindings, budget)?;
+    usize::try_from(v).map_err(|_| err_tag("InvalidArgs", "expected non-negative integer"))
+}
+
+pub(crate) fn resolve_matrix(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<ExactMatrix, String> {
+    let resolved = resolve_indexed_bindings(s.trim(), bindings)?;
+    let t = resolved.trim();
+    if let Some((_, val)) = bindings.iter().find(|(k, _)| k == t) {
+        return match val {
+            TirValue::Matrix(m) => Ok(m.clone()),
+            other => Err(err_tag(
+                "BindingTypeError",
+                &format!("binding '{t}' has type {}, expected Matrix", other.type_name()),
+            )),
+        };
+    }
+
+    if let Ok(m) = parse_exact_matrix(t, budget) {
+        return Ok(m);
+    }
+
+    let mut trimmed = t;
+    if trimmed.is_empty() {
+        return Err(err_tag("InvalidExpression", "empty matrix"));
+    }
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+        trimmed = inner.trim();
+    }
+    if trimmed.is_empty() {
+        return Err(err_tag("InvalidExpression", "empty matrix"));
+    }
+
+    let row_strs: Vec<String> = if trimmed.contains(';') {
+        trimmed
+            .split(';')
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(|r| {
+                r.strip_prefix('[')
+                    .and_then(|x| x.strip_suffix(']'))
+                    .unwrap_or(r)
+                    .trim()
+                    .to_string()
+            })
+            .collect()
+    } else if trimmed.starts_with('[') {
+        let mut out = Vec::new();
+        let mut depth = 0usize;
+        let mut start = None;
+        for (idx, ch) in trimmed.char_indices() {
+            match ch {
+                '[' => {
+                    if depth == 0 {
+                        start = Some(idx + 1);
+                    }
+                    depth += 1;
+                }
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0
+                        && let Some(st) = start.take()
+                    {
+                        let row_slice = trimmed[st..idx].trim();
+                        if !row_slice.is_empty() {
+                            out.push(row_slice.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 || out.is_empty() {
+            return Err(err_tag("InvalidExpression", "malformed bracket matrix"));
+        }
+        out
+    } else {
+        vec![trimmed.to_string()]
+    };
+
+    if row_strs.is_empty() {
+        return Err(err_tag("InvalidExpression", "empty matrix"));
+    }
+
+    let mut cols: Option<usize> = None;
+    let mut data: Vec<ExactRat> = Vec::new();
+    for row_s in &row_strs {
+        let row_clean = row_s
+            .strip_prefix('[')
+            .and_then(|x| x.strip_suffix(']'))
+            .unwrap_or(row_s)
+            .trim();
+        let tokens: Vec<&str> = if row_clean.contains(',') {
+            split_top_args(row_clean)
+        } else {
+            row_clean.split_whitespace().collect()
+        };
+        if tokens.is_empty() {
+            return Err(err_tag("InvalidExpression", "empty matrix row"));
+        }
+        if let Some(expected_cols) = cols {
+            if tokens.len() != expected_cols {
+                return Err(err_tag(
+                    "InvalidExpression",
+                    "matrix rows have inconsistent column counts",
+                ));
+            }
+        } else {
+            cols = Some(tokens.len());
+        }
+        for tok in tokens {
+            data.push(resolve_rat(tok, bindings, budget)?);
+        }
+    }
+    ExactMatrix::new(row_strs.len(), cols.unwrap_or(0), data).map_err(|e| err_from_qedx(&e))
+}
+
+pub(crate) fn resolve_f64_vec(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<Vec<f64>, String> {
+    let resolved = resolve_indexed_bindings(s.trim(), bindings)?;
+    let t = resolved.trim();
+    if let Some((_, val)) = bindings.iter().find(|(k, _)| k == t) {
+        return match val {
+            TirValue::List(elems) | TirValue::Tuple(elems) | TirValue::Set { elements: elems, .. } => {
+                if elems.is_empty() {
+                    return Err(err_tag("InvalidArgs", "numeric vector cannot be empty"));
+                }
+                elems.iter().map(|e| resolve_f64(e, bindings, budget)).collect()
+            }
+            TirValue::Matrix(mat) => {
+                if mat.rows == 1 || mat.cols == 1 {
+                    let mut out = Vec::with_capacity(mat.rows * mat.cols);
+                    for r in 0..mat.rows {
+                        for c in 0..mat.cols {
+                            out.push(mat.get(r, c).to_f64_approx());
+                        }
+                    }
+                    Ok(out)
+                } else {
+                    Err(err_tag(
+                        "BindingTypeError",
+                        &format!("cannot use {}x{} Matrix as a 1D vector", mat.rows, mat.cols),
+                    ))
+                }
+            }
+            other => Err(err_tag(
+                "BindingTypeError",
+                &format!("binding '{t}' has type {}, expected vector/list", other.type_name()),
+            )),
+        };
+    }
+
+    let inner = if t.starts_with('[') && t.ends_with(']') && is_single_balanced_outer(t, '[', ']') {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    };
+    let toks: Vec<&str> = if inner.contains(',') {
+        split_top_args(inner)
+    } else if inner.contains(';') {
+        inner.split(';').map(str::trim).filter(|x| !x.is_empty()).collect()
+    } else {
+        inner.split_whitespace().collect()
+    };
+    if toks.is_empty() {
+        return Err(err_tag("InvalidArgs", "numeric vector cannot be empty"));
+    }
+    toks.iter().map(|tok| resolve_f64(tok, bindings, budget)).collect()
+}
+
+pub(crate) fn resolve_rat_vec(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<Vec<ExactRat>, String> {
+    let resolved = resolve_indexed_bindings(s.trim(), bindings)?;
+    let t = resolved.trim();
+    if let Some((_, val)) = bindings.iter().find(|(k, _)| k == t) {
+        return match val {
+            TirValue::List(elems) | TirValue::Tuple(elems) | TirValue::Set { elements: elems, .. } => {
+                if elems.is_empty() {
+                    return Err(err_tag("InvalidArgs", "rational vector cannot be empty"));
+                }
+                elems.iter().map(|e| resolve_rat(e, bindings, budget)).collect()
+            }
+            TirValue::Matrix(mat) => {
+                if mat.rows == 1 || mat.cols == 1 {
+                    let mut out = Vec::with_capacity(mat.rows * mat.cols);
+                    for r in 0..mat.rows {
+                        for c in 0..mat.cols {
+                            out.push(mat.get(r, c).clone());
+                        }
+                    }
+                    Ok(out)
+                } else {
+                    Err(err_tag(
+                        "BindingTypeError",
+                        &format!("cannot use {}x{} Matrix as a 1D vector", mat.rows, mat.cols),
+                    ))
+                }
+            }
+            other => Err(err_tag(
+                "BindingTypeError",
+                &format!("binding '{t}' has type {}, expected vector/list", other.type_name()),
+            )),
+        };
+    }
+
+    let inner = if t.starts_with('[') && t.ends_with(']') && is_single_balanced_outer(t, '[', ']') {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    };
+    let toks: Vec<&str> = if inner.contains(',') {
+        split_top_args(inner)
+    } else if inner.contains(';') {
+        inner.split(';').map(str::trim).filter(|x| !x.is_empty()).collect()
+    } else {
+        inner.split_whitespace().collect()
+    };
+    if toks.is_empty() {
+        return Err(err_tag("InvalidArgs", "rational vector cannot be empty"));
+    }
+    toks.iter().map(|tok| resolve_rat(tok, bindings, budget)).collect()
+}
+
+pub(crate) fn resolve_qty(
+    s: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> Result<(ExactRat, Unit), String> {
+    let resolved = resolve_indexed_bindings(s.trim(), bindings)?;
+    let t = resolved.trim();
+    if let Some((_, val)) = bindings.iter().find(|(k, _)| k == t) {
+        return match val {
+            TirValue::Qty { value, unit } => {
+                let u = lookup_unit(unit, budget).map_err(|e| err_from_unit(&e))?;
+                Ok((value.clone(), u))
+            }
+            other => Err(err_tag(
+                "BindingTypeError",
+                &format!("binding '{t}' has type {}, expected Qty", other.type_name()),
+            )),
+        };
+    }
+    let Some((val_s, unit_s)) = split_qty_arg(t) else {
+        return Err(err_tag(
+            "InvalidArgs",
+            &format!("expected quantity '<value> <unit>', got '{t}'"),
+        ));
+    };
+    let val = resolve_rat(val_s, bindings, budget)?;
+    let unit = lookup_unit(unit_s, budget).map_err(|e| err_from_unit(&e))?;
+    Ok((val, unit))
 }
 
 #[cfg(test)]
