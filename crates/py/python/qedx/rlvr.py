@@ -70,10 +70,13 @@ class RLVRCurriculumLoop:
             except ValueError:
                 outcome_ok = False
         else:
+            ref = item.expected_answer.strip()
             try:
-                outcome_ok = qedx.is_equiv(cand, item.expected_answer, seed=self.total_graded)
+                outcome_ok = qedx.is_equiv(cand, ref, seed=self.total_graded)
             except ValueError:
                 outcome_ok = False
+            if not outcome_ok and (("->" in ref) or ("," in ref and "=" in ref)):
+                outcome_ok = " ".join(cand.split()).lower() == " ".join(ref.split()).lower()
 
         has_tir = "<c>" in item.model_output or "<r>" in item.model_output
         prm_report: dict[str, Any] | None = None

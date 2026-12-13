@@ -159,9 +159,14 @@ class MasteryExamSession:
             except ValueError:
                 pass
         try:
-            return bool(self._equiv_fn(candidate, reference))
+            if bool(self._equiv_fn(candidate, reference)):
+                return True
         except ValueError:
-            return False
+            pass
+        ref_t = reference.strip()
+        if ("->" in ref_t) or ("," in ref_t and "=" in ref_t):
+            return " ".join(candidate.split()).lower() == " ".join(ref_t.split()).lower()
+        return False
 
     def _add_reward(self, delta: float) -> float:
         if self.remediation_rounds_used > 0 and delta > 0.0:

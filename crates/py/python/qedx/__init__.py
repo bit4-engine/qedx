@@ -759,3 +759,4 @@ def verify_dialogue(
 
 
 from .mastery import MasteryExamSession  # noqa: E402, F401
+from .exam_v2 import ExamV2Evaluator  # noqa: E402, F401

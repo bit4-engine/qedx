@@ -2340,6 +2340,19 @@ pub(crate) fn check_final_consistent_with_r(final_ans: &str, last_r: &str, budge
     if eq_ws_collapsed(fa, lr) {
         return true;
     }
+    let fa_lower = fa.to_ascii_lowercase();
+    if lr.eq_ignore_ascii_case("true")
+        && matches!(fa_lower.as_str(), "equivalent" | "yes" | "valid" | "true")
+    {
+        return true;
+    }
+    if lr.eq_ignore_ascii_case("false")
+        && (fa_lower.starts_with("not equivalent")
+            || fa_lower.starts_with("invalid")
+            || matches!(fa_lower.as_str(), "no" | "false"))
+    {
+        return true;
+    }
     if let Some((_, rhs)) = lr.rsplit_once("-> f=")
         && (eq_ws_collapsed(fa, rhs.trim()) || is_equiv_str(fa, rhs.trim(), budget).equivalent)
     {
