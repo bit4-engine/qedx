@@ -6,7 +6,10 @@ use crate::ast::{ExprArena, ExprId, ExprNode, SymId, UnaryOp};
 use crate::budget::Budget;
 use crate::calculus::{LimitPoint, LimitValue, limit, substitute};
 use crate::error::QedxResult;
+use crate::float_math::{exp_f64, ln_f64};
 use crate::identities::simplify_identities;
+use crate::numeric::eval_expr_f64;
+use crate::poly::UniPoly;
 use crate::num::ExactRat;
 use crate::transforms::extract_rat_polys;
 
@@ -207,13 +210,9 @@ pub fn series_convergence(
         });
     }
 
-    // 3. Factorial in denominator check (`... / n!`)
-    if has_factorial_denom(arena, e, n) {
-        return Ok(ConvergenceReport {
-            verdict: ConvergenceVerdict::Convergent,
-            test_name: "ratio_test_factorial",
-            detail: String::from("Ratio limit L = 0 < 1 (superexponential factorial decay)"),
-        });
+    // 3. Factorial / self-power / superexponential Ratio Test (Stirling asymptotic form)
+    if let Some(report) = classify_factorial_series(arena, e, n, budget) {
+        return Ok(report);
     }
 
     // 3b. Bertrand logarithmic-power integral test: `c * n^(-a) * ln(n)^(-b)`
@@ -353,23 +352,209 @@ fn extract_power_ratio(
     }
 }
 
-fn has_factorial_denom(arena: &ExprArena, expr: ExprId, n: SymId) -> bool {
-    match arena.node(expr) {
-        ExprNode::Pow(b, e) => {
-            matches!(arena.node(*e), ExprNode::Rat(r) if r.is_neg())
-                && contains_factorial_var(arena, *b, n)
+#[derive(Default)]
+struct FactRatioState {
+    saw_factorial: bool,
+    fact_nlogn: f64,
+    self_pow_nlogn: f64,
+    ln_stirling_ratio: f64,
+    has_pos_super_exp: bool,
+    has_neg_super_exp: bool,
+}
+
+fn eval_const_poly_one(poly: &UniPoly) -> bool {
+    poly.degree() == 0
+        && poly.coeffs.first().is_some_and(|c| *c == ExactRat::one())
+}
+
+fn collect_fact_factors(
+    arena: &mut ExprArena,
+    id: ExprId,
+    n: SymId,
+    exp_mult: i32,
+    st: &mut FactRatioState,
+    budget: &mut Budget,
+) -> bool {
+    if exp_mult == 0 {
+        return true;
+    }
+    match arena.node(id).clone() {
+        ExprNode::Rat(r) => !r.is_zero(),
+        ExprNode::Unary(UnaryOp::Neg, inner) => {
+            collect_fact_factors(arena, inner, n, exp_mult, st, budget)
         }
-        ExprNode::Mul(factors) => factors.iter().any(|&f| has_factorial_denom(arena, f, n)),
-        _ => false,
+        ExprNode::Mul(factors) => factors
+            .into_iter()
+            .all(|f| collect_fact_factors(arena, f, n, exp_mult, st, budget)),
+        ExprNode::Unary(UnaryOp::Factorial, arg) => {
+            if let Ok((num, den)) = extract_rat_polys(arena, arg, n, budget)
+                && eval_const_poly_one(&den)
+                && num.degree() == 1
+                && let Some(k) = num.coeffs.get(1)
+            {
+                let kf = k.to_f64_approx();
+                if !kf.is_finite() || kf <= 0.0 {
+                    return false;
+                }
+                let lk = match ln_f64(kf) {
+                    Some(v) if v.is_finite() => v,
+                    _ => return false,
+                };
+                st.saw_factorial = true;
+                let w = f64::from(exp_mult) * kf;
+                st.fact_nlogn += w;
+                st.ln_stirling_ratio += w * lk;
+                return true;
+            }
+            false
+        }
+        ExprNode::Pow(base, exp) => {
+            if arena.free_vars(exp).is_empty() {
+                if let ExprNode::Rat(r) = arena.node(exp).clone()
+                    && r.is_int()
+                    && let Some(k) = r.num().to_i32()
+                    && k.abs() <= 16
+                {
+                    return collect_fact_factors(
+                        arena,
+                        base,
+                        n,
+                        exp_mult.saturating_mul(k),
+                        st,
+                        budget,
+                    );
+                }
+                if extract_rat_polys(arena, base, n, budget).is_ok() {
+                    return true;
+                }
+                return false;
+            }
+            if let Ok((exp_num, exp_den)) = extract_rat_polys(arena, exp, n, budget)
+                && eval_const_poly_one(&exp_den)
+            {
+                let deg = exp_num.degree();
+                if deg >= 2 {
+                    if let Some(bv) = eval_expr_f64(arena, base, &[])
+                        && bv.abs() > 1.0
+                        && let Some(lc) = exp_num.coeffs.last()
+                    {
+                        let sgn = f64::from(exp_mult) * lc.to_f64_approx();
+                        if sgn > 0.0 {
+                            st.has_pos_super_exp = true;
+                            return true;
+                        } else if sgn < 0.0 {
+                            st.has_neg_super_exp = true;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                if deg == 1 {
+                    let lin_k = exp_num
+                        .coeffs
+                        .get(1)
+                        .map(ExactRat::to_f64_approx)
+                        .unwrap_or(0.0);
+                    if lin_k == 0.0 {
+                        return true;
+                    }
+                    if let Some(bv) = eval_expr_f64(arena, base, &[]) {
+                        let abs_b = bv.abs();
+                        if abs_b <= 0.0 || !abs_b.is_finite() {
+                            return false;
+                        }
+                        let lb = match ln_f64(abs_b) {
+                            Some(v) if v.is_finite() => v,
+                            _ => return false,
+                        };
+                        st.ln_stirling_ratio += f64::from(exp_mult) * lin_k * lb;
+                        return true;
+                    }
+                    if let Ok((b_num, b_den)) = extract_rat_polys(arena, base, n, budget)
+                        && eval_const_poly_one(&b_den)
+                        && b_num.degree() == 1
+                        && let Some(ak) = b_num.coeffs.get(1)
+                    {
+                        let akf = ak.to_f64_approx();
+                        if !akf.is_finite() || akf <= 0.0 {
+                            return false;
+                        }
+                        let la = match ln_f64(akf) {
+                            Some(v) if v.is_finite() => v,
+                            _ => return false,
+                        };
+                        let w = f64::from(exp_mult) * lin_k;
+                        st.self_pow_nlogn += w;
+                        st.ln_stirling_ratio += w * (la + 1.0);
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        _ => extract_rat_polys(arena, id, n, budget).is_ok(),
     }
 }
 
-fn contains_factorial_var(arena: &ExprArena, id: ExprId, n: SymId) -> bool {
-    match arena.node(id) {
-        ExprNode::Unary(UnaryOp::Factorial, arg) => arena.free_vars(*arg).contains(&n),
-        ExprNode::Add(v) | ExprNode::Mul(v) => v.iter().any(|&c| contains_factorial_var(arena, c, n)),
-        ExprNode::Pow(b, _) => contains_factorial_var(arena, *b, n),
-        _ => false,
+fn classify_factorial_series(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    n: SymId,
+    budget: &mut Budget,
+) -> Option<ConvergenceReport> {
+    let mut st = FactRatioState::default();
+    if !collect_fact_factors(arena, expr, n, 1, &mut st, budget) || !st.saw_factorial {
+        return None;
+    }
+    if st.has_pos_super_exp && !st.has_neg_super_exp {
+        return Some(ConvergenceReport {
+            verdict: ConvergenceVerdict::Divergent,
+            test_name: "ratio_test_superexponential",
+            detail: String::from("Superexponential numerator dominates factorial denominator (L = +inf)"),
+        });
+    }
+    if st.has_neg_super_exp && !st.has_pos_super_exp {
+        return Some(ConvergenceReport {
+            verdict: ConvergenceVerdict::Convergent,
+            test_name: "ratio_test_superexponential",
+            detail: String::from("Superexponential denominator dominates numerator (L = 0)"),
+        });
+    }
+    if st.has_pos_super_exp && st.has_neg_super_exp {
+        return None;
+    }
+
+    let net_nlogn = st.fact_nlogn + st.self_pow_nlogn;
+    if net_nlogn < -1e-9 {
+        return Some(ConvergenceReport {
+            verdict: ConvergenceVerdict::Convergent,
+            test_name: "ratio_test_factorial",
+            detail: String::from("Ratio limit L = 0 < 1 (factorial growth in denominator dominates)"),
+        });
+    }
+    if net_nlogn > 1e-9 {
+        return Some(ConvergenceReport {
+            verdict: ConvergenceVerdict::Divergent,
+            test_name: "ratio_test_factorial",
+            detail: String::from("Ratio limit L = +inf > 1 (factorial growth in numerator dominates)"),
+        });
+    }
+
+    let ratio_l = exp_f64(st.ln_stirling_ratio)?;
+    if ratio_l < 1.0 - 1e-9 {
+        Some(ConvergenceReport {
+            verdict: ConvergenceVerdict::Convergent,
+            test_name: "ratio_test_factorial",
+            detail: format!("Stirling ratio limit L = {ratio_l:.6} < 1"),
+        })
+    } else if ratio_l > 1.0 + 1e-9 {
+        Some(ConvergenceReport {
+            verdict: ConvergenceVerdict::Divergent,
+            test_name: "ratio_test_factorial",
+            detail: format!("Stirling ratio limit L = {ratio_l:.6} > 1"),
+        })
+    } else {
+        None
     }
 }
 

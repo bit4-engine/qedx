@@ -71,3 +71,44 @@ fn organic_smiles_formula_mass_and_ihd() {
     assert_eq!(pyr.hill_formula, "C4H5N");
     assert_eq!(pyr.ihd, ExactRat::from_i64(3));
 }
+
+#[test]
+fn gate_g1_dilute_ph_two_letter_smiles_and_ionic_hess() {
+    use qedx_chem::{HessStep, ph_strong_acid, ph_strong_base, solve_hess_law};
+
+    let mut budget = Budget::default_native();
+
+    // Dilute strong acid/base autoionization (1e-8 M HCl/NaOH ~ pH 6.978 / 7.022)
+    let dil_acid = ph_strong_acid(1e-8).unwrap();
+    assert!((dil_acid.ph - 6.9788).abs() < 0.01, "acid ph={}", dil_acid.ph);
+    assert!(dil_acid.ph < 7.0);
+
+    let dil_base = ph_strong_base(1e-8).unwrap();
+    assert!((dil_base.ph - 7.0212).abs() < 0.01, "base ph={}", dil_base.ph);
+    assert!(dil_base.ph > 7.0);
+
+    // Bracketed two-letter elements ending in 'h': [Rh], [Th], [Bh], [Nh]
+    for (smi, expected) in [
+        ("[Rh]", "Rh"),
+        ("[Th]", "Th"),
+        ("[Bh]", "Bh"),
+        ("[Nh]", "Nh"),
+    ] {
+        let parsed = parse_smiles_formula(smi, &mut budget).unwrap();
+        assert_eq!(parsed.hill_formula, expected, "smiles={smi}");
+    }
+
+    // Ionic Hess law: carets like Fe^2+, Ce^4+ must not split on '+' inside charge
+    let basis = [
+        HessStep {
+            reaction: String::from("Fe^2+ + Cl^- -> Fe^3+ + Cl^2-"),
+            delta_h_kj: ExactRat::from_i32(-40),
+        },
+        HessStep {
+            reaction: String::from("Ce^4+ + Cl^2- -> Ce^3+ + Cl^-"),
+            delta_h_kj: ExactRat::from_i32(-60),
+        },
+    ];
+    let hess = solve_hess_law(&basis, "Fe^2+ + Ce^4+ -> Fe^3+ + Ce^3+", &mut budget).unwrap();
+    assert_eq!(hess.target_delta_h_kj, ExactRat::from_i32(-100));
+}

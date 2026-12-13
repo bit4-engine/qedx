@@ -429,12 +429,19 @@ impl UniPoly {
                 }
             }
             if cur.degree() >= 1 {
-                // Split biquadratic x^4 + b*x^2 + c when quadratic in x^2 splits over Q
+                // Split biquadratic x^4 + b*x^2 + c or general quartic over Q
                 if cur.degree() == 4
                     && cur.coeffs[1].is_zero()
                     && cur.coeffs[3].is_zero()
                     && let Some((f1, f2)) =
                         split_biquadratic(&cur.coeffs[2], &cur.coeffs[0], budget)?
+                {
+                    push_factor(&mut raw_factors, f1, mult);
+                    push_factor(&mut raw_factors, f2, mult);
+                    continue;
+                }
+                if cur.degree() == 4
+                    && let Some((f1, f2)) = split_quartic_over_q(&cur, budget)?
                 {
                     push_factor(&mut raw_factors, f1, mult);
                     push_factor(&mut raw_factors, f2, mult);
@@ -685,7 +692,7 @@ fn find_one_rational_root(poly: &UniPoly, budget: &mut Budget) -> QedxResult<Opt
 
 fn small_divisors(n: &ExactInt, budget: &mut Budget) -> QedxResult<Vec<ExactInt>> {
     let Some(nu) = n.to_i64().and_then(|v| u64::try_from(v).ok()) else {
-        return Ok(Vec::new());
+        return Err(QedxError::BitLimitExceeded);
     };
     if nu == 0 {
         return Ok(vec![ExactInt::one()]);
@@ -706,4 +713,109 @@ fn small_divisors(n: &ExactInt, budget: &mut Budget) -> QedxResult<Vec<ExactInt>
     }
     small.extend(large.into_iter().rev());
     Ok(small)
+}
+
+fn split_quartic_over_q(
+    poly: &UniPoly,
+    budget: &mut Budget,
+) -> QedxResult<Option<(UniPoly, UniPoly)>> {
+    if poly.degree() != 4 {
+        return Ok(None);
+    }
+    let mut denom_lcm = ExactInt::one();
+    for c in &poly.coeffs {
+        denom_lcm = lcm(&denom_lcm, &c.den(), budget)?;
+    }
+    let mut ic = [0i128; 5];
+    for (idx, slot) in ic.iter_mut().enumerate() {
+        let c = &poly.coeffs[idx];
+        let (scale, _) = denom_lcm.div_rem(&c.den(), budget)?;
+        let val = c.num().mul(&scale, budget)?;
+        let Some(vi) = val.to_i64() else {
+            return Ok(None);
+        };
+        *slot = i128::from(vi);
+    }
+    let [a0, a1, a2, a3, a4] = ic;
+    if a4 <= 0 || a0 == 0 {
+        return Ok(None);
+    }
+
+    let pos_p_divs = small_divisors(&ExactInt::from_i64(a4 as i64), budget)?;
+    let pos_c_divs = small_divisors(&ExactInt::from_i64((a0.abs()) as i64), budget)?;
+
+    for p1_e in &pos_p_divs {
+        let p1 = i128::from(p1_e.to_i64().unwrap_or(0));
+        if p1 <= 0 || a4 % p1 != 0 {
+            continue;
+        }
+        let p2 = a4 / p1;
+        if p1 > p2 {
+            continue;
+        }
+        for c1_pos_e in &pos_c_divs {
+            let c1_pos = i128::from(c1_pos_e.to_i64().unwrap_or(0));
+            if c1_pos == 0 || a0 % c1_pos != 0 {
+                continue;
+            }
+            for sgn in [-1i128, 1i128] {
+                let c1 = sgn * c1_pos;
+                let c2 = a0 / c1;
+                let det = p2 * c1 - p1 * c2;
+                let mut candidates: Vec<(i128, i128)> = Vec::new();
+                if det != 0 {
+                    let n1 = a3 * c1 - a1 * p1;
+                    let n2 = p2 * a1 - a3 * c2;
+                    if n1 % det == 0 && n2 % det == 0 {
+                        candidates.push((n1 / det, n2 / det));
+                    }
+                } else if a1 * p1 == a3 * c1 {
+                    // Rank-1 degenerate: p2*b1^2 - a3*b1 + p1*(a2 - p1*c2 - p2*c1) = 0
+                    let rhs_const = p1 * (a2 - p1 * c2 - p2 * c1);
+                    let disc = a3 * a3 - 4 * p2 * rhs_const;
+                    if disc >= 0
+                        && let Ok(disc_i64) = i64::try_from(disc)
+                        && let Ok(s_big) = ExactInt::from_i64(disc_i64).isqrt(budget)
+                        && let Some(si) = s_big.to_i64().map(i128::from)
+                        && si * si == disc
+                    {
+                        for root_s in [-si, si] {
+                            let num = a3 + root_s;
+                            let den = 2 * p2;
+                            if den != 0 && num % den == 0 {
+                                let b1 = num / den;
+                                let rem_b2 = a3 - p2 * b1;
+                                if rem_b2 % p1 == 0 {
+                                    candidates.push((b1, rem_b2 / p1));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (b1, b2) in candidates {
+                    if p1 * c2 + p2 * c1 + b1 * b2 == a2
+                        && p2 * b1 + p1 * b2 == a3
+                        && c2 * b1 + c1 * b2 == a1
+                    {
+                        let f1 = UniPoly::from_coeffs(vec![
+                            ExactRat::new(ExactInt::from_i64(c1 as i64), ExactInt::from_i64(p1 as i64), budget)?,
+                            ExactRat::new(ExactInt::from_i64(b1 as i64), ExactInt::from_i64(p1 as i64), budget)?,
+                            ExactRat::one(),
+                        ]);
+                        let f2 = UniPoly::from_coeffs(vec![
+                            ExactRat::new(ExactInt::from_i64(c2 as i64), ExactInt::from_i64(p2 as i64), budget)?,
+                            ExactRat::new(ExactInt::from_i64(b2 as i64), ExactInt::from_i64(p2 as i64), budget)?,
+                            ExactRat::one(),
+                        ]);
+                        let prod = f1.mul(&f2, budget)?;
+                        if prod == poly.monic(budget)? {
+                            return Ok(Some((f1, f2)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
 }

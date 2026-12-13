@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use qedx_core::{
-    Budget, ExactRat, ExprArena, ExprId, ExprNode, QedxError, QuadMethod, UnaryOp,
-    simplify, solve_equation, EquationSolution,
+    Budget, EquationSolution, ExactRat, ExprArena, ExprId, ExprNode, QedxError, QuadMethod,
+    UnaryOp, simplify, simplify_identities, solve_equation,
 };
 use qedx_units::{DimVec, Unit, UnitError, convert_rat, lookup_unit};
 
@@ -343,7 +343,7 @@ pub fn solve_physics(
     let mut head = 0usize;
     const MAX_DEPTH: usize = 4;
 
-    while head < queue.len() && derivations.len() < max_paths.max(1) {
+    while head < queue.len() && derivations.len() < max_paths.max(1) && queue.len() < 128 {
         budget.consume(1)?;
         let cur = queue[head].clone();
         head += 1;
@@ -367,27 +367,26 @@ pub fn solve_physics(
             }
             let unknown = missing[0];
 
-            // Require all known inputs for this law to have exact rational form in v0.1
-            // (or fallback safely if a previous step produced an irrational radical).
             let mut input_rats: Vec<(PhysVar, ExactRat)> = Vec::with_capacity(vars.len() - 1);
+            let mut input_exprs: Vec<(PhysVar, ExprId)> = Vec::with_capacity(vars.len() - 1);
             let mut all_rational = true;
             for &v in vars {
                 if v == unknown {
                     continue;
                 }
-                match cur.known[v as usize].as_ref().and_then(|k| k.rat.as_ref()) {
+                let kv = cur.known[v as usize].as_ref().expect("present");
+                input_exprs.push((v, kv.expr));
+                match kv.rat.as_ref() {
                     Some(r) => input_rats.push((v, r.clone())),
-                    None => {
-                        all_rational = false;
-                        break;
-                    }
+                    None => all_rational = false,
                 }
             }
-            if !all_rational {
-                continue;
-            }
 
-            let Ok(solved) = solve_law(arena, law, unknown, &input_rats, budget) else {
+            let Ok(solved) = (if all_rational {
+                solve_law(arena, law, unknown, &input_rats, budget)
+            } else {
+                solve_law_symbolic(arena, law, unknown, &input_exprs, budget)
+            }) else {
                 continue;
             };
 
@@ -1009,7 +1008,334 @@ fn pick_non_negative_root(
 }
 
 fn is_approx_non_neg(arena: &ExprArena, id: ExprId) -> bool {
-    eval_f64_simple(arena, id).is_some_and(|v| v >= -1e-12)
+    if let ExprNode::Rat(r) = arena.node(id) {
+        return !r.is_neg();
+    }
+    eval_f64_simple(arena, id).is_some_and(|v| v >= -1e-15)
+}
+
+fn get_sym(inputs: &[(PhysVar, ExprId)], v: PhysVar) -> ExprId {
+    inputs
+        .iter()
+        .find(|(pv, _)| *pv == v)
+        .map(|(_, e)| *e)
+        .expect("all other law variables verified present")
+}
+
+fn check_expr_domain(arena: &ExprArena, var: PhysVar, expr: ExprId) -> Result<(), PhysError> {
+    if let ExprNode::Rat(r) = arena.node(expr) {
+        return check_physical_domain(var, r);
+    }
+    if matches!(var, PhysVar::M | PhysVar::Res)
+        && eval_f64_simple(arena, expr).is_some_and(|v| v <= 0.0)
+    {
+        return Err(PhysError::InvalidPhysicalDomain(format!(
+            "'{}' must be strictly positive",
+            var.symbol()
+        )));
+    }
+    if matches!(var, PhysVar::T | PhysVar::K)
+        && eval_f64_simple(arena, expr).is_some_and(|v| v < -1e-15)
+    {
+        return Err(PhysError::InvalidPhysicalDomain(format!(
+            "'{}' cannot be negative",
+            var.symbol()
+        )));
+    }
+    Ok(())
+}
+
+fn expr_solved(
+    arena: &mut ExprArena,
+    raw: ExprId,
+    target: PhysVar,
+    notes: Vec<String>,
+    budget: &mut Budget,
+) -> Result<LawSolved, PhysError> {
+    let g = simplify_identities(arena, raw, budget)?;
+    let expr = g.final_expr;
+    check_expr_domain(arena, target, expr)?;
+    let rat = match arena.node(expr) {
+        ExprNode::Rat(r) => Some(r.clone()),
+        _ => None,
+    };
+    Ok(LawSolved {
+        val: KnownVal { expr, rat },
+        notes,
+    })
+}
+
+fn expr_sqrt_solved(
+    arena: &mut ExprArena,
+    radicand_raw: ExprId,
+    var: PhysVar,
+    mut notes: Vec<String>,
+    budget: &mut Budget,
+) -> Result<LawSolved, PhysError> {
+    let rad = simplify_identities(arena, radicand_raw, budget)?.final_expr;
+    if !is_approx_non_neg(arena, rad) {
+        return Err(PhysError::InvalidPhysicalDomain(format!(
+            "negative radicand when solving for {}",
+            var.symbol()
+        )));
+    }
+    let sqrt_e = arena.unary(UnaryOp::Sqrt, rad, budget)?;
+    let expr = simplify_identities(arena, sqrt_e, budget)?.final_expr;
+    if !matches!(arena.node(rad), ExprNode::Rat(r) if r.is_zero()) {
+        notes.push(format!(
+            "selected non-negative principal root for {} >= 0",
+            var.symbol()
+        ));
+    }
+    let rat = match arena.node(expr) {
+        ExprNode::Rat(r) => Some(r.clone()),
+        _ => None,
+    };
+    Ok(LawSolved {
+        val: KnownVal { expr, rat },
+        notes,
+    })
+}
+
+fn solve_law_symbolic(
+    arena: &mut ExprArena,
+    law: LawId,
+    unknown: PhysVar,
+    inputs: &[(PhysVar, ExprId)],
+    budget: &mut Budget,
+) -> Result<LawSolved, PhysError> {
+    let half = arena.rat(ExactRat::Small(1, 2), budget)?;
+    let two = arena.int(2, budget)?;
+    let notes = Vec::new();
+    let sq = |ar: &mut ExprArena, v: ExprId, b: &mut Budget| -> Result<ExprId, PhysError> {
+        let e2 = ar.int(2, b)?;
+        Ok(ar.pow(v, e2, b)?)
+    };
+
+    match (law, unknown) {
+        (LawId::KinematicsVelocityTime, PhysVar::V) => {
+            let at = arena.mul(vec![get_sym(inputs, PhysVar::A), get_sym(inputs, PhysVar::T)], budget)?;
+            let r = arena.add(vec![get_sym(inputs, PhysVar::V0), at], budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KinematicsVelocityTime, PhysVar::V0) => {
+            let at = arena.mul(vec![get_sym(inputs, PhysVar::A), get_sym(inputs, PhysVar::T)], budget)?;
+            let r = arena.sub(get_sym(inputs, PhysVar::V), at, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KinematicsVelocityTime, PhysVar::A | PhysVar::T) => {
+            let num = arena.sub(get_sym(inputs, PhysVar::V), get_sym(inputs, PhysVar::V0), budget)?;
+            let den = get_sym(inputs, if unknown == PhysVar::A { PhysVar::T } else { PhysVar::A });
+            let r = arena.div(num, den, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KinematicsTorricelli, PhysVar::V) => {
+            let v0_2 = sq(arena, get_sym(inputs, PhysVar::V0), budget)?;
+            let adx = arena.mul(vec![two, get_sym(inputs, PhysVar::A), get_sym(inputs, PhysVar::Dx)], budget)?;
+            let sum = arena.add(vec![v0_2, adx], budget)?;
+            expr_sqrt_solved(arena, sum, unknown, notes, budget)
+        }
+        (LawId::KinematicsTorricelli, PhysVar::V0) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::V), budget)?;
+            let adx = arena.mul(vec![two, get_sym(inputs, PhysVar::A), get_sym(inputs, PhysVar::Dx)], budget)?;
+            let diff = arena.sub(v2, adx, budget)?;
+            expr_sqrt_solved(arena, diff, unknown, notes, budget)
+        }
+        (LawId::KinematicsTorricelli, PhysVar::A | PhysVar::Dx) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::V), budget)?;
+            let v0_2 = sq(arena, get_sym(inputs, PhysVar::V0), budget)?;
+            let num = arena.sub(v2, v0_2, budget)?;
+            let den_v = get_sym(inputs, if unknown == PhysVar::A { PhysVar::Dx } else { PhysVar::A });
+            let den = arena.mul(vec![two, den_v], budget)?;
+            let r = arena.div(num, den, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KinematicsAverageVelocity, PhysVar::Dx) => {
+            let sum = arena.add(vec![get_sym(inputs, PhysVar::V0), get_sym(inputs, PhysVar::V)], budget)?;
+            let r = arena.mul(vec![sum, half, get_sym(inputs, PhysVar::T)], budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KinematicsAverageVelocity, PhysVar::T) => {
+            let sum = arena.add(vec![get_sym(inputs, PhysVar::V0), get_sym(inputs, PhysVar::V)], budget)?;
+            let avg = arena.mul(vec![sum, half], budget)?;
+            let r = arena.div(get_sym(inputs, PhysVar::Dx), avg, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KinematicsAverageVelocity, PhysVar::V | PhysVar::V0) => {
+            let other = if unknown == PhysVar::V { PhysVar::V0 } else { PhysVar::V };
+            let num = arena.mul(vec![two, get_sym(inputs, PhysVar::Dx)], budget)?;
+            let q = arena.div(num, get_sym(inputs, PhysVar::T), budget)?;
+            let r = arena.sub(q, get_sym(inputs, other), budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::NewtonSecondLaw, PhysVar::F)
+        | (LawId::WorkConstantForce, PhysVar::W)
+        | (LawId::MomentumDef, PhysVar::Momentum)
+        | (LawId::PowerForceVelocity, PhysVar::Power)
+        | (LawId::OhmsLaw, PhysVar::Volt)
+        | (LawId::ElectricPowerVI, PhysVar::Power)
+        | (LawId::ChargeCurrentTime, PhysVar::Charge) => {
+            let prod_vars = match law {
+                LawId::NewtonSecondLaw => (PhysVar::M, PhysVar::A),
+                LawId::WorkConstantForce => (PhysVar::F, PhysVar::Dx),
+                LawId::MomentumDef => (PhysVar::M, PhysVar::V),
+                LawId::PowerForceVelocity => (PhysVar::F, PhysVar::V),
+                LawId::OhmsLaw => (PhysVar::Curr, PhysVar::Res),
+                LawId::ElectricPowerVI => (PhysVar::Volt, PhysVar::Curr),
+                LawId::ChargeCurrentTime => (PhysVar::Curr, PhysVar::T),
+                _ => unreachable!(),
+            };
+            let r = arena.mul(vec![get_sym(inputs, prod_vars.0), get_sym(inputs, prod_vars.1)], budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::NewtonSecondLaw, PhysVar::M | PhysVar::A)
+        | (LawId::MomentumDef, PhysVar::M | PhysVar::V)
+        | (LawId::WorkConstantForce, PhysVar::F | PhysVar::Dx)
+        | (LawId::PowerWorkTime, PhysVar::T)
+        | (LawId::PowerForceVelocity, PhysVar::F | PhysVar::V)
+        | (LawId::OhmsLaw, PhysVar::Curr | PhysVar::Res)
+        | (LawId::ElectricPowerVI, PhysVar::Volt | PhysVar::Curr)
+        | (LawId::ChargeCurrentTime, PhysVar::Curr | PhysVar::T) => {
+            let (num_v, a_v, b_v) = match law {
+                LawId::NewtonSecondLaw => (PhysVar::F, PhysVar::M, PhysVar::A),
+                LawId::MomentumDef => (PhysVar::Momentum, PhysVar::M, PhysVar::V),
+                LawId::WorkConstantForce => (PhysVar::W, PhysVar::F, PhysVar::Dx),
+                LawId::PowerWorkTime => (PhysVar::W, PhysVar::Power, PhysVar::T),
+                LawId::PowerForceVelocity => (PhysVar::Power, PhysVar::F, PhysVar::V),
+                LawId::OhmsLaw => (PhysVar::Volt, PhysVar::Curr, PhysVar::Res),
+                LawId::ElectricPowerVI => (PhysVar::Power, PhysVar::Volt, PhysVar::Curr),
+                LawId::ChargeCurrentTime => (PhysVar::Charge, PhysVar::Curr, PhysVar::T),
+                _ => unreachable!(),
+            };
+            let den_v = if unknown == a_v { b_v } else { a_v };
+            let r = arena.div(get_sym(inputs, num_v), get_sym(inputs, den_v), budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::PowerWorkTime, PhysVar::Power) => {
+            let r = arena.div(get_sym(inputs, PhysVar::W), get_sym(inputs, PhysVar::T), budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::PowerWorkTime, PhysVar::W) => {
+            let r = arena.mul(vec![get_sym(inputs, PhysVar::Power), get_sym(inputs, PhysVar::T)], budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KineticEnergy, PhysVar::K) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::V), budget)?;
+            let r = arena.mul(vec![half, get_sym(inputs, PhysVar::M), v2], budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KineticEnergy, PhysVar::M) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::V), budget)?;
+            let num = arena.mul(vec![two, get_sym(inputs, PhysVar::K)], budget)?;
+            let r = arena.div(num, v2, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KineticEnergy, PhysVar::V) => {
+            let num = arena.mul(vec![two, get_sym(inputs, PhysVar::K)], budget)?;
+            let rad = arena.div(num, get_sym(inputs, PhysVar::M), budget)?;
+            expr_sqrt_solved(arena, rad, unknown, notes, budget)
+        }
+        (LawId::WorkEnergyTheorem, PhysVar::W) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::V), budget)?;
+            let v0_2 = sq(arena, get_sym(inputs, PhysVar::V0), budget)?;
+            let dv2 = arena.sub(v2, v0_2, budget)?;
+            let r = arena.mul(vec![half, get_sym(inputs, PhysVar::M), dv2], budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::WorkEnergyTheorem, PhysVar::V) => {
+            let v0_2 = sq(arena, get_sym(inputs, PhysVar::V0), budget)?;
+            let tw = arena.mul(vec![two, get_sym(inputs, PhysVar::W)], budget)?;
+            let dw = arena.div(tw, get_sym(inputs, PhysVar::M), budget)?;
+            let rad = arena.add(vec![v0_2, dw], budget)?;
+            expr_sqrt_solved(arena, rad, unknown, notes, budget)
+        }
+        (LawId::WorkEnergyTheorem, PhysVar::V0) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::V), budget)?;
+            let tw = arena.mul(vec![two, get_sym(inputs, PhysVar::W)], budget)?;
+            let dw = arena.div(tw, get_sym(inputs, PhysVar::M), budget)?;
+            let rad = arena.sub(v2, dw, budget)?;
+            expr_sqrt_solved(arena, rad, unknown, notes, budget)
+        }
+        (LawId::WorkEnergyTheorem, PhysVar::M) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::V), budget)?;
+            let v0_2 = sq(arena, get_sym(inputs, PhysVar::V0), budget)?;
+            let dv2 = arena.sub(v2, v0_2, budget)?;
+            let num = arena.mul(vec![two, get_sym(inputs, PhysVar::W)], budget)?;
+            let r = arena.div(num, dv2, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::GravitationalPotential, PhysVar::Ug) => {
+            let r = arena.mul(
+                vec![
+                    get_sym(inputs, PhysVar::M),
+                    get_sym(inputs, PhysVar::G),
+                    get_sym(inputs, PhysVar::H),
+                ],
+                budget,
+            )?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::GravitationalPotential, PhysVar::M | PhysVar::G | PhysVar::H) => {
+            let (a_v, b_v) = match unknown {
+                PhysVar::M => (PhysVar::G, PhysVar::H),
+                PhysVar::G => (PhysVar::M, PhysVar::H),
+                _ => (PhysVar::M, PhysVar::G),
+            };
+            let den = arena.mul(vec![get_sym(inputs, a_v), get_sym(inputs, b_v)], budget)?;
+            let r = arena.div(get_sym(inputs, PhysVar::Ug), den, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KineticMomentum, PhysVar::K) => {
+            let p2 = sq(arena, get_sym(inputs, PhysVar::Momentum), budget)?;
+            let den = arena.mul(vec![two, get_sym(inputs, PhysVar::M)], budget)?;
+            let r = arena.div(p2, den, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KineticMomentum, PhysVar::M) => {
+            let p2 = sq(arena, get_sym(inputs, PhysVar::Momentum), budget)?;
+            let den = arena.mul(vec![two, get_sym(inputs, PhysVar::K)], budget)?;
+            let r = arena.div(p2, den, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::KineticMomentum, PhysVar::Momentum) => {
+            let rad = arena.mul(
+                vec![two, get_sym(inputs, PhysVar::M), get_sym(inputs, PhysVar::K)],
+                budget,
+            )?;
+            expr_sqrt_solved(arena, rad, unknown, notes, budget)
+        }
+        (LawId::ElectricPowerI2R, PhysVar::Power) => {
+            let i2 = sq(arena, get_sym(inputs, PhysVar::Curr), budget)?;
+            let r = arena.mul(vec![i2, get_sym(inputs, PhysVar::Res)], budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::ElectricPowerI2R, PhysVar::Res) => {
+            let i2 = sq(arena, get_sym(inputs, PhysVar::Curr), budget)?;
+            let r = arena.div(get_sym(inputs, PhysVar::Power), i2, budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::ElectricPowerI2R, PhysVar::Curr) => {
+            let rad = arena.div(get_sym(inputs, PhysVar::Power), get_sym(inputs, PhysVar::Res), budget)?;
+            expr_sqrt_solved(arena, rad, unknown, notes, budget)
+        }
+        (LawId::ElectricPowerV2R, PhysVar::Power) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::Volt), budget)?;
+            let r = arena.div(v2, get_sym(inputs, PhysVar::Res), budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::ElectricPowerV2R, PhysVar::Res) => {
+            let v2 = sq(arena, get_sym(inputs, PhysVar::Volt), budget)?;
+            let r = arena.div(v2, get_sym(inputs, PhysVar::Power), budget)?;
+            expr_solved(arena, r, unknown, notes, budget)
+        }
+        (LawId::ElectricPowerV2R, PhysVar::Volt) => {
+            let rad = arena.mul(vec![get_sym(inputs, PhysVar::Power), get_sym(inputs, PhysVar::Res)], budget)?;
+            expr_sqrt_solved(arena, rad, unknown, notes, budget)
+        }
+        _ => Err(PhysError::InvalidPhysicalDomain(String::from(
+            "symbolic law variable unsupported",
+        ))),
+    }
 }
 
 fn eval_f64_simple(arena: &ExprArena, id: ExprId) -> Option<f64> {

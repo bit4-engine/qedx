@@ -9,7 +9,8 @@ use crate::float_math::{
     cosh_f64, cot_f64, csc_f64, exp_f64, factorial_f64, floor_f64, ln_f64, log2_f64, log10_f64,
     pow_f64_strict, round_f64, sec_f64, sign_f64, sin_f64, sinh_f64, sqrt_f64, tan_f64, tanh_f64,
 };
-use crate::num::ExactRat;
+use crate::groebner::{MonomialOrder, MultiPoly};
+use crate::num::{ExactInt, ExactRat};
 use crate::step::{RuleId, StepGraph, StepRelation};
 
 /// Twelve sign-diverse rational probe values (spanning negative/positive fractions and integers)
@@ -453,6 +454,17 @@ fn verify_equiv_step(
 
     let has_complex = contains_imag_i(arena, before) || contains_imag_i(arena, after);
     let structural_ok = verify_rule_structural(arena, rule_id, before, after);
+    if !matches!(arena.node(before), ExprNode::Rel(_, _, _))
+        && !matches!(arena.node(after), ExprNode::Rel(_, _, _))
+        && vars.len() <= 6
+        && let (Ok(mp_before), Ok(mp_after)) = (
+            MultiPoly::from_expr(arena, before, &vars, MonomialOrder::Lex, budget),
+            MultiPoly::from_expr(arena, after, &vars, MonomialOrder::Lex, budget),
+        )
+        && mp_before == mp_after
+    {
+        return Ok(());
+    }
     let num_trials = if vars.is_empty() { 1 } else { PROBE_VALUES.len() };
     let mut checked_any = false;
 
@@ -706,6 +718,21 @@ fn eval_exact(
                 }
                 UnaryOp::Ln if r.is_neg() || r.is_zero() => {
                     Err(QedxError::DomainError("ln of non-positive value"))
+                }
+                UnaryOp::Factorial => {
+                    if !r.is_int() || r.is_neg() {
+                        return Err(QedxError::DomainError(
+                            "factorial requires non-negative integer",
+                        ));
+                    }
+                    if let Some(n) = r.num().to_i64()
+                        && (0..=1000).contains(&n)
+                    {
+                        let f = crate::combinatorics::factorial(n as u32, budget)?;
+                        Ok(EvalVal::Rat(ExactRat::new(f, ExactInt::one(), budget)?))
+                    } else {
+                        Ok(EvalVal::Irrational)
+                    }
                 }
                 _ => Ok(EvalVal::Irrational),
             },

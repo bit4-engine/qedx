@@ -62,7 +62,7 @@ pub use linalg_v06::{
 };
 pub use multivar::{
     SylvesterKind, classify_hessian_sylvester, curl, directional_derivative,
-    lagrange_multipliers_2d, laplacian,
+    lagrange_multipliers_2d, lagrange_multipliers_2d_exact, laplacian,
 };
 pub use num::{Ball64, BigInt, ExactInt, ExactRat, eval_expr_ball};
 pub use num_theory::{

@@ -24,9 +24,17 @@ pub fn ph_strong_acid(conc_m: f64) -> Result<PhResult, ChemError> {
             "concentration must be strictly positive",
         ));
     }
-    let ph = -log10_f64(conc_m)?;
+    // Exact charge balance with water autoionization for dilute regimes (C < 1e-4 M);
+    // at C >= 1e-4 M preserve textbook stoichiometry without 1e-9 pH drift.
+    let kw = 1e-14_f64;
+    let h_plus = if conc_m >= 1e-4 {
+        conc_m
+    } else {
+        0.5 * (conc_m + sqrt_f64(conc_m * conc_m + 4.0 * kw))
+    };
+    let ph = -log10_f64(h_plus)?;
     Ok(PhResult {
-        h_plus_m: conc_m,
+        h_plus_m: h_plus,
         ph,
         poh: 14.0 - ph,
     })
@@ -38,9 +46,15 @@ pub fn ph_strong_base(conc_m: f64) -> Result<PhResult, ChemError> {
             "concentration must be strictly positive",
         ));
     }
-    let poh = -log10_f64(conc_m)?;
+    let kw = 1e-14_f64;
+    let oh_minus = if conc_m >= 1e-4 {
+        conc_m
+    } else {
+        0.5 * (conc_m + sqrt_f64(conc_m * conc_m + 4.0 * kw))
+    };
+    let poh = -log10_f64(oh_minus)?;
     let ph = 14.0 - poh;
-    let h_plus = 1e-14 / conc_m;
+    let h_plus = kw / oh_minus;
     Ok(PhResult {
         h_plus_m: h_plus,
         ph,

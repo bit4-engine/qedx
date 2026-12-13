@@ -1208,8 +1208,9 @@ fn try_integrate_rational(
                 let pow_e = arena.pow(d_expr, rem_pow_e, budget)?;
                 parts.push(arena.mul(vec![coeff_e, pow_e], budget)?);
             }
-        } else if d_deg == 2 && term.power == 1 {
-            // Irreducible monic quadratic: x^2 + p*x + q, numer = B*x + C
+        } else if d_deg == 2 && term.power >= 1 && term.power <= 8 {
+            // Irreducible monic quadratic: (x^2 + p*x + q)^k, numer = B*x + C
+            let k = term.power;
             let q_rat = &term.denom.coeffs[0];
             let p_rat = &term.denom.coeffs[1];
             let c_rat = term.numer.coeffs.first().cloned().unwrap_or_else(ExactRat::zero);
@@ -1218,11 +1219,21 @@ fn try_integrate_rational(
             let four = ExactRat::from_i32(4);
 
             if !b_rat.is_zero() {
-                let half_b = b_rat.div(&two, budget)?;
-                let half_b_e = arena.rat(half_b, budget)?;
-                let abs_q = arena.unary(UnaryOp::Abs, d_expr, budget)?;
-                let ln_q = arena.unary(UnaryOp::Ln, abs_q, budget)?;
-                parts.push(arena.mul(vec![half_b_e, ln_q], budget)?);
+                if k == 1 {
+                    let half_b = b_rat.div(&two, budget)?;
+                    let half_b_e = arena.rat(half_b, budget)?;
+                    let abs_q = arena.unary(UnaryOp::Abs, d_expr, budget)?;
+                    let ln_q = arena.unary(UnaryOp::Ln, abs_q, budget)?;
+                    parts.push(arena.mul(vec![half_b_e, ln_q], budget)?);
+                } else {
+                    let km1 = i64::from(k - 1);
+                    let denom_c = ExactRat::from_i64(-2 * km1);
+                    let coeff = b_rat.div(&denom_c, budget)?;
+                    let coeff_e = arena.rat(coeff, budget)?;
+                    let neg_pow = arena.int(-km1, budget)?;
+                    let p_term = arena.pow(d_expr, neg_pow, budget)?;
+                    parts.push(arena.mul(vec![coeff_e, p_term], budget)?);
+                }
             }
 
             // D = C - B*p/2
@@ -1243,9 +1254,22 @@ fn try_integrate_rational(
                 };
                 let arg = arena.div(x_plus, w_expr, budget)?;
                 let at = arena.unary(UnaryOp::Atan, arg, budget)?;
+                let mut cur_i = arena.div(at, w_expr, budget)?;
+                let w_sq_e = arena.rat(w_sq, budget)?;
+                for m in 2..=k {
+                    let m_minus_1 = arena.int(i64::from(m - 1), budget)?;
+                    let two_m_m1 = arena.int(2 * i64::from(m - 1), budget)?;
+                    let two_m_m3 = arena.int(2 * i64::from(m) - 3, budget)?;
+                    let d_pow = arena.pow(d_expr, m_minus_1, budget)?;
+                    let t1_den = arena.mul(vec![two_m_m1, w_sq_e, d_pow], budget)?;
+                    let t1 = arena.div(x_plus, t1_den, budget)?;
+                    let rec_den = arena.mul(vec![two_m_m1, w_sq_e], budget)?;
+                    let rec_scale = arena.div(two_m_m3, rec_den, budget)?;
+                    let t2 = arena.mul(vec![rec_scale, cur_i], budget)?;
+                    cur_i = arena.add(vec![t1, t2], budget)?;
+                }
                 let d_e = arena.rat(d_rem, budget)?;
-                let scaled = arena.mul(vec![d_e, at], budget)?;
-                parts.push(arena.div(scaled, w_expr, budget)?);
+                parts.push(arena.mul(vec![d_e, cur_i], budget)?);
             }
         } else {
             return Ok(None);
@@ -1569,7 +1593,7 @@ fn limit_one_sided(
         }
     }
 
-    // 2. Piecewise constant probe for discontinuous ops (floor, ceil, round, sign, abs)
+    // 2. Piecewise constant probe and additive/multiplicative splitting for discontinuous ops
     if has_discontinuous_op(arena, simp) {
         let d1 = ExactRat::Small(1, 10_000);
         let d2 = ExactRat::Small(1, 10_000_000);
@@ -1587,6 +1611,48 @@ fn limit_one_sided(
         {
             return Ok(LimitValue::Finite(e1));
         }
+        match arena.node(simp).clone() {
+            ExprNode::Add(terms) if terms.len() >= 2 => {
+                let mut acc = Vec::with_capacity(terms.len());
+                let mut all_ok = true;
+                for t in terms {
+                    if let Ok(LimitValue::Finite(fv)) = limit_one_sided(arena, t, var, a, is_right, budget) {
+                        acc.push(fv);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok {
+                    let sum_e = arena.add(acc, budget)?;
+                    return Ok(LimitValue::Finite(simplify_identities(arena, sum_e, budget)?.final_expr));
+                }
+            }
+            ExprNode::Mul(factors) if factors.len() >= 2 => {
+                let mut acc = Vec::with_capacity(factors.len());
+                let mut all_ok = true;
+                for f in factors {
+                    if let Ok(LimitValue::Finite(fv)) = limit_one_sided(arena, f, var, a, is_right, budget) {
+                        acc.push(fv);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok {
+                    let prod_e = arena.mul(acc, budget)?;
+                    return Ok(LimitValue::Finite(simplify_identities(arena, prod_e, budget)?.final_expr));
+                }
+            }
+            ExprNode::Unary(UnaryOp::Neg, inner) => {
+                if let Ok(LimitValue::Finite(fv)) = limit_one_sided(arena, inner, var, a, is_right, budget) {
+                    let neg_e = arena.neg(fv, budget)?;
+                    return Ok(LimitValue::Finite(simplify_identities(arena, neg_e, budget)?.final_expr));
+                }
+            }
+            _ => {}
+        }
+        return Ok(LimitValue::DoesNotExist);
     }
 
     let a_expr = arena.rat(a.clone(), budget)?;
@@ -2004,13 +2070,28 @@ pub fn classify_critical_2d(
             simplify_identities(arena, s2, budget)?.final_expr
         };
 
-        let det_num = scalar_approx_at(arena, sub_det);
-        let fxx_num = scalar_approx_at(arena, sub_fxx);
-        let kind = match (det_num, fxx_num) {
-            (Some(d), Some(fxx)) if d > 1e-12 && fxx > 1e-12 => CriticalPointKind::LocalMin,
-            (Some(d), Some(fxx)) if d > 1e-12 && fxx < -1e-12 => CriticalPointKind::LocalMax,
-            (Some(d), _) if d < -1e-12 => CriticalPointKind::Saddle,
-            _ => CriticalPointKind::Degenerate,
+        let kind = match (arena.node(sub_det), arena.node(sub_fxx)) {
+            (ExprNode::Rat(ed), ExprNode::Rat(efxx)) => {
+                if ed.is_neg() {
+                    CriticalPointKind::Saddle
+                } else if ed.is_zero() || efxx.is_zero() {
+                    CriticalPointKind::Degenerate
+                } else if !efxx.is_neg() {
+                    CriticalPointKind::LocalMin
+                } else {
+                    CriticalPointKind::LocalMax
+                }
+            }
+            _ => {
+                let det_num = scalar_approx_at(arena, sub_det);
+                let fxx_num = scalar_approx_at(arena, sub_fxx);
+                match (det_num, fxx_num) {
+                    (Some(d), Some(fxx)) if d > 1e-12 && fxx > 1e-12 => CriticalPointKind::LocalMin,
+                    (Some(d), Some(fxx)) if d > 1e-12 && fxx < -1e-12 => CriticalPointKind::LocalMax,
+                    (Some(d), _) if d < -1e-12 => CriticalPointKind::Saddle,
+                    _ => CriticalPointKind::Degenerate,
+                }
+            }
         };
 
         out.push(CriticalPoint2D {

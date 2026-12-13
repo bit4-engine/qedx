@@ -122,8 +122,13 @@ fn needs_implicit_mul(prev: &TokenKind, next: &TokenKind) -> bool {
         return false;
     }
     match (prev, next) {
-        // `sqrt(x)` is a function call, not `sqrt * (x)`
+        // `sqrt(x)` is a function call, not `sqrt * (x)`, and `sin x` is handled by the parser directly
         (TokenKind::Ident(name), TokenKind::LParen) if is_func_name(name) => false,
+        (TokenKind::Ident(name), TokenKind::Ident(_) | TokenKind::Number(_))
+            if is_func_name(name) =>
+        {
+            false
+        }
         (_, TokenKind::Ident(_)) | (_, TokenKind::LParen) => true,
         (TokenKind::RParen, TokenKind::Number(_)) => true,
         _ => false,

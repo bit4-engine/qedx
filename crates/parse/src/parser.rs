@@ -53,6 +53,7 @@ pub fn parse_expr(
     let mut parser = Parser {
         tokens,
         pos: 0,
+        mode,
         arena,
         budget,
     };
@@ -69,6 +70,7 @@ pub fn parse_expr(
 struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
+    mode: ParseMode,
     arena: &'a mut ExprArena,
     budget: &'a mut Budget,
 }
@@ -288,6 +290,70 @@ impl<'a> Parser<'a> {
                         self.expect_rparen(&name)?;
                         return Ok(self.arena.unary(op, arg, self.budget)?);
                     }
+                    if self.mode == ParseMode::Strict {
+                        return Err(ParseExprError::Syntax(ParseError {
+                            pos: tok.pos,
+                            message: format!("unknown function '{name}(...)'"),
+                        }));
+                    }
+                }
+                // Handle `sin^2(x)` notation for known unary functions + `log`
+                let unary_opt = if name == "log" {
+                    Some(UnaryOp::Log10)
+                } else {
+                    unary_func_by_name(&name)
+                };
+                if let Some(op) = unary_opt
+                    && matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Caret))
+                {
+                    self.pos += 1;
+                    let exp = self.parse_unary()?;
+                    if self.mode == ParseMode::Lenient
+                        && matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Star))
+                        && matches!(
+                            self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                            Some(TokenKind::LParen)
+                        )
+                    {
+                        self.pos += 1;
+                    }
+                    if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LParen)) {
+                        self.pos += 1;
+                        let arg = self.parse_rel()?;
+                        self.expect_rparen(&name)?;
+                        let call = self.arena.unary(op, arg, self.budget)?;
+                        return Ok(self.arena.pow(call, exp, self.budget)?);
+                    }
+                    return Err(ParseExprError::Syntax(ParseError {
+                        pos: tok.pos,
+                        message: format!("expected '({name})' argument after '{name}^...'"),
+                    }));
+                }
+                // Handle bare function identifier without `(` (e.g. `sin x` in Lenient vs error in Strict)
+                if unary_opt.is_some()
+                    || matches!(name.as_str(), "comb" | "perm" | "mod" | "catalan")
+                {
+                    if self.mode == ParseMode::Lenient
+                        && let Some(op) = unary_opt
+                        && matches!(
+                            self.peek().map(|t| &t.kind),
+                            Some(
+                                TokenKind::Ident(_)
+                                    | TokenKind::Number(_)
+                                    | TokenKind::LParen
+                                    | TokenKind::Pipe
+                                    | TokenKind::Plus
+                                    | TokenKind::Minus
+                            )
+                        )
+                    {
+                        let arg = self.parse_unary()?;
+                        return Ok(self.arena.unary(op, arg, self.budget)?);
+                    }
+                    return Err(ParseExprError::Syntax(ParseError {
+                        pos: tok.pos,
+                        message: format!("function '{name}' requires parentheses"),
+                    }));
                 }
                 // Function name without '(' falls back to variable unless unambiguous
                 match name.as_str() {

@@ -102,3 +102,32 @@ fn waves_optics_fluids_and_electromagnetism() {
     .unwrap();
     assert!((f_coul.to_f64_approx() - 8.9875517923e9).abs() < 1.0);
 }
+
+#[test]
+fn gate_g1_formula_graph_propagates_through_irrational_speed() {
+    use qedx_core::{ExprArena, eval_expr_f64};
+    use qedx_phys::{PhysVar, solve_physics};
+
+    let mut arena = ExprArena::new();
+    let mut budget = Budget::default_native();
+    let j = lookup_unit("J", &mut budget).unwrap();
+    let kg = lookup_unit("kg", &mut budget).unwrap();
+
+    // K = 10 J, m = 3 kg -> v = sqrt(20/3) -> p = m*v = sqrt(60) ~ 7.7459666924
+    let derivations = solve_physics(
+        &mut arena,
+        &[
+            (PhysVar::K, ExactRat::from_i32(10), j),
+            (PhysVar::M, ExactRat::from_i32(3), kg),
+        ],
+        PhysVar::Momentum,
+        3,
+        &mut budget,
+    )
+    .unwrap();
+    assert!(!derivations.is_empty());
+    let val = eval_expr_f64(&arena, derivations[0].final_expr, &[]).unwrap();
+    let expected = 60.0_f64.sqrt();
+    assert!((val - expected).abs() < 1e-12, "got {val}, expected {expected}");
+    assert_eq!(derivations[0].si_unit.dim, DimVec::MOMENTUM);
+}

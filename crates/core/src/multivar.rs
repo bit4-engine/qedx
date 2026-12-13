@@ -290,6 +290,42 @@ pub fn lagrange_multipliers_2d(
     Ok(out)
 }
 
+/// Symbolic 2D Lagrange multiplier critical points `(x, y, f(x, y))` including quadratic surds/radicals.
+pub fn lagrange_multipliers_2d_exact(
+    arena: &mut ExprArena,
+    f: ExprId,
+    g: ExprId,
+    x: SymId,
+    y: SymId,
+    budget: &mut Budget,
+) -> QedxResult<Vec<(ExprId, ExprId, ExprId)>> {
+    let fx = diff(arena, f, x, budget)?;
+    let fy = diff(arena, f, y, budget)?;
+    let gx = diff(arena, g, x, budget)?;
+    let gy = diff(arena, g, y, budget)?;
+    let p1 = arena.mul(vec![fx, gy], budget)?;
+    let p2 = arena.mul(vec![fy, gx], budget)?;
+    let cross = arena.sub(p1, p2, budget)?;
+    let cross_simp = simplify_identities(arena, cross, budget)?.final_expr;
+
+    let pts = crate::solve::solve_system_2x2(arena, cross_simp, g, x, y, budget)?;
+    if pts.is_empty() {
+        return Err(QedxError::DomainError(
+            "no Lagrange multiplier critical points satisfied constraint g = 0",
+        ));
+    }
+    let mut out = Vec::with_capacity(pts.len());
+    for (xv, yv) in pts {
+        let fx_sub = substitute(arena, f, x, xv, budget)?;
+        let fxy_sub = substitute(arena, fx_sub, y, yv, budget)?;
+        let f_val = simplify_identities(arena, fxy_sub, budget)?.final_expr;
+        if !out.iter().any(|(ox, oy, _)| *ox == xv && *oy == yv) {
+            out.push((xv, yv, f_val));
+        }
+    }
+    Ok(out)
+}
+
 fn cross_factors_cleanly(
     arena: &mut ExprArena,
     cross: ExprId,

@@ -68,3 +68,59 @@ fn derived_si_dimensions_and_mismatch_errors() {
     let affine_err = unit_mul(&c_unit, &meter, &mut budget).unwrap_err();
     assert!(matches!(affine_err, UnitError::AffineUnitArithmetic(_)));
 }
+
+#[test]
+fn gate_g1_parenthesized_compound_units_and_missing_si_prefixes() {
+    let mut budget = Budget::default_native();
+
+    // Nested parenthesized compound unit: (J/mol)/K == J/(mol*K)
+    let parens = lookup_unit("(J/mol)/K", &mut budget).unwrap();
+    let flat = lookup_unit("J/(mol*K)", &mut budget).unwrap();
+    assert_eq!(parens.dim, flat.dim);
+    assert_eq!(
+        convert_rat(&ExactRat::one(), &parens, &flat, &mut budget).unwrap(),
+        ExactRat::one()
+    );
+
+    // Kilotonne (prefix + tonne "t") -> 1e6 kg
+    let kt = lookup_unit("kt", &mut budget).unwrap();
+    let kg = lookup_unit("kg", &mut budget).unwrap();
+    assert_eq!(
+        convert_rat(&ExactRat::one(), &kt, &kg, &mut budget).unwrap(),
+        ExactRat::from_i64(1_000_000)
+    );
+
+    // Missing SI prefixes: fg, ps, dam, hm, TW
+    let g = lookup_unit("g", &mut budget).unwrap();
+    let fg = lookup_unit("fg", &mut budget).unwrap();
+    assert_eq!(
+        convert_rat(&ExactRat::from_i64(1_000_000_000_000_000), &fg, &g, &mut budget).unwrap(),
+        ExactRat::one()
+    );
+
+    let s = lookup_unit("s", &mut budget).unwrap();
+    let ps = lookup_unit("ps", &mut budget).unwrap();
+    assert_eq!(
+        convert_rat(&ExactRat::from_i64(1_000_000_000_000), &ps, &s, &mut budget).unwrap(),
+        ExactRat::one()
+    );
+
+    let m = lookup_unit("m", &mut budget).unwrap();
+    let dam = lookup_unit("dam", &mut budget).unwrap();
+    let hm = lookup_unit("hm", &mut budget).unwrap();
+    assert_eq!(
+        convert_rat(&ExactRat::one(), &dam, &m, &mut budget).unwrap(),
+        ExactRat::from_i32(10)
+    );
+    assert_eq!(
+        convert_rat(&ExactRat::one(), &hm, &m, &mut budget).unwrap(),
+        ExactRat::from_i32(100)
+    );
+
+    let w = lookup_unit("W", &mut budget).unwrap();
+    let tw = lookup_unit("TW", &mut budget).unwrap();
+    assert_eq!(
+        convert_rat(&ExactRat::one(), &tw, &w, &mut budget).unwrap(),
+        ExactRat::from_i64(1_000_000_000_000)
+    );
+}

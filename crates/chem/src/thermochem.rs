@@ -215,6 +215,40 @@ fn sign_class(r: &ExactRat) -> i8 {
     }
 }
 
+fn split_reaction_terms(side: &str) -> Vec<&str> {
+    let bytes = side.as_bytes();
+    let mut terms = Vec::new();
+    let mut start = 0usize;
+    let mut in_caret_charge = false;
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            in_caret_charge = false;
+        } else if b == b'^' {
+            in_caret_charge = true;
+        } else if b == b'+' {
+            let next_is_non_alnum = bytes
+                .get(i + 1)
+                .is_none_or(|nb| !nb.is_ascii_alphabetic() && !nb.is_ascii_digit());
+            if in_caret_charge && next_is_non_alnum {
+                in_caret_charge = false;
+            } else {
+                let piece = side[start..i].trim();
+                if !piece.is_empty() {
+                    terms.push(piece);
+                }
+                start = i + 1;
+                in_caret_charge = false;
+            }
+        }
+    }
+    let tail = side[start..].trim();
+    if !tail.is_empty() {
+        terms.push(tail);
+    }
+    terms
+}
+
 fn parse_hess_reaction(rxn: &str, budget: &mut Budget) -> Result<Vec<(Species, ExactRat)>, ChemError> {
     let (lhs, rhs) = rxn
         .split_once("->")
@@ -223,11 +257,11 @@ fn parse_hess_reaction(rxn: &str, budget: &mut Budget) -> Result<Vec<(Species, E
         .ok_or_else(|| ChemError::ParseError(String::from("missing reaction arrow")))?;
 
     let mut out = Vec::new();
-    for term in lhs.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+    for term in split_reaction_terms(lhs) {
         let (c, sp) = parse_coeff_and_species(term, budget)?;
         out.push((sp, c.neg(budget)?));
     }
-    for term in rhs.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+    for term in split_reaction_terms(rhs) {
         let (c, sp) = parse_coeff_and_species(term, budget)?;
         out.push((sp, c));
     }

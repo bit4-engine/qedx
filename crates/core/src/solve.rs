@@ -8,6 +8,7 @@ use crate::ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
 use crate::budget::Budget;
 use crate::calculus::substitute;
 use crate::error::{QedxError, QedxResult};
+use crate::groebner::{MonomialOrder, MultiPoly, groebner_basis};
 use crate::identities::simplify_identities;
 use crate::num::{ExactInt, ExactRat};
 use crate::num_theory::lcm;
@@ -1305,8 +1306,7 @@ fn cmp_root(a: &RootVal, b: &RootVal, budget: &mut Budget) -> QedxResult<Orderin
             if b1 == b2 && d1 == d2 {
                 return Ok(c1.cmp(c2));
             }
-            // Same quadratic irrational roots shouldn't mix different discriminants in deg<=3,
-            // but just in case, compare `(b1 - b2) + c1*sqrt(d1) vs c2*sqrt(d2)` cleanly
+            // Exact surd comparison: compare `(b1 - b2) + c1*sqrt(d1)` vs `c2*sqrt(d2)` using exact `ExactRat` squaring
             let diff_b = b1.sub(b2, budget)?;
             if diff_b.is_zero() && c1 == c2 {
                 return if c1.is_neg() {
@@ -1315,10 +1315,42 @@ fn cmp_root(a: &RootVal, b: &RootVal, budget: &mut Budget) -> QedxResult<Orderin
                     Ok(d1.cmp(d2))
                 };
             }
-            // Fallback for distinct surds: deterministic high-precision approximation
-            let va = b1.to_f64_approx() + c1.to_f64_approx() * sqrt_f64(d1.to_f64_approx());
-            let vb = b2.to_f64_approx() + c2.to_f64_approx() * sqrt_f64(d2.to_f64_approx());
-            Ok(va.partial_cmp(&vb).unwrap_or(Ordering::Equal))
+            if diff_b.is_zero() {
+                let s1_neg = c1.is_neg();
+                let s2_neg = c2.is_neg();
+                if s1_neg != s2_neg {
+                    return Ok(if s1_neg { Ordering::Less } else { Ordering::Greater });
+                }
+                let l_sq = c1.mul(c1, budget)?.mul(d1, budget)?;
+                let r_sq = c2.mul(c2, budget)?.mul(d2, budget)?;
+                let mag_ord = l_sq.cmp(&r_sq);
+                return Ok(if s1_neg { mag_ord.reverse() } else { mag_ord });
+            }
+            // Sign of LHS = diff_b + c1*sqrt(d1): compare (-diff_b) vs c1*sqrt(d1)
+            let neg_diff_b = diff_b.neg(budget)?;
+            let lhs_sign = cmp_rat_vs_signed_sqrt(&neg_diff_b, c1, d1, budget)?.reverse();
+            let rhs_sign = c2.cmp(&ExactRat::zero());
+            if lhs_sign != rhs_sign {
+                return Ok(lhs_sign.cmp(&rhs_sign));
+            }
+            if lhs_sign == Ordering::Equal {
+                return Ok(Ordering::Equal);
+            }
+            // Same non-zero sign: square both sides:
+            // L^2 = (diff_b^2 + c1^2*d1) + (2*diff_b*c1)*sqrt(d1) vs R^2 = c2^2*d2
+            let two = ExactRat::from_i32(2);
+            let a_sq = diff_b
+                .mul(&diff_b, budget)?
+                .add(&c1.mul(c1, budget)?.mul(d1, budget)?, budget)?;
+            let b_sqrt = two.mul(&diff_b, budget)?.mul(c1, budget)?;
+            let rhs_sq = c2.mul(c2, budget)?.mul(d2, budget)?;
+            let rhs_minus_a = rhs_sq.sub(&a_sq, budget)?;
+            let sq_ord = cmp_rat_vs_signed_sqrt(&rhs_minus_a, &b_sqrt, d1, budget)?.reverse();
+            Ok(if lhs_sign == Ordering::Less {
+                sq_ord.reverse()
+            } else {
+                sq_ord
+            })
         }
     }
 }
@@ -1436,21 +1468,6 @@ fn poly_mul_deg3(
         }
     }
     Ok(Some(out))
-}
-
-fn sqrt_f64(x: f64) -> f64 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let mut g = if x >= 1.0 { x * 0.5 } else { 1.0 };
-    for _ in 0..64 {
-        let next = 0.5 * (g + x / g);
-        if (next - g).abs() <= 1e-15 * next.abs().max(1.0) {
-            return next;
-        }
-        g = next;
-    }
-    g
 }
 
 fn expr_to_eq_diff(arena: &mut ExprArena, eq: ExprId, budget: &mut Budget) -> QedxResult<ExprId> {
@@ -1579,9 +1596,12 @@ fn verify_pair_zero(
     for f in eqs {
         let sx = substitute(arena, f, vars.0, vals.0, budget)?;
         let sxy = substitute(arena, sx, vars.1, vals.1, budget)?;
-        let simp = simplify_identities(arena, sxy, budget)?.final_expr;
-        let is_zero = matches!(arena.node(simp), ExprNode::Rat(r) if r.is_zero())
-            || eval_expr_f64(arena, simp, &[]).is_some_and(|v| v.abs() < 1e-8);
+        let exp_e = expand_expr(arena, sxy, budget).unwrap_or(sxy);
+        let simp = simplify_identities(arena, exp_e, budget)?.final_expr;
+        let is_zero = match arena.node(simp) {
+            ExprNode::Rat(r) => r.is_zero(),
+            _ => eval_expr_f64(arena, simp, &[]).is_some_and(|v| v.abs() < 1e-11),
+        };
         if !is_zero {
             return Ok(false);
         }
@@ -1589,10 +1609,6 @@ fn verify_pair_zero(
     Ok(true)
 }
 
-/// Exact 2×2 real nonlinear/linear system solver via symbolic elimination.
-///
-/// Accepts `eq1` and `eq2` (equalities or zero expressions) in unknowns `(x, y)` and
-/// returns verified real `(x, y)` solution pairs.
 pub fn solve_system_2x2(
     arena: &mut ExprArena,
     eq1: ExprId,
@@ -1603,6 +1619,7 @@ pub fn solve_system_2x2(
 ) -> QedxResult<Vec<(ExprId, ExprId)>> {
     let f1 = expr_to_eq_diff(arena, eq1, budget)?;
     let f2 = expr_to_eq_diff(arena, eq2, budget)?;
+    let mut saw_all_reals = false;
 
     for (elim_eq, other_eq, target, other_var, swapped) in [
         (f1, f2, y, x, false),
@@ -1634,6 +1651,10 @@ pub fn solve_system_2x2(
             ) {
                 let candidates: Vec<ExprId> = match res.solution {
                     EquationSolution::Roots(rs) => rs,
+                    EquationSolution::AllReals => {
+                        saw_all_reals = true;
+                        continue;
+                    }
                     _ => Vec::new(),
                 };
                 let mut pairs: Vec<(ExprId, ExprId)> = Vec::new();
@@ -1654,7 +1675,125 @@ pub fn solve_system_2x2(
                         pairs.push(pair);
                     }
                 }
+                // Include singular denominator roots (e.g. x*y = 0 -> x = 0 branch)
+                if !arena.free_vars(denom_expr).is_empty()
+                    && let Ok(denom_sol) = solve_equation(
+                        arena,
+                        denom_expr,
+                        zero_e,
+                        other_var,
+                        QuadMethod::QuadraticFormula,
+                        budget,
+                    )
+                    && let EquationSolution::Roots(s_cands) = denom_sol.solution
+                {
+                    for s_other in s_cands {
+                        let eq_a = substitute(arena, f1, other_var, s_other, budget)?;
+                        let eq_b = substitute(arena, f2, other_var, s_other, budget)?;
+                        for rem_eq in [eq_a, eq_b] {
+                            let rem_s = simplify_identities(arena, rem_eq, budget)?.final_expr;
+                            if matches!(arena.node(rem_s), ExprNode::Rat(r) if r.is_zero()) {
+                                continue;
+                            }
+                            if let Ok(tsol) = solve_equation(
+                                arena,
+                                rem_s,
+                                zero_e,
+                                target,
+                                QuadMethod::QuadraticFormula,
+                                budget,
+                            ) && let EquationSolution::Roots(ts) = tsol.solution
+                            {
+                                for tv in ts {
+                                    let pair = if swapped { (tv, s_other) } else { (s_other, tv) };
+                                    if verify_pair_zero(arena, [f1, f2], (x, y), pair, budget)?
+                                        && !pairs.contains(&pair)
+                                    {
+                                        pairs.push(pair);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 return Ok(pairs);
+            }
+        }
+    }
+
+    if saw_all_reals {
+        return Err(QedxError::DomainError(
+            "2x2 system is dependent (infinitely many solutions)",
+        ));
+    }
+
+    // Gröbner basis fallback for coupled polynomial 2x2 systems (e.g. x^2 + y^2 = 5, x*y = 2)
+    if let (Ok(mp1), Ok(mp2)) = (
+        MultiPoly::from_expr(arena, f1, &[x, y], MonomialOrder::Lex, budget),
+        MultiPoly::from_expr(arena, f2, &[x, y], MonomialOrder::Lex, budget),
+    ) && let Ok(gb) = groebner_basis(&[mp1, mp2], budget)
+    {
+        if gb.is_empty() {
+            return Err(QedxError::DomainError(
+                "2x2 system is dependent (infinitely many solutions)",
+            ));
+        }
+        let zero_e = arena.int(0, budget)?;
+        let mut pairs: Vec<(ExprId, ExprId)> = Vec::new();
+        for b in &gb {
+            let b_expr = b.to_expr(arena, &[x, y], budget)?;
+            if arena.free_vars(b_expr) == vec![y]
+                && let Ok(ysol) = solve_equation(
+                    arena,
+                    b_expr,
+                    zero_e,
+                    y,
+                    QuadMethod::QuadraticFormula,
+                    budget,
+                )
+            {
+                match ysol.solution {
+                    EquationSolution::Roots(ys) => {
+                        for yv in ys {
+                            for eq_k in [f1, f2] {
+                                let sub_k = substitute(arena, eq_k, y, yv, budget)?;
+                                let simp_k = simplify_identities(arena, sub_k, budget)?.final_expr;
+                                if matches!(arena.node(simp_k), ExprNode::Rat(r) if r.is_zero()) {
+                                    continue;
+                                }
+                                if let Ok(xsol) = solve_equation(
+                                    arena,
+                                    simp_k,
+                                    zero_e,
+                                    x,
+                                    QuadMethod::QuadraticFormula,
+                                    budget,
+                                ) && let EquationSolution::Roots(xs) = xsol.solution
+                                {
+                                    for xv in xs {
+                                        let pair = (xv, yv);
+                                        if verify_pair_zero(arena, [f1, f2], (x, y), pair, budget)?
+                                            && !pairs.contains(&pair)
+                                        {
+                                            pairs.push(pair);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return Ok(pairs);
+                    }
+                    EquationSolution::NoRealSolution => return Ok(Vec::new()),
+                    EquationSolution::AllReals => {}
+                }
+            }
+        }
+        if gb.len() == 1 {
+            let g0 = gb[0].to_expr(arena, &[x, y], budget)?;
+            if let ExprNode::Rat(r) = arena.node(g0)
+                && !r.is_zero()
+            {
+                return Ok(Vec::new());
             }
         }
     }

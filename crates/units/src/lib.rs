@@ -176,7 +176,13 @@ pub struct Quantity {
 /// Look up or parse a compound unit string such as `"m"`, `"km/h"`, `"m/s^2"`,
 /// `"kg*m/s^2"`, `"N*m"`, `"°C"`, `"atm"`, `"eV"`, or `"g/mol"`.
 pub fn lookup_unit(symbol: &str, budget: &mut Budget) -> Result<Unit, UnitError> {
-    let trimmed = symbol.trim();
+    let mut trimmed = symbol.trim();
+    while trimmed.starts_with('(')
+        && trimmed.ends_with(')')
+        && has_wrapping_parens(trimmed)
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
     if trimmed.is_empty() || trimmed == "1" {
         return Ok(Unit::dimensionless());
     }
@@ -187,8 +193,8 @@ pub fn lookup_unit(symbol: &str, budget: &mut Budget) -> Result<Unit, UnitError>
 
     // Parse compound `num / den` or `a * b` (accepting `*` or `·`)
     if let Some((num_str, den_str)) = split_top_div(trimmed) {
-        let num_u = lookup_product(num_str, budget)?;
-        let den_u = lookup_product(den_str, budget)?;
+        let num_u = lookup_unit(num_str, budget)?;
+        let den_u = lookup_unit(den_str, budget)?;
         let mut combined = unit_div(&num_u, &den_u, budget)?;
         combined.symbol = trimmed.to_string();
         return Ok(combined);
@@ -197,8 +203,41 @@ pub fn lookup_unit(symbol: &str, budget: &mut Budget) -> Result<Unit, UnitError>
     lookup_product(trimmed, budget)
 }
 
+fn has_wrapping_parens(s: &str) -> bool {
+    if !s.starts_with('(') || !s.ends_with(')') || s.len() < 2 {
+        return false;
+    }
+    let mut depth = 0i32;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 && idx + 1 < s.len() {
+                    return false;
+                }
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 fn split_top_div(s: &str) -> Option<(&str, &str)> {
-    let idx = s.find('/')?;
+    let mut depth = 0i32;
+    let mut last_top_slash = None;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b'/' if depth == 0 => last_top_slash = Some(idx),
+            _ => {}
+        }
+    }
+    let idx = last_top_slash?;
     let (left, right) = s.split_at(idx);
     Some((left.trim(), right[1..].trim()))
 }
@@ -337,7 +376,7 @@ fn lookup_atomic(sym: &str, budget: &mut Budget) -> Result<Option<Unit>, UnitErr
         return Ok(Some(unit_lin(sym, dim, base_scale)));
     }
 
-    if let Some((prefix_scale, rest)) = strip_si_prefix(sym) {
+    if let Some((prefix_scale, rest)) = strip_si_prefix(sym, budget)? {
         if let Some((dim, base_scale)) = base_unit_info(rest) {
             let scale = prefix_scale.mul(&base_scale, budget)?;
             return Ok(Some(unit_lin(sym, dim, scale)));
@@ -348,6 +387,10 @@ fn lookup_atomic(sym: &str, budget: &mut Budget) -> Result<Option<Unit>, UnitErr
         }
         if rest == "g" {
             let scale = prefix_scale.mul(&ExactRat::Small(1, 1000), budget)?;
+            return Ok(Some(unit_lin(sym, DimVec::MASS, scale)));
+        }
+        if rest == "t" {
+            let scale = prefix_scale.mul(&ExactRat::from_i32(1000), budget)?;
             return Ok(Some(unit_lin(sym, DimVec::MASS, scale)));
         }
     }
@@ -374,25 +417,35 @@ fn base_unit_info(sym: &str) -> Option<(DimVec, ExactRat)> {
     }
 }
 
-fn strip_si_prefix(sym: &str) -> Option<(ExactRat, &str)> {
-    let prefixes: [(&str, ExactRat); 9] = [
+fn strip_si_prefix<'a>(sym: &'a str, budget: &mut Budget) -> Result<Option<(ExactRat, &'a str)>, UnitError> {
+    if let Some(rest) = sym.strip_prefix("f") && !rest.is_empty() {
+        return Ok(Some((ExactRat::from_decimal_str("1e-15", budget)?, rest)));
+    }
+    if let Some(rest) = sym.strip_prefix("p") && !rest.is_empty() {
+        return Ok(Some((ExactRat::from_decimal_str("1e-12", budget)?, rest)));
+    }
+    let prefixes: [(&str, ExactRat); 12] = [
+        ("da", ExactRat::from_i32(10)),
         ("n", ExactRat::Small(1, 1_000_000_000)),
         ("u", ExactRat::Small(1, 1_000_000)),
         ("µ", ExactRat::Small(1, 1_000_000)),
         ("m", ExactRat::Small(1, 1_000)),
         ("c", ExactRat::Small(1, 100)),
         ("d", ExactRat::Small(1, 10)),
+        ("h", ExactRat::from_i32(100)),
         ("k", ExactRat::from_i32(1_000)),
         ("M", ExactRat::from_i32(1_000_000)),
         ("G", ExactRat::from_i32(1_000_000_000)),
+        ("T", ExactRat::from_i64(1_000_000_000_000)),
     ];
     for (p, scale) in prefixes {
         if let Some(rest) = sym.strip_prefix(p)
-            && !rest.is_empty() {
-                return Some((scale, rest));
-            }
+            && !rest.is_empty()
+        {
+            return Ok(Some((scale, rest)));
+        }
     }
-    None
+    Ok(None)
 }
 
 fn unit_lin(sym: &str, dim: DimVec, scale: ExactRat) -> Unit {

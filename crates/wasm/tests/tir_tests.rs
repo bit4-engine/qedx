@@ -385,3 +385,13 @@ fn web_demo_regression_fixes_phys_ohm_matmul_and_cubic_eig() {
         "eig_cubic={eig_cubic}"
     );
 }
+
+#[test]
+fn gate_g1_lagrange2d_symbolic_irrational_extrema() {
+    let mut sess = TirSession::new();
+    let lag = sess.exec("<c>lagrange2d(x + y, x^2 + y^2 - 1, x, y)</c>");
+    assert!(
+        lag.starts_with("<r>") && !lag.contains("<err") && lag.contains("sqrt(2)"),
+        "lag={lag}"
+    );
+}

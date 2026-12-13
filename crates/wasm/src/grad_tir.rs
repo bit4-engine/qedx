@@ -1,7 +1,8 @@
 use qedx_core::{
     BoundaryCond, Budget, ExactMatrix, ExprArena, MonomialOrder, MultiPoly, PdeKind, UniPoly,
     asymptotic_inf, contour_integral_real_axis, curl, eval_expr_ball, groebner_basis,
-    inv_laplace_transform, jordan_normal_form, lagrange_multipliers_2d, laplace_transform,
+    inv_laplace_transform, jordan_normal_form, lagrange_multipliers_2d,
+    lagrange_multipliers_2d_exact, laplace_transform,
     laplacian, matrix_exp_2x2, residue_at_pole, series_convergence, solve_pde_mode, sylow_counts,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
@@ -224,7 +225,23 @@ fn exec_lagrange2d(inner: &str, bindings: &[(String, String)], budget: &mut Budg
                 .collect();
             ok_tag(&formatted.join("; "))
         }
-        Err(e) => err_from_qedx(&e),
+        Err(_) => match lagrange_multipliers_2d_exact(&mut arena, f, g, sx, sy, budget) {
+            Ok(pts) => {
+                let formatted: Vec<String> = pts
+                    .iter()
+                    .map(|(xv, yv, fv)| {
+                        format!(
+                            "({}, {}) -> f={}",
+                            format_expr(&arena, *xv, FormatKind::Plain),
+                            format_expr(&arena, *yv, FormatKind::Plain),
+                            format_expr(&arena, *fv, FormatKind::Plain)
+                        )
+                    })
+                    .collect();
+                ok_tag(&formatted.join("; "))
+            }
+            Err(e) => err_from_qedx(&e),
+        },
     }
 }
 

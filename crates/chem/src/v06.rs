@@ -515,8 +515,8 @@ fn parse_bracket_atom(inside: &str) -> Result<SmilesAtom, ChemError> {
     let sym_start = i;
     i += 1;
     if i < bytes.len() && bytes[i].is_ascii_lowercase() && !matches!(&bytes[sym_start..=i], b"nH" | b"cH") {
-        // Two-letter element like Fe, Cl, Br, Al, Na; avoid swallowing `H` in `[nH]`
-        if bytes[i] != b'h' && element_by_symbol_ascii(&bytes[sym_start..=i]) {
+        // Two-letter element like Fe, Cl, Br, Al, Na, Rh, Th, Bh, Nh; avoid swallowing `H` in `[nH]`
+        if element_by_symbol_ascii(&bytes[sym_start..=i]) {
             i += 1;
         }
     }
