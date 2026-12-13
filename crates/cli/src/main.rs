@@ -20,9 +20,9 @@ use qedx_core::{
 };
 use qedx_core::linalg::{LinearSolution, solve_linear_system};
 use qedx_gen::{
-    Compression, CurriculumProfile, DifficultyVec, Domain, FilterConfig, GenConfig, OutputFormat,
-    StreamGenConfig, TraceMode, filter_dataset, generate_batch_with, generate_stream,
-    ProseStepsMode,
+    Compression, CurriculumProfile, DidacticConfig, DifficultyVec, Domain, FilterConfig,
+    GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig, TraceMode, filter_dataset,
+    generate_batch_with, generate_didactic_batch, generate_didactic_stream, generate_stream,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, format_step_graph, parse_expr};
 use qedx_phys::{
@@ -77,6 +77,7 @@ fn print_usage() {
          \tqedx-cli equiv \"<lhs>\" \"<rhs>\" [--qty] [--rel-tol <f64>]\n\
          \tqedx-cli prm \"<step1> || <step2> || ...\" [--problem \"<prompt>\"] [--reference \"<ans>\"]\n\
          \tqedx-cli gen --count <N> [--seed <u64>] [--shard <u32>] [--domain math|phys|chem|mixed] [--format textbook|chatml|jsonl] [--no-tir|--tir|--mixed-tir] [--curriculum easy|pretrain|balanced|hard|grad] [--out-dir <dir> --target-tokens <T> --shard-tokens <S> --compress zstd|none]\n\
+         \tqedx-cli didactic --count <N> [--seed <u64>] [--out-dir <dir>] [--format jsonl|text] [--compress zstd|none]\n\
          \tqedx-cli filter --input <in.jsonl[.zst]> --out-pass <pass.jsonl[.zst]> [--out-reject <rej.jsonl[.zst]>] [--min-prm 0.85] [--reject-first-error] [--prose-steps extract|strict|skip] [--max-records <N>]\n\
          \tqedx-cli tcb poly \"<lhs>\" \"<rhs>\" | tcb antideriv \"<integrand>\" <var> \"<claimed>\"\n\
          \tqedx-cli ball \"<expr>\" | laplace \"<expr>\" [t] [s] | residue \"<expr>\" <z> <z0>\n\
@@ -106,6 +107,7 @@ fn main() {
         "equiv" => run_equiv(&args[2..]),
         "prm" => run_prm(&args[2..]),
         "gen" => run_gen(&args[2..]),
+        "didactic" => run_didactic(&args[2..]),
         "filter" => run_filter(&args[2..]),
         "tir" => run_tir(&args[2..]),
         "factor" => run_factor(&args[2..]),
@@ -905,6 +907,98 @@ fn run_gen(args: &[String]) {
                 );
                 println!("{}\n", sample.to_chatml());
             }
+        }
+    }
+}
+
+fn run_didactic(args: &[String]) {
+    let mut count = 16usize;
+    let mut seed = 42u64;
+    let mut out_dir: Option<String> = None;
+    let mut as_text = false;
+    let mut compression = Compression::Zstd;
+    let mut shard_docs = 10_000usize;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--count" => {
+                i += 1;
+                count = args.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("--count requires a positive integer");
+                    process::exit(2);
+                });
+            }
+            "--seed" => {
+                i += 1;
+                seed = args.get(i).and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+                    eprintln!("--seed requires a u64");
+                    process::exit(2);
+                });
+            }
+            "--shard-docs" => {
+                i += 1;
+                shard_docs = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(10_000);
+            }
+            "--out-dir" => {
+                i += 1;
+                out_dir = args.get(i).cloned();
+            }
+            "--format" => {
+                i += 1;
+                as_text = match args.get(i).map(String::as_str) {
+                    Some("text" | "txt") => true,
+                    Some("jsonl") => false,
+                    _ => {
+                        eprintln!("--format must be jsonl or text");
+                        process::exit(2);
+                    }
+                };
+            }
+            "--compress" => {
+                i += 1;
+                compression = match args.get(i).map(String::as_str) {
+                    Some("zstd") => Compression::Zstd,
+                    Some("none") => Compression::None,
+                    _ => {
+                        eprintln!("--compress must be zstd or none");
+                        process::exit(2);
+                    }
+                };
+            }
+            other => {
+                eprintln!("Unknown didactic option: {other}");
+                process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    if let Some(dir) = out_dir {
+        match generate_didactic_stream(&dir, seed, count, shard_docs, as_text, compression, &[]) {
+            Ok(m) => println!(
+                "didactic stream done: docs={} approx_tokens={} shards={} dup8={:.5} elapsed={:.2}s",
+                m.total_docs, m.total_approx_tokens, m.shards.len(), m.derivation_8gram_dup_rate, m.elapsed_secs
+            ),
+            Err(err) => {
+                eprintln!("Didactic stream error: {err}");
+                process::exit(1);
+            }
+        }
+        return;
+    }
+
+    let cfg = DidacticConfig {
+        seed,
+        count,
+        families: Vec::new(),
+        check_prm: true,
+    };
+    for doc in generate_didactic_batch(&cfg) {
+        if as_text {
+            println!("{}\n", doc.text);
+        } else {
+            println!("{}", doc.to_jsonl());
         }
     }
 }

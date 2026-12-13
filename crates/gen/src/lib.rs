@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod dialogue;
+pub mod didactic;
 pub mod drill;
 pub mod factory;
 pub mod families;
@@ -26,6 +27,11 @@ pub use dialogue::{
     DialogueArc, DialogueGenConfig, DialogueLevel, DialogueMessage, DialogueSample,
     DialogueTurnSpec, generate_dialogues, generate_level_exam, generate_level_exam_multiturn,
     normalized_math_signature,
+};
+pub use didactic::{
+    ALL_ACTIVE_FAMILIES, DidacticCategory, DidacticConfig, DidacticDoc, DidacticStreamManifest,
+    compute_derivation_ngram_dup_rate, concept_card_for_family, generate_didactic_batch,
+    generate_didactic_stream, is_pure_cot_computable,
 };
 pub use drill::{generate_drill, generate_drill_for_families};
 pub use factory::{

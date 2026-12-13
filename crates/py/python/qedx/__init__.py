@@ -217,6 +217,25 @@ _LIB.qedx_generate_level_exam_jsonl.argtypes = [
 ]
 _LIB.qedx_generate_level_exam_jsonl.restype = ctypes.c_void_p
 
+_LIB.qedx_generate_level_exam_multiturn_jsonl.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+    ctypes.c_uint64,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_level_exam_multiturn_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_generate_didactic_jsonl.argtypes = [
+    ctypes.c_size_t,
+    ctypes.c_uint64,
+    ctypes.c_char_p,
+]
+_LIB.qedx_generate_didactic_jsonl.restype = ctypes.c_void_p
+
+_LIB.qedx_normalized_math_signature.argtypes = [ctypes.c_char_p]
+_LIB.qedx_normalized_math_signature.restype = ctypes.c_uint64
+
 _LIB.qedx_verify_dialogue_json.argtypes = [ctypes.c_char_p]
 _LIB.qedx_verify_dialogue_json.restype = ctypes.c_void_p
 
@@ -677,6 +696,49 @@ def generate_level_exam(
         )
     )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def generate_level_exam_multiturn(
+    level: str = "L0",
+    count: int = 100,
+    seed: int = 99991,
+    trace_mode: str = "mixed",
+    exclude_prompt_fps: list[int] | set[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Generate a held-out multi-turn (WhatIf/Socratic/MultiTurnTir) promotion exam strictly scoped to `level`."""
+    csv = ",".join(str(int(fp)) for fp in (exclude_prompt_fps or []))
+    raw = _take_c_str(
+        _LIB.qedx_generate_level_exam_multiturn_jsonl(
+            level.encode("utf-8"),
+            int(count),
+            int(seed),
+            trace_mode.encode("utf-8"),
+            csv.encode("utf-8"),
+        )
+    )
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def generate_didactic(
+    count: int = 64,
+    seed: int = 42,
+    families: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Generate Stage 1A Pure-CoT `DidacticDoc` pretraining micro-chapters."""
+    fams_csv = ",".join(str(f).strip() for f in (families or []) if str(f).strip())
+    raw = _take_c_str(
+        _LIB.qedx_generate_didactic_jsonl(
+            int(count),
+            int(seed),
+            fams_csv.encode("utf-8"),
+        )
+    )
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def normalized_math_signature(prompt: str) -> int:
+    """Case-folded, whitespace/punctuation-normalized 64-bit hash for near-clone train/exam deduplication."""
+    return int(_LIB.qedx_normalized_math_signature(prompt.encode("utf-8")))
 
 
 def verify_dialogue(

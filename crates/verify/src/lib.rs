@@ -19,7 +19,8 @@ pub mod prose;
 pub use coach::{CoachInput, CoachReport, check_answer_leak, diagnose_and_coach};
 pub use dialogue::{
     DialogueTurnInput, DialogueVerifyReport, TurnCheckSpec, TurnKind, TurnVerifyResult,
-    count_valid_tir_blocks, extract_tir_pairs, verify_dialogue, verify_dialogue_with_tir,
+    count_valid_tir_blocks, extract_tir_pairs, verify_assistant_prose_steps, verify_dialogue,
+    verify_dialogue_with_tir,
 };
 pub use equiv::{
     EquivMode, EquivResult, EquivStatus, QtyTolerance, is_equiv_expr, is_equiv_expr_with_options,

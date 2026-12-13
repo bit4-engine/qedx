@@ -8,8 +8,9 @@ use qedx_gen::{
     Compression, CurriculumProfile, DialogueGenConfig, DialogueLevel, DifficultyVec, Domain,
     FailureTelemetry, FilterConfig, GenConfig, OutputFormat, ProseStepsMode, StreamGenConfig,
     TraceMode, filter_dataset, generate_batch, generate_batch_for_families, generate_batch_with,
-    generate_dialogues, generate_drill_for_families, generate_level_exam, generate_stream,
-    mine_hard_examples, mine_hard_examples_for_families, mine_hard_examples_with,
+    generate_dialogues, generate_didactic_batch, generate_drill_for_families, generate_level_exam,
+    generate_level_exam_multiturn, generate_stream, mine_hard_examples,
+    mine_hard_examples_for_families, mine_hard_examples_with, normalized_math_signature,
     prompt_fingerprint,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
@@ -659,6 +660,10 @@ pub fn prompt_fingerprint_u64(prompt: &str) -> u64 {
     prompt_fingerprint(prompt)
 }
 
+pub fn normalized_math_signature_u64(prompt: &str) -> u64 {
+    normalized_math_signature(prompt)
+}
+
 fn parse_csv_list(csv: &str) -> Vec<String> {
     csv.split([',', ';'])
         .map(str::trim)
@@ -818,6 +823,37 @@ pub fn generate_level_exam_jsonl(
     generate_level_exam(level, count, eval_seed, trace_mode, &exclude)
         .iter()
         .map(|s| s.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn generate_level_exam_multiturn_jsonl(
+    level_str: &str,
+    count: usize,
+    eval_seed: u64,
+    _trace_mode_str: &str,
+    exclude_fps_csv: &str,
+) -> String {
+    let level = DialogueLevel::parse_str(level_str).unwrap_or(DialogueLevel::L0);
+    let exclude = parse_u64_csv(exclude_fps_csv);
+    generate_level_exam_multiturn(level, count, eval_seed, &exclude)
+        .iter()
+        .map(|d| d.to_jsonl())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn generate_didactic_jsonl(count: usize, seed: u64, families_csv: &str) -> String {
+    let families = parse_csv_list(families_csv);
+    let cfg = qedx_gen::DidacticConfig {
+        seed,
+        count,
+        families,
+        check_prm: true,
+    };
+    generate_didactic_batch(&cfg)
+        .iter()
+        .map(|d| d.to_jsonl())
         .collect::<Vec<_>>()
         .join("\n")
 }

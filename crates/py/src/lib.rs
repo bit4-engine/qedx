@@ -740,6 +740,55 @@ pub unsafe extern "C" fn qedx_generate_level_exam_jsonl(
 }
 
 /// # Safety
+/// `level`, `trace_mode`, and `exclude_fps_csv` must be valid NUL-terminated UTF-8 C strings (`exclude_fps_csv` nullable).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_level_exam_multiturn_jsonl(
+    level: *const c_char,
+    count: usize,
+    eval_seed: u64,
+    trace_mode: *const c_char,
+    exclude_fps_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let lvl = unsafe { cstr_to_str(level) }.unwrap_or("L0");
+        let tm = unsafe { cstr_to_str(trace_mode) }.unwrap_or("mixed");
+        let exc = unsafe { cstr_to_str(exclude_fps_csv) }.unwrap_or("");
+        into_c_ptr(api::generate_level_exam_multiturn_jsonl(
+            lvl, count, eval_seed, tm, exc,
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `families_csv` may be NULL or a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_generate_didactic_jsonl(
+    count: usize,
+    seed: u64,
+    families_csv: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let fams = unsafe { cstr_to_str(families_csv) }.unwrap_or("");
+        into_c_ptr(api::generate_didactic_jsonl(count, seed, fams))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::new()))
+}
+
+/// # Safety
+/// `prompt` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_normalized_math_signature(prompt: *const c_char) -> u64 {
+    catch_unwind(|| {
+        let Some(p) = (unsafe { cstr_to_str(prompt) }) else {
+            return 0;
+        };
+        api::normalized_math_signature_u64(p)
+    })
+    .unwrap_or(0)
+}
+
+/// # Safety
 /// `payload_json` must be a valid NUL-terminated UTF-8 C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_verify_dialogue_json(payload_json: *const c_char) -> *mut c_char {

@@ -394,7 +394,7 @@ fn uses_prior_tir_binding(prior_tir_cmds: &str, pairs: &[(String, String)]) -> b
     })
 }
 
-fn verify_assistant_prose_steps(text: &str, budget: &mut Budget) -> bool {
+pub fn verify_assistant_prose_steps(text: &str, budget: &mut Budget) -> bool {
     let mut filtered_lines: Vec<&str> = Vec::new();
     for line in text.lines() {
         let lt = line.trim();
