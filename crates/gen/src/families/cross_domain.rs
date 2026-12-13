@@ -219,16 +219,17 @@ pub(crate) fn gen_cross_unit_phys_calc(id: u64, tier: u8, rng: &mut SplitMix64) 
 
     let t0_id = arena.int(t0, &mut budget).ok()?;
     let acc_val_id = substitute(&mut arena, acc_id, t, t0_id, &mut budget).ok()?;
-    let acc_str = format_expr(&arena, acc_val_id, FormatKind::Plain);
+    let acc_simp = qedx_core::simplify(&mut arena, acc_val_id, &mut budget).ok()?.final_expr;
+    let acc_str = format_expr(&arena, acc_simp, FormatKind::Plain);
     let acc_num = acc_str.parse::<i64>().ok()?;
     let force_n = m_kg.mul(&ExactRat::from_i64(acc_num), &mut budget).ok()?;
 
     let ans = format!("{force_n} N");
     let steps = format!(
-        "Step 1 (Units): m = {mass_g} g = {m_kg} kg\n\
-         Step 2 (Calculus): v(t) = dx/dt = {}, a(t) = dv/dt = {}\n\
-         At t = {t0} s: a({t0}) = {acc_num} m/s^2\n\
-         Step 3 (Newton's 2nd Law): F = m * a = ({m_kg} kg) * ({acc_num} m/s^2) = {ans}",
+        "Step 1 (Units): m = {mass_g} / 1000 = {m_kg} kg\n\
+         Step 2 (Calculus): v(t) = {}, a(t) = {}\n\
+         Evaluate acceleration at t = {t0} s: a = {acc_num} m/s^2\n\
+         Step 3 (Newton's 2nd Law): F = ({m_kg}) * ({acc_num}) = {ans}",
         format_expr(&arena, vel_id, FormatKind::Plain),
         format_expr(&arena, acc_id, FormatKind::Plain),
     );

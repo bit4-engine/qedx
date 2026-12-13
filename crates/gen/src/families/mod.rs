@@ -326,8 +326,27 @@ pub fn generate_for_tag_v2(
     trace_mode: TraceMode,
     rng: &mut SplitMix64,
 ) -> Option<SyntheticSample> {
-    let tier = diff.depth.clamp(1, 5);
+    let raw_tier = diff.depth.clamp(1, 8);
+    let tier = raw_tier.min(5);
+    let grad_tier = raw_tier.clamp(6, 8);
     match tag {
+        "grad_multivar_vec" | "curl" | "laplacian" | "lagrange_multipliers" | "multivar" => {
+            grad::gen_grad_multivar_vec(id, grad_tier, trace_mode, rng)
+        }
+        "grad_transforms_pde" | "laplace" | "pde" | "matrix_exp" => {
+            grad::gen_grad_transforms_pde(id, grad_tier, trace_mode, rng)
+        }
+        "grad_pure_math" | "complex_residue" | "contour_integral" | "sylow_theorems"
+        | "jordan_normal_form" | "groebner_basis" | "asymptotic_analysis"
+        | "series_convergence" => grad::gen_grad_pure_math(id, grad_tier, trace_mode, rng),
+        "grad_phys_theoretical" | "euler_lagrange" | "hamiltonian" | "poisson_bracket"
+        | "commutator" | "minkowski_inner_product" | "canonical_partition" => {
+            grad::gen_grad_phys_theoretical(id, grad_tier, trace_mode, rng)
+        }
+        "grad_chem_quantum" | "huckel_mo" | "point_group" | "eyring_equation" => {
+            grad::gen_grad_chem_quantum(id, grad_tier, trace_mode, rng)
+        }
+        "grad" => grad::generate_one_grad(id, Domain::Mixed, grad_tier, trace_mode, rng),
         "equiv" | "simplify" | "fraction" | "prime_cancel" => {
             math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng)
         }
@@ -353,7 +372,7 @@ pub fn generate_for_tag_v2(
         "smiles" | "ice" | "arrhenius" | "faraday" => {
             chemistry::gen_chem_advanced_v06(id, tier, trace_mode, rng)
         }
-        "vieta" | "telescoping" | "am_gm" | "cauchy_schwarz" | "mod_pow" | "ode2" | "grad"
+        "vieta" | "telescoping" | "am_gm" | "cauchy_schwarz" | "mod_pow" | "ode2" | "gradient"
         | "sys2" | "deg4" | "competition" => {
             math_competition::gen_math_competition(id, tier, diff, trace_mode, rng)
         }
@@ -503,7 +522,7 @@ pub fn generate_for_family_exact(
         // General rule tags fallback
         other => {
             let mut d = *diff;
-            d.depth = tier;
+            d.depth = difficulty_tier.clamp(1, 8);
             generate_for_tag_v2(id, other, &d, trace_mode, rng)
         }
     }

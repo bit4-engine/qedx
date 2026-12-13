@@ -965,22 +965,42 @@ pub fn gen_phys_dimcheck(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synt
         (String::from("P"), parse_dim_name("power")?),
         (String::from("p"), parse_dim_name("pressure")?),
         (String::from("h"), parse_dim_name("length")?),
+        (String::from("t"), parse_dim_name("time")?),
+        (String::from("q"), parse_dim_name("charge")?),
+        (String::from("I"), parse_dim_name("current")?),
+        (String::from("V"), parse_dim_name("voltage")?),
+        (String::from("R"), parse_dim_name("resistance")?),
+        (String::from("f"), parse_dim_name("frequency")?),
+        (String::from("J"), parse_dim_name("momentum")?),
+        (String::from("A"), parse_dim_name("area")?),
     ];
 
-    const VALID_EQS: [&str; 8] = [
+    const VALID_EQS: [&str; 20] = [
         "F = m * a",
         "E = 1/2 * m * v^2",
         "P = F * v",
         "E = F * h",
         "p = F / h^2",
+        "p = F / A",
         "F = E / h",
-        "P = E * v / h",
+        "P = E / t",
         "a = v^2 / h",
+        "J = m * v",
+        "J = F * t",
+        "v = a * t",
+        "h = v * t",
+        "A = h^2",
+        "q = I * t",
+        "V = I * R",
+        "P = V * I",
+        "P = I^2 * R",
+        "E = q * V",
+        "f = 1 / t",
     ];
     let is_valid = rng.chance(55);
     let eq = if is_valid {
         let base = *rng.choose(&VALID_EQS);
-        let k = rng.range_i64(1, 20);
+        let k = rng.range_i64(1, 25);
         if k == 1 {
             String::from(base)
         } else {
@@ -989,7 +1009,7 @@ pub fn gen_phys_dimcheck(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synt
         }
     } else {
         let p = rng.range_i64(1, 12);
-        match rng.next_u64() % 8 {
+        match rng.next_u64() % 20 {
             0 => format!("F = m * v^{p}"),
             1 => format!("E = m * a^{p}"),
             2 => format!("P = m * v^{p}"),
@@ -997,7 +1017,19 @@ pub fn gen_phys_dimcheck(id: u64, tier: u8, rng: &mut SplitMix64) -> Option<Synt
             4 => format!("F = P * h^{p}"),
             5 => format!("E = F * v^{p}"),
             6 => format!("a = v * h^{p}"),
-            _ => format!("p = E * h^{p}"),
+            7 => format!("p = E * h^{p}"),
+            8 => format!("J = m * a^{p}"),
+            9 => format!("V = I * t^{p}"),
+            10 => format!("P = V * R^{p}"),
+            11 => format!("E = q * R^{p}"),
+            12 => format!("q = I * R^{p}"),
+            13 => format!("f = v * t^{p}"),
+            14 => format!("v = a * t^{}", p + 1),
+            15 => format!("A = h * t^{p}"),
+            16 => format!("P = F * t^{p}"),
+            17 => format!("J = E * t^{p}"),
+            18 => format!("V = q * I^{p}"),
+            _ => format!("R = V * I^{p}"),
         }
     };
 

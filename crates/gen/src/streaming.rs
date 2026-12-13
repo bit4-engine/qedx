@@ -7,8 +7,8 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::config::{
-    Compression, DifficultyVec, OutputFormat, StreamGenConfig, SyntheticSample, TraceMode,
-    json_escape,
+    Compression, CurriculumProfile, DifficultyVec, OutputFormat, StreamGenConfig, SyntheticSample,
+    TraceMode, json_escape,
 };
 use crate::families::{fallback_sample, generate_one_v2};
 use crate::format_helpers::sample_matches_trace_mode;
@@ -90,12 +90,21 @@ pub fn generate_stream(cfg: &StreamGenConfig) -> io::Result<StreamManifest> {
     let max_per_bucket = (est_samples / 45).max(1_000);
     let mut tracker = QuotaTracker::new(max_per_bucket, 4_000_000);
     if est_samples > 10_000 {
-        tracker.set_family_cap("chem_balance_dense", 450);
-        tracker.set_family_cap("phys_dimcheck", 300);
+        let cap = (est_samples / 20).max(450);
+        tracker.set_family_cap("chem_balance_dense", cap);
+        tracker.set_family_cap("phys_dimcheck", cap);
     }
 
+    let profile_depth = match cfg.curriculum {
+        CurriculumProfile::Easy => 1,
+        CurriculumProfile::Pretrain => 2,
+        CurriculumProfile::Balanced => 3,
+        CurriculumProfile::Hard => 4,
+        CurriculumProfile::Grad => 7,
+    };
     let chunk_size = cfg.chunk_size.clamp(64, 65_536);
     let diff = DifficultyVec {
+        depth: profile_depth,
         include_tir: cfg.trace_mode != TraceMode::PureCoT,
         ..DifficultyVec::default()
     };

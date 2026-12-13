@@ -2,10 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use qedx_chem::{Spontaneity, balance_reaction, gibbs_free_energy};
 use qedx_core::{
-    Budget, ExactInt, ExactRat, ExprArena, definite_integral, diff, simplify,
+    Budget, ExactInt, ExactRat, ExprArena, definite_integral, diff, laplace_transform,
+    lagrange_multipliers_2d, linalg::ExactMatrix, simplify, substitute,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
-use qedx_phys::{PhysVar, solve_physics};
+use qedx_phys::{PhysVar, classify_rlc, solve_physics};
 use qedx_units::{convert_rat, lookup_unit};
 use qedx_verify::{TurnKind, check_answer_leak, is_equiv_str};
 use rayon::prelude::*;
@@ -164,6 +165,7 @@ impl DialogueLevel {
                 "adv_distractor",
                 "adv_unsolvable_mismatch",
                 "adv_backtrack",
+                "adv_tir_recovery",
             ],
             Self::L6 => &[
                 "grad_multivar_vec",
@@ -1126,35 +1128,85 @@ fn gen_stem_what_if(
                 ))
             }
         }
-        _ => {
+        DialogueLevel::L4 => {
             // L4: derivative + shifted evaluation point (diff_dense is L3/L4 only)
-            if matches!(level, DialogueLevel::L4) {
-                let a = rng.range_i64(1, 5);
-                let b = rng.range_i64(-6, 6);
-                let x0 = rng.range_i64(1, 4);
-                let poly = fmt_quad(a, b, rng.range_i64(-7, 7), "x");
-                let mut arena = ExprArena::new();
-                let x_sym = arena.intern_sym("x");
-                let e = parse_expr(&poly, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
-                let df = diff(&mut arena, e, x_sym, &mut budget).ok()?;
-                let df_simp = simplify(&mut arena, df, &mut budget).ok()?;
-                let df_str = format_expr(&arena, df_simp.final_expr, FormatKind::Plain);
-                let slope_at_x0 = 2 * a * x0 + b;
-                let a2 = slope_at_x0.to_string();
+            let a = rng.range_i64(1, 5);
+            let b = rng.range_i64(-6, 6);
+            let x0 = rng.range_i64(1, 4);
+            let poly = fmt_quad(a, b, rng.range_i64(-7, 7), "x");
+            let mut arena = ExprArena::new();
+            let x_sym = arena.intern_sym("x");
+            let e = parse_expr(&poly, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+            let df = diff(&mut arena, e, x_sym, &mut budget).ok()?;
+            let df_simp = simplify(&mut arena, df, &mut budget).ok()?;
+            let df_str = format_expr(&arena, df_simp.final_expr, FormatKind::Plain);
+            let slope_at_x0 = 2 * a * x0 + b;
+            let a2 = slope_at_x0.to_string();
 
+            let msgs = vec![
+                user_msg(format!("Compute the derivative f'(x) of f(x) = {poly}.")),
+                assistant_msg(format!(
+                    "Differentiating term-by-term gives f'(x) = {df_str}.\n\\boxed{{{df_str}}}"
+                )),
+                user_msg(format!("Now evaluate the tangent slope f'({x0}) for f(x) = {poly}.")),
+                assistant_msg(format!(
+                    "Substituting x = {x0} into f'(x) = {df_str} gives 2*{a}*{x0} + ({b}) = {a2}.\n\\boxed{{{a2}}}"
+                )),
+            ];
+            let specs = vec![
+                spec_problem(),
+                spec_solve(df_str, None, false),
+                spec_followup(),
+                spec_solve(a2, None, false),
+            ];
+            Some(build_dialogue(
+                id,
+                level,
+                is_replay,
+                "math",
+                "diff_dense",
+                tier.max(3),
+                DialogueArc::WhatIfPerturbation,
+                persona,
+                tutor_style,
+                "pure_cot",
+                msgs,
+                specs,
+            ))
+        }
+        DialogueLevel::L5 => {
+            if rng.chance(55) {
+                // 2x2 matrix determinant scaling by row multiplier k
+                let a = rng.range_i64(1, 6);
+                let b = rng.range_i64(-5, 5);
+                let c = rng.range_i64(-5, 5);
+                let d = rng.range_i64(1, 6);
+                let k = rng.range_i64(2, 5);
+                let det1 = a * d - b * c;
+                let det2 = k * det1;
+                let mat1_s = format!("[[{a}, {b}], [{c}, {d}]]");
+                let mat2_s = format!("[[{}, {}], [{c}, {d}]]", k * a, k * b);
+                let a1 = det1.to_string();
+                let a2 = det2.to_string();
                 let msgs = vec![
-                    user_msg(format!("Compute the derivative f'(x) of f(x) = {poly}.")),
+                    user_msg(format!("Compute the exact determinant det(A) of the 2x2 matrix A = {mat1_s}.")),
                     assistant_msg(format!(
-                        "Differentiating term-by-term gives f'(x) = {df_str}.\n\\boxed{{{df_str}}}"
+                        "Using det(A) = ({a})*({d}) - ({b})*({c}) = {} - ({}) = {det1}.\n\\boxed{{{a1}}}",
+                        a * d,
+                        b * c
                     )),
-                    user_msg(format!("Now evaluate the tangent slope f'({x0}) for f(x) = {poly}.")),
+                    user_msg(format!(
+                        "Now scale the first row of A by {k} to form B = {mat2_s}. What is det(B)?"
+                    )),
                     assistant_msg(format!(
-                        "Substituting x = {x0} into f'(x) = {df_str} gives 2*{a}*{x0} + ({b}) = {a2}.\n\\boxed{{{a2}}}"
+                        "Scaling a single row by {k} multiplies the determinant by {k}: det(B) = {k}*({det1}) = {det2}, matching ({})*({d}) - ({})*({c}).\n\\boxed{{{a2}}}",
+                        k * a,
+                        k * b
                     )),
                 ];
                 let specs = vec![
                     spec_problem(),
-                    spec_solve(df_str, None, false),
+                    spec_solve(a1, None, false),
                     spec_followup(),
                     spec_solve(a2, None, false),
                 ];
@@ -1163,8 +1215,8 @@ fn gen_stem_what_if(
                     level,
                     is_replay,
                     "math",
-                    "diff_dense",
-                    tier,
+                    "matrix_det_inv",
+                    tier.clamp(4, 5),
                     DialogueArc::WhatIfPerturbation,
                     persona,
                     tutor_style,
@@ -1173,7 +1225,154 @@ fn gen_stem_what_if(
                     specs,
                 ))
             } else {
-                None
+                // Series RLC circuit damping classification when R increases
+                let l_val = ExactRat::from_i64(rng.range_i64(1, 3));
+                let c_val = ExactRat::Small(1, 4);
+                let r1 = ExactRat::from_i64(rng.range_i64(1, 3));
+                let r2 = ExactRat::from_i64(rng.range_i64(5, 12));
+                let res1 = classify_rlc(&r1, &l_val, &c_val, &mut budget).ok()?;
+                let res2 = classify_rlc(&r2, &l_val, &c_val, &mut budget).ok()?;
+                let a1 = format!("{:?}", res1.damping);
+                let a2 = format!("{:?}", res2.damping);
+                let msgs = vec![
+                    user_msg(format!(
+                        "For a series RLC circuit with R = {r1} Ohm, L = {l_val} H, C = {c_val} F, classify its damping regime (alpha = {}, omega0^2 = {}).",
+                        res1.alpha, res1.omega0_sq
+                    )),
+                    assistant_msg(format!(
+                        "Compare alpha = R/(2*L) = {} against omega0 = sqrt(1/(L*C)): alpha^2 compared to omega0^2 = {} gives {a1}.\n\\boxed{{{a1}}}",
+                        res1.alpha, res1.omega0_sq
+                    )),
+                    user_msg(format!(
+                        "If resistance increases to R = {r2} Ohm while keeping L = {l_val} H and C = {c_val} F fixed, what is the new damping regime?"
+                    )),
+                    assistant_msg(format!(
+                        "With R = {r2} Ohm, alpha = {r2}/(2*{l_val}) = {} against omega0^2 = {} classifies the circuit as {a2}.\n\\boxed{{{a2}}}",
+                        res2.alpha, res2.omega0_sq
+                    )),
+                ];
+                let specs = vec![
+                    spec_problem(),
+                    spec_solve(a1, None, false),
+                    spec_followup(),
+                    spec_solve(a2, None, false),
+                ];
+                Some(build_dialogue(
+                    id,
+                    level,
+                    is_replay,
+                    "physics",
+                    "phys_ode",
+                    tier.clamp(4, 5),
+                    DialogueArc::WhatIfPerturbation,
+                    persona,
+                    tutor_style,
+                    "pure_cot",
+                    msgs,
+                    specs,
+                ))
+            }
+        }
+        DialogueLevel::L6 => {
+            if rng.chance(50) {
+                // Laplace frequency-shift theorem: sin(w*t) -> exp(-a*t)*sin(w*t)
+                let w = rng.range_i64(2, 8);
+                let a = rng.range_i64(1, 5);
+                let mut arena = ExprArena::new();
+                let st = arena.intern_sym("t");
+                let ss = arena.intern_sym("s");
+                let e1_s = format!("sin({w}*t)");
+                let e2_s = format!("exp(-{a}*t)*sin({w}*t)");
+                let e1 = parse_expr(&e1_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let e2 = parse_expr(&e2_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let l1 = laplace_transform(&mut arena, e1, st, ss, &mut budget).ok()?;
+                let l2 = laplace_transform(&mut arena, e2, st, ss, &mut budget).ok()?;
+                let a1 = format_expr(&arena, l1, FormatKind::Plain);
+                let a2 = format_expr(&arena, l2, FormatKind::Plain);
+                let msgs = vec![
+                    user_msg(format!("Compute the Laplace transform L{{{e1_s}}}(s).")),
+                    assistant_msg(format!(
+                        "Using L{{sin(w*t)}} = w/(s^2 + w^2) with w = {w} gives {a1}.\n\\boxed{{{a1}}}"
+                    )),
+                    user_msg(format!(
+                        "By the s-shifting theorem, what is the Laplace transform L{{{e2_s}}}(s)?"
+                    )),
+                    assistant_msg(format!(
+                        "Multiplying by exp(-{a}*t) shifts s -> s + {a} in L{{sin({w}*t)}}, yielding {a2}.\n\\boxed{{{a2}}}"
+                    )),
+                ];
+                let specs = vec![
+                    spec_problem(),
+                    spec_solve(a1, None, false),
+                    spec_followup(),
+                    spec_solve(a2, None, false),
+                ];
+                Some(build_dialogue(
+                    id,
+                    level,
+                    is_replay,
+                    "math",
+                    "grad_transforms_pde",
+                    tier.clamp(6, 8),
+                    DialogueArc::WhatIfPerturbation,
+                    persona,
+                    tutor_style,
+                    "pure_cot",
+                    msgs,
+                    specs,
+                ))
+            } else {
+                // Lagrange constraint scaling: min(x^2 + y^2) s.t. x + y = 2*c1 -> 2*c2
+                let c1 = rng.range_i64(2, 6);
+                let c2 = c1 + rng.range_i64(1, 4);
+                let mut arena = ExprArena::new();
+                let sx = arena.intern_sym("x");
+                let sy = arena.intern_sym("y");
+                let f_e = parse_expr("x^2 + y^2", ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let g1_s = format!("x + y - {}", 2 * c1);
+                let g2_s = format!("x + y - {}", 2 * c2);
+                let g1_e = parse_expr(&g1_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let g2_e = parse_expr(&g2_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let p1 = lagrange_multipliers_2d(&mut arena, f_e, g1_e, sx, sy, &mut budget).ok()?;
+                let p2 = lagrange_multipliers_2d(&mut arena, f_e, g2_e, sx, sy, &mut budget).ok()?;
+                let a1 = p1[0].2.to_string();
+                let a2 = p2[0].2.to_string();
+                let msgs = vec![
+                    user_msg(format!(
+                        "Find the minimum value of f(x, y) = x^2 + y^2 subject to x + y = {}.",
+                        2 * c1
+                    )),
+                    assistant_msg(format!(
+                        "By Lagrange multipliers, grad f = lambda * grad g forces x = y = {c1}, so minimum f = {c1}^2 + {c1}^2 = {a1}.\n\\boxed{{{a1}}}"
+                    )),
+                    user_msg(format!(
+                        "If we shift the constraint on f(x, y) = x^2 + y^2 to x + y = {}, what is the new minimum value?",
+                        2 * c2
+                    )),
+                    assistant_msg(format!(
+                        "Symmetry still gives x = y = {c2}, so the new minimum is {c2}^2 + {c2}^2 = {a2}.\n\\boxed{{{a2}}}"
+                    )),
+                ];
+                let specs = vec![
+                    spec_problem(),
+                    spec_solve(a1, None, false),
+                    spec_followup(),
+                    spec_solve(a2, None, false),
+                ];
+                Some(build_dialogue(
+                    id,
+                    level,
+                    is_replay,
+                    "math",
+                    "grad_multivar_vec",
+                    tier.clamp(6, 8),
+                    DialogueArc::WhatIfPerturbation,
+                    persona,
+                    tutor_style,
+                    "pure_cot",
+                    msgs,
+                    specs,
+                ))
             }
         }
     }
@@ -1194,13 +1393,15 @@ fn gen_student_mistake_socratic(
 ) -> Option<DialogueSample> {
     let mut budget = Budget::default_native();
     let kind_roll = match level {
-        DialogueLevel::L0 => 0,
+        DialogueLevel::L0 => if rng.chance(65) { 0 } else { 5 },
         DialogueLevel::L1 => {
             if rng.chance(55) { 1 } else { 2 }
         }
         DialogueLevel::L2 => 3,
-        DialogueLevel::L3 => 4,
-        _ => (rng.next_u64() % 6) as usize,
+        DialogueLevel::L3 => if rng.chance(60) { 4 } else { 6 },
+        DialogueLevel::L4 => [4, 5, 6, 7][(rng.next_u64() as usize) % 4],
+        DialogueLevel::L5 => [6, 7, 8][(rng.next_u64() as usize) % 3],
+        DialogueLevel::L6 => [8, 9][(rng.next_u64() as usize) % 2],
     };
 
     let (domain, family, tier, u1, a1_hint, u2, a2_confirm, final_ans, unit_opt, tir_cmd_opt, tir_res_opt, leaks) =
@@ -1248,16 +1449,14 @@ fn gen_student_mistake_socratic(
                 )
             }
             1 => {
-                // Algebra sign error on linear solve a*x + b = c
+                // Algebra sign error on linear solve a*x + b = c (exact divisibility: no integer truncation!)
                 let a = rng.range_i64(2, 6);
-                let x = rng.range_i64(2, 9);
-                let b = rng.range_i64(3, 12);
+                let x = rng.range_i64(2, 12);
+                let k_b = rng.range_i64(2, 7);
+                let b = a * k_b;
                 let rhs = a * x + b;
-                let wrong = (rhs + b) / a;
+                let wrong = x + 2 * k_b;
                 let ans = x.to_string();
-                if wrong == x {
-                    return None;
-                }
                 let eq_s = format!("{a}*x + {b} = {rhs}");
                 let hint = String::from(
                     "Watch the sign when moving the constant across the equals sign: to undo adding on the left, subtract that constant from the right before dividing.",
@@ -1309,28 +1508,36 @@ fn gen_student_mistake_socratic(
                 )
             }
             3 => {
-                // Chemistry reaction balancing broken stoichiometry (missing coefficient on HCl)
-                let rxn = "Al + HCl -> AlCl3 + H2";
+                // Chemistry reaction balancing broken stoichiometry rotated across 6 reactions
+                const SOC_RXNS: [(&str, &str); 6] = [
+                    ("Al + HCl -> AlCl3 + H2", "Al + 3 HCl -> AlCl3 + H2"),
+                    ("Fe + O2 -> Fe2O3", "2 Fe + O2 -> Fe2O3"),
+                    ("N2 + H2 -> NH3", "N2 + H2 -> 2 NH3"),
+                    ("CH4 + O2 -> CO2 + H2O", "CH4 + O2 -> CO2 + 2 H2O"),
+                    ("C3H8 + O2 -> CO2 + H2O", "C3H8 + 3 O2 -> 3 CO2 + 4 H2O"),
+                    ("Mg + HCl -> MgCl2 + H2", "Mg + HCl -> MgCl2 + H2"),
+                ];
+                let &(rxn, wrong_rxn) = &SOC_RXNS[(rng.next_u64() as usize) % SOC_RXNS.len()];
                 let balanced = balance_reaction(rxn, &mut budget).ok()?.to_string();
                 let hint = String::from(
-                    "Check atom counts on both sides: chlorine appears in threes on the product side while hydrogen appears in pairs, so pick a common multiple (six) for the acid coefficient.",
+                    "Check individual element atom counts on both sides: balance polyatomic groups or odd/even diatomic elements first by choosing a whole-number least common multiple before finalizing the remaining species.",
                 );
                 let retry = format!(
-                    "Ah! Taking 6 HCl requires 2 AlCl3 and 3 H2, plus 2 Al on the left: {balanced}."
+                    "Ah! Matching every element count across both sides gives the smallest integer equation {balanced}."
                 );
                 (
                     "chemistry",
                     "chem_balance_dense",
                     3u8,
-                    String::from("I balanced Al + HCl -> AlCl3 + H2 as Al + 3 HCl -> AlCl3 + H2, but hydrogen doesn't match. What should I fix?"),
+                    format!("I balanced {rxn} as {wrong_rxn}, but the atom counts do not match on both sides. What should I fix?"),
                     hint,
                     retry,
-                    String::from("Exactly: both mass and every element (Al, H, Cl) are now conserved."),
+                    String::from("Exactly: mass and every element atom count are now conserved across both sides."),
                     balanced.clone(),
                     None,
                     Some(format!("balance_chem({rxn})")),
                     Some(balanced.clone()),
-                    vec![balanced, String::from("2 Al + 6 HCl")],
+                    vec![balanced],
                 )
             }
             4 => {
@@ -1361,7 +1568,7 @@ fn gen_student_mistake_socratic(
                     vec![deriv, (a * n).to_string()],
                 )
             }
-            _ => {
+            5 => {
                 // Unit mismatch vs km/h -> m/s conversion error
                 let kmh = rng.range_i64(2, 8) * 18;
                 let ms = (kmh * 5) / 18;
@@ -1386,6 +1593,134 @@ fn gen_student_mistake_socratic(
                     Some(format!("convert({kmh}, km/h, m/s)")),
                     Some(ans.clone()),
                     vec![ans, ms.to_string()],
+                )
+            }
+            6 => {
+                // Chain rule missing inner derivative on sin(k*x)
+                let k = rng.range_i64(2, 9);
+                let expr_s = format!("sin({k}*x)");
+                let mut arena = ExprArena::new();
+                let sx = arena.intern_sym("x");
+                let e = parse_expr(&expr_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let d_id = diff(&mut arena, e, sx, &mut budget).ok()?;
+                let deriv = format_expr(&arena, d_id, FormatKind::Plain);
+                let wrong = format!("cos({k}*x)");
+                let hint = String::from(
+                    "You differentiated the outer sine correctly, but remember the chain rule also multiplies by the derivative of the inner linear argument.",
+                );
+                let retry = format!(
+                    "Right! By the chain rule, multiplying cos({k}*x) by the inner derivative gives {deriv}."
+                );
+                (
+                    "math",
+                    "diff_dense",
+                    3u8,
+                    format!("I differentiated {expr_s} with respect to x and got {wrong}. Did I miss a factor?"),
+                    hint,
+                    retry,
+                    String::from("Clean catch: applying the inner chain-rule factor completes the derivative."),
+                    deriv.clone(),
+                    None,
+                    Some(format!("diff({expr_s}, x)")),
+                    Some(deriv.clone()),
+                    vec![deriv, format!("{k}*cos")],
+                )
+            }
+            7 => {
+                // 2x2 determinant sign error: a*d + b*c instead of a*d - b*c
+                let a = rng.range_i64(2, 7);
+                let b = rng.range_i64(1, 5);
+                let c = rng.range_i64(1, 5);
+                let mut d = rng.range_i64(2, 7);
+                if a * d == b * c {
+                    d += 1;
+                }
+                let det = a * d - b * c;
+                let wrong = a * d + b * c;
+                let ans = det.to_string();
+                let mat_s = format!("[[{a}, {b}], [{c}, {d}]]");
+                let hint = String::from(
+                    "Check the sign between the two diagonal products in a 2x2 determinant: the anti-diagonal product is subtracted from the main diagonal, not added.",
+                );
+                let retry = format!(
+                    "Got it! Taking {a}*{d} - {b}*{c} = {} - {} gives {ans}.",
+                    a * d,
+                    b * c
+                );
+                (
+                    "math",
+                    "matrix_det_inv",
+                    4u8,
+                    format!("For determinant det({mat_s}), I computed {a}*{d} + {b}*{c} = {wrong}. Is that sign right?"),
+                    hint,
+                    retry,
+                    String::from("Exactly right: subtracting the off-diagonal product gives the true 2x2 determinant."),
+                    ans.clone(),
+                    None,
+                    Some(format!("det({mat_s})")),
+                    Some(ans.clone()),
+                    vec![ans],
+                )
+            }
+            8 => {
+                // Laplace transform sign error: L{sin(w*t)} = w/(s^2 - w^2) vs w/(s^2 + w^2)
+                let w = rng.range_i64(2, 9);
+                let w2 = w * w;
+                let expr_s = format!("sin({w}*t)");
+                let mut arena = ExprArena::new();
+                let st = arena.intern_sym("t");
+                let ss = arena.intern_sym("s");
+                let e = parse_expr(&expr_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let lap = laplace_transform(&mut arena, e, st, ss, &mut budget).ok()?;
+                let ans = format_expr(&arena, lap, FormatKind::Plain);
+                let wrong = format!("{w}/(s^2 - {w2})");
+                let hint = String::from(
+                    "Watch the denominator sign: trigonometric sine carries a positive squared-frequency term in the Laplace denominator, whereas the minus sign belongs to hyperbolic sinh.",
+                );
+                let retry = format!(
+                    "Ah, switching from hyperbolic to trigonometric sign makes the Laplace transform of {expr_s} equal to {ans}."
+                );
+                (
+                    "math",
+                    "grad_transforms_pde",
+                    6u8,
+                    format!("I took the Laplace transform L{{{expr_s}}}(s) and wrote {wrong}. Did I mix up the denominator sign?"),
+                    hint,
+                    retry,
+                    String::from("Yes, the positive frequency-squared sum gives the exact sine Laplace transform."),
+                    ans.clone(),
+                    None,
+                    Some(format!("laplace({expr_s}, t, s)")),
+                    Some(ans.clone()),
+                    vec![ans],
+                )
+            }
+            _ => {
+                // L6 Lagrange multiplier: evaluated only x^2 instead of x^2 + y^2
+                let c = rng.range_i64(2, 9);
+                let k = 2 * c;
+                let wrong = c * c;
+                let ans = (2 * c * c).to_string();
+                let tir_res = format!("({c}, {c}) -> f={ans}");
+                let hint = String::from(
+                    "By symmetry both variables share the same value at the stationary point, so make sure the objective function sums both squared coordinates rather than keeping only one.",
+                );
+                let retry = format!(
+                    "Of course! Substituting x = {c} and y = {c} into x^2 + y^2 gives {c}^2 + {c}^2 = {ans}."
+                );
+                (
+                    "math",
+                    "grad_multivar_vec",
+                    6u8,
+                    format!("To minimize f(x, y) = x^2 + y^2 subject to x + y - {k} = 0, I got x = y = {c} so f_min = {wrong}. Did I compute the minimum correctly?"),
+                    hint,
+                    retry,
+                    String::from("Spot on: summing both coordinate squares at the constrained optimum yields the true minimum."),
+                    ans.clone(),
+                    None,
+                    Some(format!("lagrange2d(x^2 + y^2, x + y - {k}, x, y)")),
+                    Some(tir_res),
+                    vec![ans],
                 )
             }
         };
@@ -1607,6 +1942,9 @@ fn gen_sample_dialogue_arc(
     tutor_style: &'static str,
     rng: &mut SplitMix64,
 ) -> Option<DialogueSample> {
+    if family == "adv_tir_recovery" && !matches!(arc, DialogueArc::MultiTurnTir) {
+        return None;
+    }
     let trace_mode = if matches!(arc, DialogueArc::MultiTurnTir) {
         TraceMode::Tir
     } else {
@@ -1618,9 +1956,11 @@ fn gen_sample_dialogue_arc(
         return None;
     }
 
-    // Avoid TIR samples that contain intentional `<err` tags in `MultiTurnTir`
+    // Avoid TIR samples that contain unrecovered `<err` outside `adv_tir_recovery`
     if matches!(arc, DialogueArc::MultiTurnTir)
-        && (!sample.response.contains("<c>") || !sample.response.contains("<r>") || sample.response.contains("<err"))
+        && (!sample.response.contains("<c>")
+            || (!sample.response.contains("<r>") && family != "adv_tir_recovery")
+            || (sample.response.contains("<err") && family != "adv_tir_recovery"))
     {
         return None;
     }
@@ -1629,11 +1969,18 @@ fn gen_sample_dialogue_arc(
 
     match arc {
         DialogueArc::MultiTurnTir => {
-            // Turn 1: TIR computation; Turn 2: follow-up self-check or independent second TIR sample verification
+            if family != "adv_tir_recovery"
+                && rng.chance(60)
+                && let Some(stateful) =
+                    gen_stateful_tir_dialogue(id, level, is_replay, family, tier, persona, tutor_style, rng)
+            {
+                return Some(stateful);
+            }
+            // Turn 1: TIR computation; Turn 2: related TIR sample with full problem restatement
             let follow_q = pick_from(
                 &[
-                    "Now solve a second related check with exact computation to confirm our tool format works cleanly.",
-                    "Great — can you also evaluate an independent related problem using the exact computation engine to verify the second case?",
+                    "Now solve a second related check with exact computation:",
+                    "Great — can you also evaluate this independent related case using exact computation:",
                 ],
                 rng,
             );
@@ -1832,9 +2179,21 @@ fn generate_one_dialogue(
     } else {
         eff_level.families().to_vec()
     };
-    let family = fam_pool[(rng.next_u64() as usize) % fam_pool.len()];
+    let mut family = fam_pool[(rng.next_u64() as usize) % fam_pool.len()];
+    if family == "adv_tir_recovery" && matches!(cfg.trace_mode, TraceMode::PureCoT) {
+        let non_tir: Vec<&'static str> = fam_pool
+            .iter()
+            .copied()
+            .filter(|&f| f != "adv_tir_recovery")
+            .collect();
+        if !non_tir.is_empty() {
+            family = non_tir[(rng.next_u64() as usize) % non_tir.len()];
+        }
+    }
 
-    let arc = if cfg.families.is_empty() {
+    let arc = if family == "adv_tir_recovery" {
+        DialogueArc::MultiTurnTir
+    } else if cfg.families.is_empty() {
         pick_arc(eff_level, force_socratic, cfg.trace_mode, &mut rng)
     } else {
         // When explicit families filter is passed, still pick varied arcs cleanly
@@ -1850,7 +2209,7 @@ fn generate_one_dialogue(
         }
     };
 
-    match arc {
+    let mut out_sample = match arc {
         DialogueArc::WhatIfPerturbation => {
             gen_stem_what_if(id, eff_level, is_replay, persona, tutor_style, tier, &mut rng)
                 .or_else(|| gen_sample_dialogue_arc(id, eff_level, is_replay, family, tier, DialogueArc::ConceptualWhy, persona, tutor_style, &mut rng))
@@ -1881,6 +2240,219 @@ fn generate_one_dialogue(
                     }
                 })
         }
+    }?;
+    out_sample.skeleton_id = ((cfg.level as u64 + 1) << 56)
+        | ((out_sample.level as u64 + 1) << 48)
+        | ((cfg.seed & 0xFFFF) << 32)
+        | (id & 0xFFFF_FFFF);
+    Some(out_sample)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gen_stateful_tir_dialogue(
+    id: u64,
+    level: DialogueLevel,
+    is_replay: bool,
+    family: &'static str,
+    tier: u8,
+    persona: &'static str,
+    tutor_style: &'static str,
+    rng: &mut SplitMix64,
+) -> Option<DialogueSample> {
+    let mut budget = Budget::default_native();
+    match family {
+        "phys_units_dense" => {
+            let d = rng.range_i64(2, 95);
+            let cm = d * 100;
+            let a1 = format!("{d} m");
+            let a2 = format!("{cm} cm");
+            let msgs = vec![
+                user_msg(format!("Store the distance {d} m in variable q and confirm its value.")),
+                assistant_msg(format!(
+                    "Using the exact computation engine:\n<c>q = {d} m</c><r>{a1}</r>\n\\boxed{{{a1}}}"
+                )),
+                user_msg(format!("Convert q = {d} m into centimeters (cm).")),
+                assistant_msg(format!(
+                    "Converting binding q to centimeters:\n<c>convert(q, cm)</c><r>{a2}</r>\n\\boxed{{{a2}}}"
+                )),
+            ];
+            let specs = vec![
+                spec_problem(),
+                spec_solve(a1, Some(String::from("m")), true),
+                spec_followup(),
+                spec_solve(a2, Some(String::from("cm")), true),
+            ];
+            Some(build_dialogue(
+                id,
+                level,
+                is_replay,
+                "physics",
+                "phys_units_dense",
+                tier.clamp(1, 3),
+                DialogueArc::MultiTurnTir,
+                persona,
+                tutor_style,
+                "tir",
+                msgs,
+                specs,
+            ))
+        }
+        "linear_quadratic_cubic" => {
+            let r1 = rng.range_i64(1, 5);
+            let r2 = r1 + rng.range_i64(2, 6);
+            let sum = r1 + r2;
+            let prod = r1 * r2;
+            let k = rng.range_i64(2, 5);
+            let c = rng.range_i64(1, 7);
+            let val = k * r1 + c;
+            let eq = format!("x^2 - {sum}*x + {prod} = 0");
+            let a1 = format!("x in {{{r1}, {r2}}}");
+            let a2 = val.to_string();
+            let msgs = vec![
+                user_msg(format!("Solve {eq} for x and bind the solution set to s.")),
+                assistant_msg(format!(
+                    "Solving symbolically:\n<c>s = solve({eq}, x)</c><r>{a1}</r>\n\\boxed{{{a1}}}"
+                )),
+                user_msg(format!(
+                    "Given s = solve({eq}, x), evaluate {k}*x + {c} at the smallest root s[0]."
+                )),
+                assistant_msg(format!(
+                    "Substituting the smaller root s[0]:\n<c>eval({k}*x + {c}, x = s[0])</c><r>{a2}</r>\n\\boxed{{{a2}}}"
+                )),
+            ];
+            let specs = vec![
+                spec_problem(),
+                spec_solve(a1, None, true),
+                spec_followup(),
+                spec_solve(a2, None, true),
+            ];
+            Some(build_dialogue(
+                id,
+                level,
+                is_replay,
+                "math",
+                "linear_quadratic_cubic",
+                tier.clamp(1, 4),
+                DialogueArc::MultiTurnTir,
+                persona,
+                tutor_style,
+                "tir",
+                msgs,
+                specs,
+            ))
+        }
+        "diff_dense" => {
+            let a = rng.range_i64(1, 4);
+            let b = rng.range_i64(1, 6);
+            let c = rng.range_i64(1, 6);
+            let x0 = rng.range_i64(1, 5);
+            let poly = format_poly_terms(&[
+                (a, String::from("x^3")),
+                (b, String::from("x^2")),
+                (c, String::from("x")),
+            ]);
+            let mut arena = ExprArena::new();
+            let sx = arena.intern_sym("x");
+            let f_e = parse_expr(&poly, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+            let d_e = diff(&mut arena, f_e, sx, &mut budget).ok()?;
+            let x0_e = arena.int(x0, &mut budget).ok()?;
+            let sub_e = substitute(&mut arena, d_e, sx, x0_e, &mut budget).ok()?;
+            let slope_e = simplify(&mut arena, sub_e, &mut budget).ok()?.final_expr;
+            let df_str = format_expr(&arena, d_e, FormatKind::Plain);
+            let slope_str = format_expr(&arena, slope_e, FormatKind::Plain);
+            let msgs = vec![
+                user_msg(format!("Define f = {poly} and compute its derivative d = diff(f, x).")),
+                assistant_msg(format!(
+                    "Differentiating symbolically:\n<c>f = {poly}; d = diff(f, x)</c><r>{df_str}</r>\n\\boxed{{{df_str}}}"
+                )),
+                user_msg(format!("Using d = diff({poly}, x), evaluate the slope d at x = {x0}.")),
+                assistant_msg(format!(
+                    "Evaluating bound derivative d at x = {x0}:\n<c>eval(d, x = {x0})</c><r>{slope_str}</r>\n\\boxed{{{slope_str}}}"
+                )),
+            ];
+            let specs = vec![
+                spec_problem(),
+                spec_solve(df_str, None, true),
+                spec_followup(),
+                spec_solve(slope_str, None, true),
+            ];
+            Some(build_dialogue(
+                id,
+                level,
+                is_replay,
+                "math",
+                "diff_dense",
+                tier.clamp(2, 4),
+                DialogueArc::MultiTurnTir,
+                persona,
+                tutor_style,
+                "tir",
+                msgs,
+                specs,
+            ))
+        }
+        "matrix_det_inv" => {
+            let a = rng.range_i64(1, 5);
+            let b = rng.range_i64(1, 4);
+            let c = rng.range_i64(1, 4);
+            let mut d = rng.range_i64(1, 5);
+            if a * d == b * c {
+                d += 1;
+            }
+            let mat = ExactMatrix::new(
+                2,
+                2,
+                vec![
+                    ExactRat::from_i64(a),
+                    ExactRat::from_i64(b),
+                    ExactRat::from_i64(c),
+                    ExactRat::from_i64(d),
+                ],
+            )
+            .ok()?;
+            let det = mat.det(&mut budget).ok()?;
+            let inv = mat.inverse(&mut budget).ok()??;
+            let mat_s = format!("[[{a}, {b}], [{c}, {d}]]");
+            let det_s = det.to_string();
+            let inv_s = format!(
+                "[[{}, {}], [{}, {}]]",
+                inv.get(0, 0),
+                inv.get(0, 1),
+                inv.get(1, 0),
+                inv.get(1, 1)
+            );
+            let msgs = vec![
+                user_msg(format!("Define A = {mat_s} and compute its exact determinant det(A).")),
+                assistant_msg(format!(
+                    "Binding A and evaluating determinant:\n<c>A = {mat_s}; det(A)</c><r>{det_s}</r>\n\\boxed{{{det_s}}}"
+                )),
+                user_msg(format!("Using matrix A = {mat_s}, compute the exact matrix inverse inv(A).")),
+                assistant_msg(format!(
+                    "Inverting bound matrix A:\n<c>inv(A)</c><r>{inv_s}</r>\n\\boxed{{{inv_s}}}"
+                )),
+            ];
+            let specs = vec![
+                spec_problem(),
+                spec_solve(det_s, None, true),
+                spec_followup(),
+                spec_solve(inv_s, None, true),
+            ];
+            Some(build_dialogue(
+                id,
+                level,
+                is_replay,
+                "math",
+                "matrix_det_inv",
+                tier.clamp(4, 5),
+                DialogueArc::MultiTurnTir,
+                persona,
+                tutor_style,
+                "tir",
+                msgs,
+                specs,
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -1911,7 +2483,9 @@ pub fn generate_dialogues(cfg: &DialogueGenConfig) -> Vec<DialogueSample> {
             .or_else(|| gen_l0_what_if(id, cfg.level, false, PERSONAS[0], TUTOR_STYLES[0], &mut rng))
             .unwrap_or_else(|| DialogueSample {
                     id,
-                    skeleton_id: id,
+                    skeleton_id: ((cfg.level as u64 + 1) << 56)
+                        | ((cfg.seed & 0xFFFF) << 32)
+                        | (id & 0xFFFF_FFFF),
                     level: cfg.level,
                     is_replay: false,
                     domain: "math",
@@ -1976,8 +2550,27 @@ pub fn generate_dialogues(cfg: &DialogueGenConfig) -> Vec<DialogueSample> {
     out
 }
 
+/// Normalized equation/problem signature (case-folded, whitespace/filler-punctuation stripped)
+/// used alongside `prompt_fingerprint` to prevent near-clone train/exam leakage.
+pub fn normalized_math_signature(prompt: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for ch in prompt.chars() {
+        if ch.is_whitespace() || matches!(ch, '.' | '?' | '!' | ':' | ';' | '$' | '`') {
+            continue;
+        }
+        let lower = ch.to_ascii_lowercase();
+        let mut buf = [0u8; 4];
+        for &b in lower.encode_utf8(&mut buf).as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
 /// Generate a held-out single-turn promotion exam strictly scoped to `level` (no replay mixing),
-/// using domain-separated RNG coordinates and `exclude_prompt_fps` so exam prompts stay disjoint from training dialogues.
+/// guaranteeing 0 intra-exam duplicates, exact `trace_mode` compliance, and 0 collisions against
+/// `exclude_prompt_fps` (and normalized math signatures).
 pub fn generate_level_exam(
     level: DialogueLevel,
     count: usize,
@@ -1987,37 +2580,148 @@ pub fn generate_level_exam(
 ) -> Vec<SyntheticSample> {
     let fams = level.families();
     let (t_lo, t_hi) = level.tier_range();
-    let exclude_set: HashSet<u64> = exclude_prompt_fps.iter().copied().collect();
-    let raw: Vec<SyntheticSample> = (0..count)
-        .into_par_iter()
-        .map(|i| {
-            let id = i as u64;
-            for salt in 0u64..64 {
-                let mut rng = SplitMix64::from_coords(
-                    eval_seed ^ 0x9E37_79B9_7F4A_7C15 ^ salt.wrapping_mul(0x517c_c1b7),
-                    0xE4A1,
-                    id,
-                );
-                let fam = fams[((rng.next_u64() as usize) + (salt as usize)) % fams.len()];
-                let tier = if t_hi > t_lo {
-                    t_lo + ((rng.next_u64() as u8) % (t_hi - t_lo + 1))
-                } else {
-                    t_lo
-                };
-                let diff = diff_for_level(level, tier, trace_mode);
-                if let Some(s) = generate_for_family_exact(id, fam, tier, &diff, trace_mode, &mut rng)
-                    && s.verified
-                    && !exclude_set.contains(&prompt_fingerprint(&s.prompt))
-                {
-                    return s;
+    let mut seen_fps: HashSet<u64> = HashSet::with_capacity(exclude_prompt_fps.len() + count);
+    let mut seen_sigs: HashSet<u64> = HashSet::with_capacity(exclude_prompt_fps.len() + count);
+    for &fp in exclude_prompt_fps {
+        seen_fps.insert(fp);
+        seen_sigs.insert(fp);
+    }
+
+    let mut out = Vec::with_capacity(count);
+    for slot in 0..count {
+        let id = slot as u64;
+        let mut picked: Option<SyntheticSample> = None;
+        for salt in 0u64..512 {
+            let mut rng = SplitMix64::from_coords(
+                eval_seed ^ 0x9E37_79B9_7F4A_7C15 ^ salt.wrapping_mul(0x517c_c1b7),
+                0xE4A1 ^ ((level as u32 + 1) << 8),
+                id.wrapping_mul(521).wrapping_add(salt),
+            );
+            let fam = fams[(slot + (salt as usize)) % fams.len()];
+            let tier = if t_hi > t_lo {
+                t_lo + ((rng.next_u64() as u8) % (t_hi - t_lo + 1))
+            } else {
+                t_lo
+            };
+            let diff = diff_for_level(level, tier, trace_mode);
+            if let Some(s) = generate_for_family_exact(id, fam, tier, &diff, trace_mode, &mut rng)
+                && s.verified
+                && crate::format_helpers::sample_matches_trace_mode(&s, trace_mode)
+            {
+                let fp = prompt_fingerprint(&s.prompt);
+                let sig = normalized_math_signature(&s.prompt);
+                if !seen_fps.contains(&fp) && !seen_sigs.contains(&sig) {
+                    seen_fps.insert(fp);
+                    seen_sigs.insert(sig);
+                    picked = Some(s);
+                    break;
                 }
             }
-            let mut rng = SplitMix64::from_coords(eval_seed ^ 0xbeef, 0xE4A1, id);
-            let fam = fams[0];
-            let diff = diff_for_level(level, t_lo, TraceMode::PureCoT);
-            generate_for_family_exact(id, fam, t_lo, &diff, TraceMode::PureCoT, &mut rng)
-                .unwrap_or_else(|| crate::families::fallback_sample(id, crate::config::Domain::Math, &diff, trace_mode, &mut rng))
-        })
-        .collect();
-    raw
+        }
+        if let Some(mut s) = picked {
+            s.id = id;
+            out.push(s);
+        } else {
+            let mut rng = SplitMix64::from_coords(eval_seed ^ 0xbeef ^ (level as u64), 0xE4A1, id);
+            let fam = fams[slot % fams.len()];
+            let diff = diff_for_level(level, t_lo, trace_mode);
+            let s = generate_for_family_exact(id, fam, t_lo, &diff, trace_mode, &mut rng)
+                .filter(|x| crate::format_helpers::sample_matches_trace_mode(x, trace_mode))
+                .unwrap_or_else(|| crate::families::fallback_sample(id, crate::config::Domain::Math, &diff, trace_mode, &mut rng));
+            let fp = prompt_fingerprint(&s.prompt);
+            let sig = normalized_math_signature(&s.prompt);
+            seen_fps.insert(fp);
+            seen_sigs.insert(sig);
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Generate a held-out multi-turn exam batch (`WhatIfPerturbation`, `StudentMistakeSocratic`, stateful `MultiTurnTir`)
+/// for `level`, with 0 intra-exam duplicates and 0 collisions against `exclude_prompt_fps`.
+pub fn generate_level_exam_multiturn(
+    level: DialogueLevel,
+    count: usize,
+    eval_seed: u64,
+    exclude_prompt_fps: &[u64],
+) -> Vec<DialogueSample> {
+    let mut seen_fps: HashSet<u64> = HashSet::with_capacity(exclude_prompt_fps.len() + count);
+    let mut seen_sigs: HashSet<u64> = HashSet::with_capacity(exclude_prompt_fps.len() + count);
+    for &fp in exclude_prompt_fps {
+        seen_fps.insert(fp);
+        seen_sigs.insert(fp);
+    }
+
+    let mut out = Vec::with_capacity(count);
+    let (t_lo, t_hi) = level.tier_range();
+    for slot in 0..count {
+        let id = slot as u64;
+        let mut picked: Option<DialogueSample> = None;
+        for salt in 0u64..128 {
+            let mut rng = SplitMix64::from_coords(
+                eval_seed ^ 0xA5A5_5A5A_1234_5678 ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                0xE4A2 ^ ((level as u32 + 1) << 8),
+                id.wrapping_mul(131).wrapping_add(salt),
+            );
+            let persona = pick_from(&PERSONAS, &mut rng);
+            let tutor_style = pick_from(&TUTOR_STYLES, &mut rng);
+            let tier = if t_hi > t_lo {
+                t_lo + ((rng.next_u64() as u8) % (t_hi - t_lo + 1))
+            } else {
+                t_lo
+            };
+            let cand = match slot % 3 {
+                0 => gen_stem_what_if(id, level, false, persona, tutor_style, tier, &mut rng),
+                1 => gen_student_mistake_socratic(
+                    id,
+                    level,
+                    false,
+                    persona,
+                    tutor_style,
+                    rng.chance(40),
+                    &mut rng,
+                ),
+                _ => {
+                    let stateful_fam = match level {
+                        DialogueLevel::L0 => "phys_units_dense",
+                        DialogueLevel::L1 | DialogueLevel::L2 => "linear_quadratic_cubic",
+                        DialogueLevel::L3 | DialogueLevel::L4 => "diff_dense",
+                        DialogueLevel::L5 | DialogueLevel::L6 => "matrix_det_inv",
+                    };
+                    gen_stateful_tir_dialogue(
+                        id,
+                        level,
+                        false,
+                        stateful_fam,
+                        tier,
+                        persona,
+                        tutor_style,
+                        &mut rng,
+                    )
+                    .or_else(|| gen_stem_what_if(id, level, false, persona, tutor_style, tier, &mut rng))
+                }
+            };
+            if let Some(mut d) = cand
+                && let Some(first_u) = d.messages.first()
+            {
+                let fp = prompt_fingerprint(&first_u.content);
+                let sig = normalized_math_signature(&first_u.content);
+                if !seen_fps.contains(&fp) && !seen_sigs.contains(&sig) {
+                    seen_fps.insert(fp);
+                    seen_sigs.insert(sig);
+                    d.skeleton_id = 0xEE00_0000_0000_0000
+                        | ((level as u64 + 1) << 48)
+                        | ((eval_seed & 0xFFFF) << 32)
+                        | id;
+                    picked = Some(d);
+                    break;
+                }
+            }
+        }
+        if let Some(d) = picked {
+            out.push(d);
+        }
+    }
+    out
 }

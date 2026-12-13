@@ -174,10 +174,20 @@ pub fn gen_grad_multivar_vec(
             ))
         }
         _ => {
-            let half_c = rng.range_i64(2, 9);
-            let c = 2 * half_c;
-            let f_s = String::from("x^2 + y^2");
-            let g_s = format!("x + y - {c}");
+            let a = rng.range_i64(1, 5);
+            let b = rng.range_i64(1, 5);
+            let p = rng.range_i64(1, 4);
+            let q = rng.range_i64(1, 4);
+            let m = rng.range_i64(1, 7);
+            let k = m * (b * p * p + a * q * q);
+            let f_s = if a == 1 && b == 1 {
+                String::from("x^2 + y^2")
+            } else {
+                format!("{a}*x^2 + {b}*y^2")
+            };
+            let p_term = if p == 1 { String::from("x") } else { format!("{p}*x") };
+            let q_term = if q == 1 { String::from("y") } else { format!("{q}*y") };
+            let g_s = format!("{p_term} + {q_term} - {k}");
             let f_e = parse_expr(&f_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
             let g_e = parse_expr(&g_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
             let pts = lagrange_multipliers_2d(&mut arena, f_e, g_e, sx, sy, &mut budget).ok()?;
@@ -195,10 +205,12 @@ pub fn gen_grad_multivar_vec(
                 tier,
                 803,
                 vec![String::from("lagrange_multipliers"), String::from("optimization")],
-                format!("Using Lagrange multipliers, find the minimum value of $f(x, y) = x^2 + y^2$ subject to $x + y - {c} = 0$."),
+                format!("Using Lagrange multipliers, find the minimum value of $f(x, y) = {f_s}$ subject to ${g_s} = 0$."),
                 format!(
-                    "Set $\\nabla f = \\lambda \\nabla g$: $2x = \\lambda$, $2y = \\lambda \\implies x = y$.\n\
-                     Substituting into $x + y = {c}$ gives $(x, y) = ({xv}, {yv})$, so $f_{{\\min}} = {ans}$."
+                    "Set $\\nabla f = \\lambda \\nabla g$: ${}x = {p}\\lambda$, ${}y = {q}\\lambda$.\n\
+                     Substituting into ${g_s} = 0$ gives $(x, y) = ({xv}, {yv})$, so $f_{{\\min}} = {ans}$.",
+                    2 * a,
+                    2 * b
                 ),
                 format!("lagrange2d({f_s}, {g_s}, x, y)"),
                 tir_res,
@@ -461,7 +473,10 @@ pub fn gen_grad_pure_math(
             ))
         }
         4 => {
-            const ORDERS: [u64; 6] = [12, 15, 20, 24, 30, 36];
+            const ORDERS: [u64; 30] = [
+                12, 15, 18, 20, 21, 24, 28, 30, 36, 40, 42, 45, 48, 50, 54,
+                56, 60, 63, 72, 75, 80, 84, 90, 96, 100, 105, 108, 120, 144, 168,
+            ];
             let order = ORDERS[(rng.next_u64() as usize) % ORDERS.len()];
             let sy = sylow_counts(order).ok()?;
             let ans = sy
@@ -486,19 +501,50 @@ pub fn gen_grad_pure_math(
             ))
         }
         5 => {
-            let lam = rng.range_i64(2, 7);
-            let mat_s = format!("[[{lam}, 1], [0, {lam}]]");
-            let mat = ExactMatrix::new(
-                2,
-                2,
-                vec![
-                    ExactRat::from_i64(lam),
-                    ExactRat::one(),
-                    ExactRat::zero(),
-                    ExactRat::from_i64(lam),
-                ],
-            )
-            .ok()?;
+            let mut lam = rng.range_i64(-12, 12);
+            if lam == 0 {
+                lam = 2;
+            }
+            let (mat_s, mat, note) = if rng.chance(40) {
+                let mut lam2 = rng.range_i64(-10, 10);
+                if lam2 == lam {
+                    lam2 = lam + 1;
+                }
+                let s = format!("[[{lam}, 1, 0], [0, {lam}, 0], [0, 0, {lam2}]]");
+                let m = ExactMatrix::new(
+                    3,
+                    3,
+                    vec![
+                        ExactRat::from_i64(lam), ExactRat::one(), ExactRat::zero(),
+                        ExactRat::zero(), ExactRat::from_i64(lam), ExactRat::zero(),
+                        ExactRat::zero(), ExactRat::zero(), ExactRat::from_i64(lam2),
+                    ],
+                ).ok()?;
+                (
+                    s,
+                    m,
+                    format!("Characteristic polynomial is $(\\lambda - {lam})^2(\\lambda - {lam2})$ giving Jordan normal form"),
+                )
+            } else {
+                let k = rng.range_i64(1, 5);
+                let s = format!("[[{lam}, {k}], [0, {lam}]]");
+                let m = ExactMatrix::new(
+                    2,
+                    2,
+                    vec![
+                        ExactRat::from_i64(lam),
+                        ExactRat::from_i64(k),
+                        ExactRat::zero(),
+                        ExactRat::from_i64(lam),
+                    ],
+                )
+                .ok()?;
+                (
+                    s,
+                    m,
+                    format!("Characteristic polynomial is $(\\lambda - {lam})^2$ with geometric multiplicity 1 giving a single 2x2 Jordan block"),
+                )
+            };
             let j = jordan_normal_form(&mat, &mut budget).ok()?;
             let ans = fmt_exact_mat_plain(&j.jordan_matrix);
             Some(finish_grad_sample(
@@ -509,7 +555,7 @@ pub fn gen_grad_pure_math(
                 826,
                 vec![String::from("jordan_normal_form")],
                 format!("Compute the Jordan Normal Form of $A = {mat_s}$."),
-                format!("Characteristic polynomial is $(\\lambda - {lam})^2$ with geometric multiplicity 1, giving a single Jordan block `{ans}`."),
+                format!("{note} `{ans}`."),
                 format!("jordan({mat_s})"),
                 ans.clone(),
                 ans,
@@ -520,9 +566,15 @@ pub fn gen_grad_pure_math(
         _ => {
             let sx = arena.intern_sym("x");
             let sy = arena.intern_sym("y");
-            let r = rng.range_i64(2, 9);
+            let r = rng.range_i64(2, 40);
+            let k = rng.range_i64(1, 4);
+            let c = rng.range_i64(1, 6);
             let p1_s = format!("x^2 + y^2 - {r}");
-            let p2_s = String::from("x - y");
+            let p2_s = if rng.chance(50) {
+                if k == 1 { String::from("x - y") } else { format!("x - {k}*y") }
+            } else {
+                format!("x + {k}*y - {c}")
+            };
             let p1_e = parse_expr(&p1_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
             let p2_e = parse_expr(&p2_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
             let mp1 = MultiPoly::from_expr(&arena, p1_e, &[sx, sy], MonomialOrder::Lex, &mut budget).ok()?;
@@ -542,7 +594,7 @@ pub fn gen_grad_pure_math(
                 827,
                 vec![String::from("groebner_basis")],
                 format!("Compute the reduced lexicographic Gröbner basis ($x > y$) for the ideal $\\langle {p1_s}, {p2_s} \\rangle$."),
-                format!("Substituting $x - y = 0$ eliminates $x$ from $x^2 + y^2 - {r}$, producing monic reduced basis `{ans}`."),
+                format!("Eliminating $x$ from ${p1_s}$ using ${p2_s} = 0$ produces monic reduced basis `{ans}`."),
                 format!("groebner({p1_s}; {p2_s}, x, y)"),
                 ans.clone(),
                 ans,
@@ -695,14 +747,15 @@ pub fn gen_grad_phys_theoretical(
             ))
         }
         4 => {
-            let e1 = rng.range_i64(4, 12);
-            let px = rng.range_i64(1, 3);
-            let py = rng.range_i64(1, 3);
+            let e1 = rng.range_i64(6, 25);
+            let px = rng.range_i64(0, 8);
+            let py = rng.range_i64(0, 8);
+            let pz = rng.range_i64(0, 4);
             let p = [
                 ExactRat::from_i64(e1),
                 ExactRat::from_i64(px),
                 ExactRat::from_i64(py),
-                ExactRat::zero(),
+                ExactRat::from_i64(pz),
             ];
             let dot = minkowski_dot(p.clone(), p, &mut budget).ok()?;
             let ans = dot.to_string();
@@ -713,9 +766,9 @@ pub fn gen_grad_phys_theoretical(
                 tier,
                 835,
                 vec![String::from("minkowski_inner_product"), String::from("relativity")],
-                format!("Using metric signature $(+, -, -, -)$, compute the invariant norm squared $p \\cdot p$ of 4-momentum $p^\\mu = ({e1}, {px}, {py}, 0)$."),
-                format!("Compute $p_0^2 - p_1^2 - p_2^2 - p_3^2 = {e1}^2 - {px}^2 - {py}^2 = {ans}$."),
-                format!("minkowski({e1}, {px}, {py}, 0, {e1}, {px}, {py}, 0)"),
+                format!("Using metric signature $(+, -, -, -)$, compute the invariant norm squared $p \\cdot p$ of 4-momentum $p^\\mu = ({e1}, {px}, {py}, {pz})$."),
+                format!("Compute $p_0^2 - p_1^2 - p_2^2 - p_3^2 = {e1}^2 - {px}^2 - {py}^2 - {pz}^2 = {ans}$."),
+                format!("minkowski({e1}, {px}, {py}, {pz}, {e1}, {px}, {py}, {pz})"),
                 ans.clone(),
                 ans,
                 use_tir,
@@ -723,9 +776,10 @@ pub fn gen_grad_phys_theoretical(
             ))
         }
         _ => {
-            let e1 = rng.range_i64(1, 4);
-            let g1 = rng.range_i64(1, 3);
-            let beta = 1.0_f64;
+            let e1 = rng.range_i64(1, 12);
+            let g1 = rng.range_i64(1, 6);
+            const BETAS: [f64; 5] = [0.5, 1.0, 1.5, 2.0, 2.5];
+            let beta = BETAS[(rng.next_u64() as usize) % BETAS.len()];
             let rep = canonical_partition_discrete(&[(0.0, 1.0), (e1 as f64, g1 as f64)], beta).ok()?;
             let tir_res = format!(
                 "Z={:.6}, <E>={:.6}, F={:.6}",
@@ -738,9 +792,9 @@ pub fn gen_grad_phys_theoretical(
                 tier,
                 836,
                 vec![String::from("canonical_partition"), String::from("stat_mech")],
-                format!("Compute the canonical partition function $Z$, mean energy $\\langle E \\rangle$, and Helmholtz free energy $F$ at $\\beta = 1.0$ for a two-level system with $(E_0=0, g_0=1)$ and $(E_1={e1}, g_1={g1})$."),
-                format!("$Z = 1 + {g1} e^{{-{e1}}}$, $\\langle E \\rangle = {e1} {g1} e^{{-{e1}}} / Z$, $F = -\\ln Z$: `{tir_res}`."),
-                format!("partition_z(0, 1, {e1}, {g1}, 1.0)"),
+                format!("Compute the canonical partition function $Z$, mean energy $\\langle E \\rangle$, and Helmholtz free energy $F$ at $\\beta = {beta:.1}$ for a two-level system with $(E_0=0, g_0=1)$ and $(E_1={e1}, g_1={g1})$."),
+                format!("$Z = 1 + {g1} e^{{-{beta:.1}\\cdot {e1}}}$, $\\langle E \\rangle = {e1} {g1} e^{{-{beta:.1}\\cdot {e1}}} / Z$, $F = -(1/{beta:.1})\\ln Z$: `{tir_res}`."),
+                format!("partition_z(0, 1, {e1}, {g1}, {beta:.1})"),
                 tir_res.clone(),
                 tir_res,
                 use_tir,
@@ -759,7 +813,7 @@ pub fn gen_grad_chem_quantum(
     let use_tir = should_emit_tir(trace_mode, 75, rng);
     match rng.next_u64() % 3 {
         0 => {
-            const NS: [usize; 5] = [4, 5, 6, 8, 10];
+            const NS: [usize; 10] = [3, 4, 5, 6, 7, 8, 9, 10, 12, 14];
             let n = NS[(rng.next_u64() as usize) % NS.len()];
             let cyclic = rng.chance(60);
             let topo = if cyclic { "cyclic" } else { "linear" };
@@ -785,13 +839,38 @@ pub fn gen_grad_chem_quantum(
             ))
         }
         1 => {
-            // Rotate across C2v, C3v, and Oh point groups using valid irrep sums
-            let (grp, chars) = match rng.next_u64() % 3 {
+            // Rotate across all 6 point groups (C2v, C3v, D2h, D3h, Td, Oh) using exact character sums
+            const D2H_ROWS: [[i64; 8]; 8] = [
+                [1, 1, 1, 1, 1, 1, 1, 1],
+                [1, 1, -1, -1, 1, 1, -1, -1],
+                [1, -1, 1, -1, 1, -1, 1, -1],
+                [1, -1, -1, 1, 1, -1, -1, 1],
+                [1, 1, 1, 1, -1, -1, -1, -1],
+                [1, 1, -1, -1, -1, -1, 1, 1],
+                [1, -1, 1, -1, -1, 1, -1, 1],
+                [1, -1, -1, 1, -1, 1, 1, -1],
+            ];
+            const D3H_ROWS: [[i64; 6]; 6] = [
+                [1, 1, 1, 1, 1, 1],
+                [1, 1, -1, 1, 1, -1],
+                [2, -1, 0, 2, -1, 0],
+                [1, 1, 1, -1, -1, -1],
+                [1, 1, -1, -1, -1, 1],
+                [2, -1, 0, -2, 1, 0],
+            ];
+            const TD_ROWS: [[i64; 5]; 5] = [
+                [1, 1, 1, 1, 1],
+                [1, 1, 1, -1, -1],
+                [2, -1, 2, 0, 0],
+                [3, 0, -1, 1, -1],
+                [3, 0, -1, -1, 1],
+            ];
+            let (grp, chars) = match rng.next_u64() % 6 {
                 0 => {
-                    let wa1 = rng.range_i64(1, 4);
-                    let wa2 = rng.range_i64(0, 2);
-                    let wb1 = rng.range_i64(1, 3);
-                    let wb2 = rng.range_i64(1, 3);
+                    let wa1 = rng.range_i64(1, 5);
+                    let wa2 = rng.range_i64(0, 4);
+                    let wb1 = rng.range_i64(1, 4);
+                    let wb2 = rng.range_i64(1, 4);
                     (
                         "C2v",
                         vec![
@@ -803,19 +882,53 @@ pub fn gen_grad_chem_quantum(
                     )
                 }
                 1 => {
-                    let wa1 = rng.range_i64(1, 4);
-                    let wa2 = rng.range_i64(0, 3);
-                    let we = rng.range_i64(1, 3);
+                    let wa1 = rng.range_i64(1, 5);
+                    let wa2 = rng.range_i64(0, 4);
+                    let we = rng.range_i64(1, 4);
                     (
                         "C3v",
                         vec![wa1 + wa2 + 2 * we, wa1 + wa2 - we, wa1 - wa2],
                     )
                 }
+                2 => {
+                    let mut sum = vec![0i64; 8];
+                    for r in &D2H_ROWS {
+                        let w = rng.range_i64(0, 2);
+                        for (c, &rc) in sum.iter_mut().zip(r.iter()) {
+                            *c += w * rc;
+                        }
+                    }
+                    if sum.iter().all(|&v| v == 0) {
+                        for (c, &rc) in sum.iter_mut().zip(D2H_ROWS[0].iter()) {
+                            *c += rc;
+                        }
+                    }
+                    ("D2h", sum)
+                }
+                3 => {
+                    let mut sum = vec![0i64; 6];
+                    for (idx, r) in D3H_ROWS.iter().enumerate() {
+                        let w = if idx == 0 || idx == 2 { rng.range_i64(1, 3) } else { rng.range_i64(0, 2) };
+                        for (c, &rc) in sum.iter_mut().zip(r.iter()) {
+                            *c += w * rc;
+                        }
+                    }
+                    ("D3h", sum)
+                }
+                4 => {
+                    let mut sum = vec![0i64; 5];
+                    for (idx, r) in TD_ROWS.iter().enumerate() {
+                        let w = if idx == 0 || idx == 4 { rng.range_i64(1, 3) } else { rng.range_i64(0, 2) };
+                        for (c, &rc) in sum.iter_mut().zip(r.iter()) {
+                            *c += w * rc;
+                        }
+                    }
+                    ("Td", sum)
+                }
                 _ => {
-                    let wa1g = rng.range_i64(1, 3);
-                    let weg = rng.range_i64(1, 2);
-                    let wt1u = rng.range_i64(1, 2);
-                    // Classes: E, 8C3, 6C2, 6C4, 3C2', i, 6S4, 8S6, 3sh, 6sd
+                    let wa1g = rng.range_i64(1, 4);
+                    let weg = rng.range_i64(1, 3);
+                    let wt1u = rng.range_i64(1, 3);
                     (
                         "Oh",
                         vec![
@@ -863,8 +976,11 @@ pub fn gen_grad_chem_quantum(
             ))
         }
         _ => {
-            let temp_k = 298.15_f64;
-            let dg = 70.0_f64 + (rng.range_i64(0, 15) as f64);
+            const TEMPS_K: [f64; 10] = [
+                250.0, 273.15, 288.15, 298.15, 310.15, 323.15, 350.0, 373.15, 400.0, 450.0,
+            ];
+            let temp_k = TEMPS_K[(rng.next_u64() as usize) % TEMPS_K.len()];
+            let dg = 45.0_f64 + (rng.range_i64(0, 140) as f64) * 0.5;
             let k_val = eyring_rate_ball(temp_k, dg).ok()?;
             let ans = format!("{:.6} s^-1", k_val.mid);
             Some(finish_grad_sample(

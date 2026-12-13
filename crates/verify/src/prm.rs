@@ -2183,7 +2183,9 @@ pub(crate) fn is_off_task_tir_for_dialogue(
     }
     let lu = last_user_ctx.trim();
     if !lu.is_empty()
-        && (!extract_nontrivial_nums(lu).is_empty() || !extract_math_vars(lu).is_empty())
+        && (!extract_nontrivial_nums(lu).is_empty()
+            || !extract_math_vars(lu).is_empty()
+            || !extract_math_funcs(lu).is_empty())
     {
         return is_off_task_tir(lu, &blocks);
     }
@@ -2249,6 +2251,7 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         || (cmd_lower.contains("euler_lagrange(") && prob_lower.contains("lagrangian"))
         || (cmd_lower.contains("hamiltonian(") && (prob_lower.contains("hamiltonian") || prob_lower.contains("legendre")))
         || (cmd_lower.contains("pde_mode(") && (prob_lower.contains("heat") || prob_lower.contains("wave") || prob_lower.contains("laplace") || prob_lower.contains("pde")))
+        || (cmd_lower.contains("expm2(") && (prob_lower.contains("jordan") || prob_lower.contains("matrix exponential") || prob_lower.contains("exp(at)") || prob_lower.contains("expm")))
         || (cmd_lower.contains("series_test(") && prob_lower.contains("series"));
 
     if prob_has_chem && !shared_chem_or_kw && !domain_kw_overlap && !big_nums_overlap {
@@ -2269,6 +2272,10 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
     }
 
     if !prob_nums.is_empty() && !nums_overlap && !vars_overlap && !funcs_overlap && !shared_chem_or_kw && !domain_kw_overlap {
+        return true;
+    }
+
+    if !prob_funcs.is_empty() && !funcs_overlap && !vars_overlap && !nums_overlap && !domain_kw_overlap {
         return true;
     }
 

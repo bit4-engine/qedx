@@ -750,37 +750,47 @@ pub(crate) fn parse_with_bindings(
         return Ok(root);
     }
 
-    let free = arena.free_vars(root);
-    for (name, val) in bindings {
-        if bound_vars.contains(&name.as_str()) {
-            continue;
-        }
-        let sym = arena.intern_sym(name);
-        if !free.contains(&sym) {
-            continue;
-        }
-        let val_id = match val {
-            TirValue::Rat(r) => arena.rat(r.clone(), budget).map_err(|e| err_from_qedx(&e))?,
-            TirValue::Expr(s) => match parse_expr(s, ParseMode::Lenient, arena, budget) {
-                Ok(id) => id,
-                Err(e) => {
+    for _pass in 0..8 {
+        let free = arena.free_vars(root);
+        let mut changed = false;
+        for (name, val) in bindings {
+            if bound_vars.contains(&name.as_str()) {
+                continue;
+            }
+            let sym = arena.intern_sym(name);
+            if !free.contains(&sym) {
+                continue;
+            }
+            let val_id = match val {
+                TirValue::Rat(r) => arena.rat(r.clone(), budget).map_err(|e| err_from_qedx(&e))?,
+                TirValue::Expr(s) => match parse_expr(s, ParseMode::Lenient, arena, budget) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        return Err(err_tag(
+                            "BindingTypeError",
+                            &format!("invalid expression binding '{name}': {e}"),
+                        ));
+                    }
+                },
+                other => {
                     return Err(err_tag(
                         "BindingTypeError",
-                        &format!("invalid expression binding '{name}': {e}"),
+                        &format!(
+                            "binding '{name}' has type {}, expected scalar expression",
+                            other.type_name()
+                        ),
                     ));
                 }
-            },
-            other => {
-                return Err(err_tag(
-                    "BindingTypeError",
-                    &format!(
-                        "binding '{name}' has type {}, expected scalar expression",
-                        other.type_name()
-                    ),
-                ));
+            };
+            let next = substitute(arena, root, sym, val_id, budget).map_err(|e| err_from_qedx(&e))?;
+            if next != root {
+                root = next;
+                changed = true;
             }
-        };
-        root = substitute(arena, root, sym, val_id, budget).map_err(|e| err_from_qedx(&e))?;
+        }
+        if !changed {
+            break;
+        }
     }
     Ok(root)
 }

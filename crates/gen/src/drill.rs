@@ -17,7 +17,7 @@ pub fn generate_drill(
     exclude_prompt_fps: &[u64],
 ) -> Vec<SyntheticSample> {
     let target = if count == 0 { 6 } else { count.clamp(5, 10) };
-    let tier = difficulty_tier.clamp(1, 5);
+    let tier = difficulty_tier.clamp(1, 8);
     let diff = DifficultyVec {
         depth: tier,
         include_backtrack: false,
@@ -100,7 +100,7 @@ pub fn generate_drill_for_families(
         return generate_drill(family_or_rule, difficulty_tier, count, seed, exclude_prompt_fps);
     }
     let target = if count == 0 { 6 } else { count.clamp(5, 10) };
-    let tier = difficulty_tier.clamp(1, 5);
+    let tier = difficulty_tier.clamp(1, 8);
     let diff = DifficultyVec {
         depth: tier,
         include_backtrack: false,

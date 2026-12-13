@@ -133,9 +133,9 @@ pub fn gen_chem_advanced_v06(
                     TraceStyle::DirectCoT,
                     format!(
                         "Total charge: Q = I*t = {cur:.1} * {time_s:.0} = {:.1} C\n\
-                         Moles of electrons: n(e-) = Q / F = {:.4} mol -> n(M) = n(e-) / {n_e} = {:.4} mol\n\
-                         Deposited mass: m = {:.4} * {molar_m} = {ans}",
-                        res.charge_c, res.moles_e, res.moles_deposited, res.moles_deposited
+                         Moles deposited: n(e-) = {:.6} mol, n(M) = {:.6} mol\n\
+                         Deposited mass: m = n(M)*M = {ans}",
+                        res.charge_c, res.moles_e, res.moles_deposited
                     ),
                 )
             };
@@ -471,13 +471,23 @@ pub fn gen_chem_stoich_dense(
     tier: u8,
     rng: &mut SplitMix64,
 ) -> Option<SyntheticSample> {
-    const RXNS: [&str; 6] = [
+    const RXNS: [&str; 16] = [
         "H2 + O2 -> H2O",
         "N2 + H2 -> NH3",
         "CH4 + O2 -> CO2 + H2O",
         "Fe + O2 -> Fe2O3",
         "Al + HCl -> AlCl3 + H2",
         "C2H4 + O2 -> CO2 + H2O",
+        "C3H8 + O2 -> CO2 + H2O",
+        "C2H6 + O2 -> CO2 + H2O",
+        "Mg + HCl -> MgCl2 + H2",
+        "Na + Cl2 -> NaCl",
+        "CaCO3 + HCl -> CaCl2 + H2O + CO2",
+        "Zn + H2SO4 -> ZnSO4 + H2",
+        "Fe2O3 + CO -> Fe + CO2",
+        "NH3 + O2 -> NO + H2O",
+        "P4 + O2 -> P4O10",
+        "Al + O2 -> Al2O3",
     ];
     let raw = *rng.choose(&RXNS);
     let mut budget = Budget::default_native();

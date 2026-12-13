@@ -236,6 +236,7 @@ pub fn verify_dialogue_with_tir(
                 full_ground_ctx.push_str(&prior_tir_cmds);
             }
             if !full_ground_ctx.trim().is_empty()
+                && !uses_prior_tir_binding(&prior_tir_cmds, &pairs)
                 && is_off_task_tir_for_dialogue(&full_ground_ctx, &last_user_turn, trimmed)
             {
                 reason = Some("BadTir");
@@ -353,6 +354,44 @@ pub fn verify_dialogue_with_tir(
         tir_blocks_total,
         turns: turn_results,
     }
+}
+
+fn uses_prior_tir_binding(prior_tir_cmds: &str, pairs: &[(String, String)]) -> bool {
+    if prior_tir_cmds.trim().is_empty() {
+        return false;
+    }
+    let mut bound_names: Vec<&str> = Vec::new();
+    for seg in prior_tir_cmds.split(['\n', ';']) {
+        let st = seg.trim();
+        let Some((lhs, _)) = st.split_once(":=").or_else(|| st.split_once('=')) else {
+            continue;
+        };
+        let lt = lhs.trim();
+        let valid_ident = !lt.is_empty()
+            && lt
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| (b.is_ascii_alphabetic() || b == b'_') || (i > 0 && b.is_ascii_digit()));
+        if valid_ident {
+            bound_names.push(lt);
+        }
+    }
+    if bound_names.is_empty() {
+        return false;
+    }
+    pairs.iter().any(|(cmd, _)| {
+        bound_names.iter().any(|name| {
+            cmd.match_indices(name).any(|(idx, _)| {
+                let left_ok = idx == 0
+                    || !(cmd.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                        || cmd.as_bytes()[idx - 1] == b'_');
+                let end = idx + name.len();
+                let right_ok = end == cmd.len()
+                    || !(cmd.as_bytes()[end].is_ascii_alphanumeric() || cmd.as_bytes()[end] == b'_');
+                left_ok && right_ok
+            })
+        })
+    })
 }
 
 fn verify_assistant_prose_steps(text: &str, budget: &mut Budget) -> bool {

@@ -24,7 +24,8 @@ pub use config::{
 };
 pub use dialogue::{
     DialogueArc, DialogueGenConfig, DialogueLevel, DialogueMessage, DialogueSample,
-    DialogueTurnSpec, generate_dialogues, generate_level_exam,
+    DialogueTurnSpec, generate_dialogues, generate_level_exam, generate_level_exam_multiturn,
+    normalized_math_signature,
 };
 pub use drill::{generate_drill, generate_drill_for_families};
 pub use factory::{
