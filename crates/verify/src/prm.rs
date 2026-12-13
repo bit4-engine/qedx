@@ -397,10 +397,17 @@ fn extract_math_funcs(text: &str) -> Vec<&'static str> {
         "sin", "cos", "tan", "sec", "csc", "cot", "sinh", "cosh", "tanh", "exp", "ln", "sqrt",
     ];
     let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
     let mut out = Vec::new();
     for &f in &FUNCS {
-        if lower.contains(f) {
-            out.push(f);
+        for (idx, _) in lower.match_indices(f) {
+            let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphabetic();
+            let end = idx + f.len();
+            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphabetic();
+            if left_ok && right_ok {
+                out.push(f);
+                break;
+            }
         }
     }
     out
@@ -2267,7 +2274,7 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         return true;
     }
 
-    if !prob_vars.is_empty() && !vars_overlap && !nums_overlap && !domain_kw_overlap {
+    if !prob_vars.is_empty() && !vars_overlap && !nums_overlap && !shared_chem_or_kw && !domain_kw_overlap {
         return true;
     }
 
@@ -2275,7 +2282,7 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         return true;
     }
 
-    if !prob_funcs.is_empty() && !funcs_overlap && !vars_overlap && !nums_overlap && !domain_kw_overlap {
+    if !prob_funcs.is_empty() && !funcs_overlap && !vars_overlap && !nums_overlap && !shared_chem_or_kw && !domain_kw_overlap {
         return true;
     }
 

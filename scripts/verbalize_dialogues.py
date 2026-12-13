@@ -38,24 +38,50 @@ import qedx  # noqa: E402
 TURN_TAG_RE = re.compile(r"\[(USER|ASSISTANT)_(\d+)\]\s*", re.IGNORECASE)
 
 PERSONA_HINTS = {
-    "curious_freshman": "Curious first-year undergrad speaking casually ('Wait, why...', 'Hold on, how...'), asking intuition questions.",
-    "exam_prep_student": "Timed-exam student speaking briskly ('Quick check:', 'On a test, if...'), avoiding sign/algebra slips.",
-    "engineering_intern": "Practical engineering intern referencing units, magnitudes, and physical sanity ('Let me check the SI units...').",
-    "rusty_returner": "Adult learner brushing up fundamentals ('It has been a while since I did this — could you remind me...').",
-    "skeptical_verifier": "Careful peer double-checking edge cases, domain poles, and conservation ('Wait, does that hold if...').",
-    "fast_coder": "Direct ML/CS engineer writing tight, clean prose and exact symbolic checks.",
-    "lab_researcher": "Experimentalist connecting abstract equations cleanly to measurable lab quantities.",
-    "proof_minimalist": "Mathematically crisp reader preferring tight logical justifications over fluff.",
+    "curious_freshman": "Curious first-year undergrad speaking casually and asking intuition-building questions about mechanisms and edge cases.",
+    "exam_prep_student": "Timed-exam student speaking briskly, checking shortcuts, sign discipline, and final answer format under pressure.",
+    "engineering_intern": "Practical engineering intern referencing SI dimensions, magnitudes, and physical sanity bounds explicitly.",
+    "rusty_returner": "Adult learner brushing up core STEM fundamentals with earnest clarifying questions and explicit restatement of quantities.",
+    "skeptical_verifier": "Careful peer double-checking edge cases, domain poles, square-root branches, and conservation invariants.",
+    "fast_coder": "Direct ML/CS engineer writing tight, zero-fluff prose paired with exact symbolic or CAS verification.",
+    "lab_researcher": "Experimentalist connecting abstract equations directly to measurable bench quantities and SI scales.",
+    "proof_minimalist": "Mathematically crisp reader preferring tight logical justifications and explicit assumptions over wordy filler.",
 }
 
 TUTOR_STYLE_HINTS = {
-    "concise_direct": "Direct, brisk, zero filler — straight to the crisp mathematical core.",
-    "socratic_warm": "Encouraging and inquisitive — gently nudge the student toward noticing the key step.",
-    "intuition_first": "Lead with geometric/physical intuition in plain English before writing the algebra.",
-    "formal_rigorous": "Clean textbook rigor naming laws, conservation invariants, and domain assumptions explicitly.",
-    "step_by_step_mentor": "Structured logical flow walking cleanly from given quantities to final exact form.",
-    "engineering_practical": "Unit-first and sanity-check oriented ('Check scaling first...', 'Dimensional check...').",
+    "concise_direct": "Direct, brisk, zero filler — straight to the exact mathematical or physical core.",
+    "socratic_warm": "Encouraging and inquisitive — gently nudge the student toward noticing the key intermediate invariant.",
+    "intuition_first": "Lead with geometric or physical intuition in plain English before executing the exact algebra.",
+    "formal_rigorous": "Clean textbook rigor naming governing laws, conservation invariants, and domain constraints explicitly.",
+    "step_by_step_mentor": "Structured logical progression carrying active quantities and units explicitly at each line.",
+    "engineering_practical": "Unit-first and sanity-check oriented, checking scaling and dimensional consistency before concluding.",
 }
+
+ANAPHORA_PHRASES = (
+    "that result",
+    "that value",
+    "that answer",
+    "that equation",
+    "the same equation",
+    "previous result",
+    "previous answer",
+    "the above",
+    "from before",
+    "that expression",
+)
+
+BANNED_CLICHE_OPENERS = (
+    "great question",
+    "sure",
+    "certainly",
+    "of course",
+    "absolutely",
+    "watch the sign",
+    "let's break this down",
+    "it has been a while",
+    "let me check the si units",
+    "happy to help",
+)
 
 # Per 1M tokens USD pricing from api-docs.deepseek.com
 DEEPSEEK_PRICING_PER_M: dict[str, dict[str, dict[str, float]]] = {
@@ -150,24 +176,110 @@ def load_concept_cards(path: str | Path | None) -> dict[str, str]:
     return cards
 
 
+def approx_token_count(text: str) -> int:
+    return max(1, len(text.split()) * 4 // 3)
+
+
+def check_verbalizer_quality(
+    msgs: list[dict[str, str]],
+    skeleton: dict[str, Any],
+) -> str | None:
+    """Programmatic 0-KV anti-anaphora, anti-cliche, and token-compression gate."""
+    for turn_idx, m in enumerate(msgs):
+        txt = m["content"].strip()
+        lower = txt.lower()
+        head = re.sub(r"^[\s\"'`*_#\-:.,!?]+", "", lower[:80])
+        for opener in BANNED_CLICHE_OPENERS:
+            if head.startswith(opener):
+                remainder = head[len(opener) :]
+                if not remainder or not remainder[0].isalnum():
+                    return "BannedCliche"
+        if "it has been a while" in lower[:100]:
+            return "BannedCliche"
+
+        if turn_idx >= 2:
+            has_anaphora = any(pat in lower for pat in ANAPHORA_PHRASES)
+            has_restate = bool(re.search(r"[0-9]|=|<c>", txt))
+            if has_anaphora and not has_restate:
+                return "DanglingAnaphora"
+
+    skel_tokens = sum(approx_token_count(m["content"]) for m in skeleton.get("messages", []))
+    verb_tokens = sum(approx_token_count(m["content"]) for m in msgs)
+    max_allowed = max(int(1.35 * skel_tokens), skel_tokens + 40)
+    if skel_tokens > 0 and verb_tokens > max_allowed:
+        return "TokenBloat"
+    return None
+
+
+def compute_verbalizer_qc(
+    records: list[dict[str, Any]],
+    skeletons_by_id: dict[int, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compute Stage 2 verbalizer quality metrics across accepted records."""
+    if not records:
+        return {
+            "opening_4gram_diversity": 0.0,
+            "anaphora_rate": 0.0,
+            "cliche_count": 0,
+            "mean_token_ratio": 0.0,
+            "tir_share": 0.0,
+        }
+    anaphora_hits = 0
+    cliche_count = 0
+    ratios: list[float] = []
+    tir_count = 0
+    for r in records:
+        msgs = r.get("messages", [])
+        if check_verbalizer_quality(msgs, {"messages": msgs}) == "BannedCliche":
+            cliche_count += 1
+        for tidx, m in enumerate(msgs):
+            if tidx >= 2:
+                lo = m["content"].lower()
+                if any(pat in lo for pat in ANAPHORA_PHRASES) and not re.search(r"[0-9]|=|<c>", m["content"]):
+                    anaphora_hits += 1
+                    break
+        if any("<c>" in m.get("content", "") for m in msgs):
+            tir_count += 1
+        sk_id = r.get("skeleton_id")
+        if skeletons_by_id and sk_id in skeletons_by_id:
+            sk_tok = sum(approx_token_count(m["content"]) for m in skeletons_by_id[sk_id]["messages"])
+            vb_tok = sum(approx_token_count(m["content"]) for m in msgs)
+            ratios.append(vb_tok / max(1, sk_tok))
+    return {
+        "opening_4gram_diversity": opening_4gram_diversity(records),
+        "anaphora_rate": round(anaphora_hits / len(records), 4),
+        "cliche_count": cliche_count,
+        "mean_token_ratio": round(sum(ratios) / len(ratios), 4) if ratios else 1.0,
+        "tir_share": round(tir_count / len(records), 4),
+    }
+
+
 def build_verbalizer_prompt(
     skeleton: dict[str, Any],
     concept_card: str | None = None,
     retry_reason: str | None = None,
 ) -> tuple[str, str]:
     """Build cache-friendly `(system_prompt, user_prompt)` for delimited turn generation."""
+    specs = skeleton["turn_specs"]
+    has_tir = any(sp.get("require_tir") for sp in specs)
+    mix_natural = (not has_tir) and (int(skeleton.get("skeleton_id", 0)) % 10 < 3)
+    rule5 = (
+        "5. On every `solve` or `confirm` assistant turn, state exact_answer clearly either in a crisp natural concluding sentence or `Answer: EXACT_ANSWER` (mix naturally, no need to wrap every non-TIR answer in \\boxed{})."
+        if mix_natural
+        else "5. On every `solve` or `confirm` assistant turn, end cleanly with \\boxed{EXACT_ANSWER} matching exact_answer."
+    )
     system_prompt = (
         "You are a creative English STEM textbook author turning dry math/science outlines into "
         "natural, distinct, human teacher-student dialogues.\n"
         "STRICT RULES:\n"
         "1. COMPLETELY REWRITE every turn's wording in the assigned persona and tutor voice. NEVER copy the outline phrasing verbatim — vary openings, transitions, and sentence rhythm every time.\n"
         "2. Output ONLY delimited blocks matching the requested tags, e.g. [USER_1] ... [ASSISTANT_1] ... [USER_2] ... [ASSISTANT_2] ...\n"
-        "3. Keep dialogues crisp, clear, and concise (~100-350 words total across turns). Do NOT output JSON, markdown headers, or <think> tags.\n"
-        "4. Preserve EVERY number, algebraic symbol, SI unit, and balanced reaction accurately.\n"
-        "5. On every `solve` or `confirm` assistant turn, end cleanly with \\boxed{EXACT_ANSWER} matching exact_answer.\n"
+        "3. Keep dialogues crisp, clear, and concise (~100-350 words total, staying compact near outline length). Do NOT output JSON, markdown headers, or <think> tags.\n"
+        "4. Preserve EVERY number, algebraic symbol, SI unit, and balanced reaction accurately. For 0-KV self-containment on Turn 2+, ALWAYS restate numbers/equations explicitly instead of vague 'that result'/'the above'.\n"
+        f"{rule5}\n"
         "6. On every `socratic_hint` assistant turn, NEVER mention ANY forbidden leak value, number, equation, or \\boxed{}.\n"
         "7. On turns with require_tir=true, copy every <c>...</c><r>...</r> block VERBATIM and NEVER append ';' after </r>.\n"
-        "8. Banned clichés: never start with 'Great question', 'Sure', 'Certainly', 'Watch the sign', or 'Let\\'s break this down'."
+        "8. Banned clichés: NEVER start with Great question, Sure, Certainly, Of course, Absolutely, Watch the sign, Let us/Let's break this down, It has been a while, or Happy to help."
     )
 
     persona = str(skeleton.get("persona", "curious_freshman"))
@@ -187,7 +299,6 @@ def build_verbalizer_prompt(
         )
 
     lines.append("\nSemantic Blueprint (paraphrase ALL English phrasing freshly in the voices above):")
-    specs = skeleton["turn_specs"]
     msgs = skeleton["messages"]
     for idx, (msg, sp) in enumerate(zip(msgs, specs), start=1):
         role_upper = sp["role"].upper()
@@ -274,6 +385,10 @@ def verbalize_one_with_usage(
         msgs = parse_turn_blocks(raw, skeleton["turn_specs"])
         if msgs is None:
             retry_reason = "FormatError"
+            continue
+        qual_err = check_verbalizer_quality(msgs, skeleton)
+        if qual_err is not None:
+            retry_reason = qual_err
             continue
         rep = qedx.verify_dialogue(msgs, skeleton)
         if rep.get("verified"):
@@ -596,6 +711,8 @@ def main() -> None:
 
         spent_total += float(res["cost_usd"])
         acc_recs = res["accepted_records"]
+        sk_map = {int(s["skeleton_id"]): s for s in todo}
+        qc = compute_verbalizer_qc(acc_recs, sk_map)
         summary["levels"].append(
             {
                 "level": lv,
@@ -604,7 +721,11 @@ def main() -> None:
                 "accepted": res["accepted"],
                 "pass_rate": round(res["accepted"] / max(1, res["done"]), 4),
                 "dialogues_per_min": round(res["accepted"] / max(1e-6, res["elapsed_sec"] / 60.0), 1),
-                "opening_4gram_diversity": opening_4gram_diversity(acc_recs),
+                "opening_4gram_diversity": qc["opening_4gram_diversity"],
+                "anaphora_rate": qc["anaphora_rate"],
+                "cliche_count": qc["cliche_count"],
+                "mean_token_ratio": qc["mean_token_ratio"],
+                "tir_share": qc["tir_share"],
                 "cost_usd": round(res["cost_usd"], 5),
                 "usage": res["usage"],
                 "reject_reasons": res["rejects"],
