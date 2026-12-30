@@ -20,6 +20,10 @@ console.log(session.exec('<c>solve(e1 = 0, x)</c>'));
 console.log(session.exec('<c>balance_chem(MnO4^- + Fe^2+ + H^+ -> Mn^2+ + Fe^3+ + H2O)</c>'));
 // => "<r>MnO4^- + 5 Fe^2+ + 8 H^+ -> Mn^2+ + 5 Fe^3+ + 4 H2O</r>"
 
+// Graduate / PhD tensor curvature & exact cancellation
+console.log(session.exec('<c>ricci_2d(4, 4*sin(theta)^2, theta, phi)</c>'));
+// => "<r>1/2</r>"
+
 // Sign-aware RLVR verifier checks sqrt(x^2) != x
 const check = JSON.parse(wasm_equiv_detailed('sqrt(x^2)', 'x'));
 console.log(check.equivalent); // false`,
@@ -60,14 +64,19 @@ report = qedx.score_prm(
 )
 print(report["first_error_step"])  # -> 1 (AlgebraicMismatch)
 
-# 3. Closed-loop curriculum & strict family targeting
+# 3. Closed-loop curriculum & strict family targeting (76 active families, L0..L6)
 loop = RLVRCurriculumLoop()
 batch = loop.sample_hard_batch(
     count=64,
     seed=42,
     trace_mode="tir",
     families=["chem_balance_dense", "phys_modern_vec"],
-)`,
+)
+
+# 4. Optional Lean 4 RLVR bridge (fails closed with reward=0.0 if lean is absent)
+from qedx.lean_bridge import LeanVerifier
+lean = LeanVerifier()
+res = lean.verify("theorem t : 1 + 1 = 2", "theorem t : 1 + 1 = 2 := by rfl")`,
   },
   cli: {
     label: 'CLI (qedx-cli)',

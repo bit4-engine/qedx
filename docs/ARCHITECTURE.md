@@ -10,17 +10,17 @@ Directories use short names under `crates/`, while Cargo package names are prefi
 
 | Directory | Package | Environment | Role |
 | :--- | :--- | :--- | :--- |
-| `crates/tcb` | `qedx-tcb` | `#![no_std] + alloc` | Physically isolated, zero-dependency LCF-style proof certificate checker (polynomial, SOS, derivative/antiderivative, ideal cofactor, linear/eigenpair witnesses) |
-| `crates/core` | `qedx-core` | `#![no_std] + alloc` | SVO exact arithmetic, `Ball64` interval arithmetic, hash-consed arena AST, deterministic `Budget`, `Constraint`, `StepGraph`, rewrite auditor `ProofKernel`, multivar, transforms, PDE, Gröbner, complex/abstract alg |
+| `crates/tcb` | `qedx-tcb` | `#![no_std] + alloc` | Physically isolated, zero-dependency LCF-style proof certificate checker (`PolyIdentity`, `SosNonNeg`, `DerivativeCheck`, `AntiderivativeCheck`, `IdealMembership`, `LinearSystemWitness`, `EigenpairWitness`, `EquationalChain`, `ChainComplexExactness`, `LieJacobiCheck`) with DoS dimension caps |
+| `crates/core` | `qedx-core` | `#![no_std] + alloc` | SVO exact arithmetic, `Ball64` interval arithmetic, hash-consed arena AST, deterministic `Budget`, `Constraint`, `StepGraph`, rewrite auditor `ProofKernel`, multivar, transforms, PDE, Gröbner, complex/abstract alg, `tensor_gr`, `analysis_ito`, `qft_gr`, `research_chem` |
 | `crates/units` | `qedx-units` | `#![no_std] + alloc` | 7-component SI dimensional algebra `[M, L, T, I, Θ, N, J]`, exact rational affine conversions (`°C ↔ K ↔ °F`, `km/h ↔ m/s`), `Quantity` |
 | `crates/phys` | `qedx-phys` | `#![no_std] + alloc` | CODATA constants, multi-hop `FormulaGraph`, multi-path physics solvers, dimensional analysis & Buckingham Π proofs |
 | `crates/chem` | `qedx-chem` | `#![no_std] + alloc` | Static 118-element periodic table (`const`), molecular/ion parser, RREF/nullspace reaction & redox balancing, stoichiometry & equilibria |
 | `crates/parse` | `qedx-parse` | `#![no_std] + alloc` | Dual-mode parser (`Strict` TIR + `Lenient` fuzzy LaTeX) & multi-format emitters (`Plain`, `LaTeX`, `Json`, `ChatMl`) |
-| `crates/verify` | `qedx-verify` | `#![no_std] + alloc` | Microsecond `is_equiv` / `is_equiv_qty`, low-fuel E-Graph check, sign-aware Schwartz-Zippel point testing, 3-axis PRM scorer |
-| `crates/gen` | `qedx-gen` | `std + rayon` | Deterministic backward synthetic generator, Multi-Path, Backtrack, Tool-Error-Recovery, Counterexample/Unsolvable, Hard-Example Mining |
-| `crates/wasm` | `qedx-wasm` | `wasm32` | Live browser TIR runtime (`< 300 KiB` gzipped target with `wasm-opt -Oz`), feature flags `math`, `phys`, `chem` |
-| `crates/py` | `qedx-py` | `std` (PyO3) | Native Python bindings for RLVR/PRM loops and online adaptive curriculum |
-| `crates/cli` | `qedx-cli` | `std` | Local REPL/evaluator, unit converter, benchmarks, and differential fuzzing harness |
+| `crates/verify` | `qedx-verify` | `#![no_std] + alloc` | Microsecond `is_equiv` / `is_equiv_qty`, low-fuel E-Graph check, sign-aware Schwartz-Zippel point testing, TIR-native 3-axis PRM scorer with `STRICT_DOMAIN_VERBS` off-task guard |
+| `crates/gen` | `qedx-gen` | `std + rayon` | Deterministic backward synthetic generator (76 active families across `L0..L6`), Multi-Path, Backtrack, Tool-Error-Recovery, Counterexample/Unsolvable, didactic Socratic/WhatIf arcs, Hard-Example Mining |
+| `crates/wasm` | `qedx-wasm` | `wasm32` | Live browser TIR runtime (`~450 KiB` gzipped full Math + Units + Phys + Chem + PhD bundle under `wasm-release` + `wasm-opt -Oz`) |
+| `crates/py` | `qedx-py` | `std` (C-ABI / `ctypes`) | Native Python bindings, `RLVRCurriculumLoop`, `exam_v2` harness, `LeanVerifier` Lean 4 bridge (`lean_bridge.py`), and `build_hybrid_research_corpus.py` |
+| `crates/cli` | `qedx-cli` | `std` | Local REPL/evaluator, top-level semicolon-aware TIR runner, unit converter, didactic exporter, benchmarks, and differential fuzzing harness |
 
 **Dependency DAG:** Both `qedx-tcb` and `qedx-core` have zero external crate dependencies and share no code between each other. `qedx-units`, `qedx-phys`, `qedx-chem`, `qedx-parse`, `qedx-verify` form an acyclic DAG on top (`qedx-verify` uses `qedx-tcb` as its independent proof gate).
 
@@ -68,5 +68,6 @@ Directories use short names under `crates/`, while Cargo package names are prefi
 - **Dual-Mode Parser (`qedx-parse`)**:
   - `Strict`: Deterministic unambiguous grammar for live `<c>...</c>` TIR tool calls.
   - `Lenient`: Accepts implicit multiplication (`2x`, `3(x+1)`), LaTeX commands (`\frac12`, `\frac{a}{b}`, `\sqrt{x}`, `\sqrt x`, `\pi`, `\cdot`, `\times`, `\left(`, `\right)`), and unwraps `\boxed{...}`.
-- **RLVR & PRM (`qedx-verify`)** *(Faz 2+)*: Canonical + low-fuel E-Graph + sign-aware Schwartz-Zippel equivalence (`is_equiv`, `is_equiv_qty`) plus 3-axis Process Reward (`soundness`, `progress`, `bridgeability`).
-- **Synthetic Factory (`qedx-gen`)** *(Faz 2+)*: Seeded Rayon backward synthesis, Multi-Path, Backtrack, Tool-Error-Recovery, Counterexample/Unsolvable, gated by `ProofKernel` before emission.
+- **RLVR & PRM (`qedx-verify`)**: Canonical + low-fuel E-Graph + sign-aware Schwartz-Zippel equivalence (`is_equiv`, `is_equiv_qty`) plus TIR-native 3-axis Process Reward (`soundness`, `progress`, `bridgeability`) and `STRICT_DOMAIN_VERBS` domain-keyword enforcement so specialized STEM/PhD tool calls cannot hijack unrelated problems (`OffTask = 0.0`).
+- **Synthetic Factory (`qedx-gen`)**: Seeded Rayon backward synthesis across 76 active families (`L0..L6`), Multi-Path, Backtrack, Tool-Error-Recovery, Counterexample/Unsolvable, and didactic Socratic/WhatIf dialogues gated by `ProofKernel` before emission.
+- **Lean 4 RLVR Bridge & Hybrid Research Corpus (`crates/py`)**: `lean_bridge.py` (`LeanVerifier`) strips nested comments/strings safely, blocks proof-bypassing tokens (`sorry`, `admit`, `axiom`, `native_decide`, `unsafe`, `extern`, `#eval`, etc.), enforces single-theorem header matching, and safely returns `unavailable` (`reward=0.0`) when `lean` is absent. `build_hybrid_research_corpus.py` blends verified `qedx` traces with Lean 4 items, audited by `exam_v2` (oracle `76/76` families at `1.0 / 1.0 / 1.0`).

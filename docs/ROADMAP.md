@@ -15,7 +15,7 @@
 ## Phase 2 (`v0.1c`) — Verification, Synthetic Factory, WASM & Python
 - [x] **`qedx-verify`**: `is_equiv`, `is_equiv_qty` (sig-fig & tolerance), bounded expansion, sign-aware Schwartz-Zippel, 3-axis PRM (`soundness`, `progress`, `bridgeability`)
 - [x] **`qedx-gen`**: Rayon deterministic backward generator, Multi-Path, Backtrack, Tool-Error-Recovery, Counterexample/Unsolvable, ChatML & JSONL exporters + Hard-Example Mining
-- [x] **`qedx-wasm`**: `wasm-bindgen` stateful `<c>...</c>` TIR engine (`< 300 KiB` gzipped under `--profile wasm-release`)
+- [x] **`qedx-wasm`**: `wasm-bindgen` stateful `<c>...</c>` TIR engine (`< 300 KiB` gzipped initial v0.1c target; expanded to `~450 KiB` gzipped with full PhD/TCB engines under `--profile wasm-release`)
 - [x] **`qedx-py`**: C-ABI native bridge + Python `qedx` package for `sft_rlvr_6l.py` (with `pyproject.toml`)
 
 ## Phase 3 (`v0.2`) — Algebra, Proofs & Intermediate STEM
@@ -36,3 +36,9 @@
 - [x] **Pure Math Graduate Core**: Reduced monic Gröbner bases & cofactor-certified ideal membership (`groebner_basis`, `ideal_membership_cert`), Cauchy residues & contour integrals (`residue_at_pole`, `contour_integral_real_axis`, `laurent_series`), finite fields $\mathbb{F}_p[x]$ & Sylow counts & Jordan Normal Form (`FpPoly`, `Permutation`, `sylow_counts`, `jordan_normal_form`), asymptotics & series convergence tests (`asymptotic_inf`, `series_convergence`)
 - [x] **Theoretical Physics & Quantum/Physical Chemistry**: Symbolic `euler_lagrange`, Legendre `legendre_hamiltonian`, `poisson_bracket`, Pauli spin algebra (`ComplexMat2`), Minkowski inner products, canonical partition function $Z(\beta)$ (`canonical_partition_discrete`), Hückel MO (`huckel_mo`), exact GOT point-group reductions (`point_group_reduce` for $C_{2v}, C_{3v}, D_{2h}, D_{3h}, T_d, O_h$), Eyring transition-state kinetics (`eyring_rate_ball`)
 - [x] **Proof-Carrying PRM & Tier 6–8 `grad` Curriculum**: Strategy-agnostic `score_proof_chain_tcb`, 26 stateless graduate/TCB/Ball TIR verbs, and 5 verified graduate families (`grad_multivar_vec`, `grad_transforms_pde`, `grad_pure_math`, `grad_phys_theoretical`, `grad_chem_quantum`) targetable via `curriculum="grad"` and `families=[...]`
+
+## Phase 6 — 76-Family Research STEM, Lean 4 Bridge & 3-Round Adversarial Hardening
+- [x] **65 → 70 → 76 Active Families (`L0..L6`)**: Added geometry/stochastic/rotational/Maxwell/organic engines (65), 12 STEM TIR verbs + Socratic/WhatIf arcs (70), and PhD research engines `tensor_gr.rs`, `analysis_ito.rs`, `qft_gr.rs`, `research_chem.rs` (`phd_research.rs`, 76 families)
+- [x] **New `qedx-tcb` Proof Certificates**: Added `ChainComplexExactness` (homology $d_1 d_2 = 0$, dimension-capped `<= 128`) and `LieJacobiCheck` (structure constants antisymmetry + Jacobi identity, `n <= 16`)
+- [x] **Lean 4 RLVR Bridge & Hybrid Corpus Pipeline**: Added `crates/py/python/qedx/lean_bridge.py` (`LeanVerifier` with depth-counting comment/string lexer, strict forbidden-token filter, single-theorem header check, safe `unavailable` fallback when `lean` is absent) and `build_hybrid_research_corpus.py`, verified with `exam_v2` oracle **76/76 families (`1.0 / 1.0 / 1.0`)**
+- [x] **3-Round Adversarial Hardening Audit**: Exact `ricci_2d` sphere cancellation (`1/2`, `2/r^2`), DoS caps in `discrete_la.rs` (`MAX_GRAPH_NODES = 4096`, `MAX_GRAPH_EDGES = 65_536`) and `qedx-tcb`, interior-pole guard in `l2_inner_product_poly`, `STRICT_DOMAIN_VERBS` off-task guard in `qedx-verify` PRM, top-level semicolon splitting in `qedx-cli tir`, RLVR answer normalization (`0` oracle fails across 76×2×4 rollouts), and `dup8 < 0.01` across seeds in `didactic.rs`

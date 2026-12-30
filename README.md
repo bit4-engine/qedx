@@ -6,21 +6,21 @@
 
 **Exact STEM Computation, Proof-Carrying StepGraphs, and Microsecond RLVR/PRM Verification.**
 
-Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV browser inference, `qedx` replaces floating-point drift and slow Python CAS bottlenecks with a deterministic, fuel-bounded Rust engine across **Mathematics, Physics, and Chemistry**, compiling down to a **~210 KiB gzipped WebAssembly** sandbox (`< 300 KiB` budget).
+Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV browser inference, `qedx` replaces floating-point drift and slow Python CAS bottlenecks with a deterministic, fuel-bounded Rust engine across **Mathematics, Physics, and Chemistry** (**76 active families** across `L0..L6` from arithmetic to graduate/PhD research STEM), compiling down to a **~450 KiB gzipped WebAssembly** sandbox.
 
 ---
 
 ## Core Guarantees
 
-- **Zero Floating-Point Drift:** Arbitrary-precision SVO `BigInt` / `BigRational` (`ExactInt`, `ExactRat`) and exact algebraic radicals/constants ($\sqrt{n}, \pi, e, i$) ensure `0.1 + 0.2 = 3/10`.
-- **Fuel-Bounded `#![no_std]` Arena AST:** Hash-consed `ExprArena` with deterministic `Budget` limits prevents runaway polynomial blowups and guarantees total memory safety (`#![forbid(unsafe_code)]` across all core and domain crates).
-- **Proof-Carrying `StepGraph` + `ProofKernel`:** Every algebraic rewrite records its `RuleId`, side-conditions (`ConstraintSet`), cost, and multi-tier verbosity (`Compact`, `Standard`, `Pedagogic`), independently validated by `verify_graph`.
-- **Anti-Reward-Hacking RLVR & 3-Axis PRM (`qedx-verify`):** Sign-aware Schwartz–Zippel + bounded symbolic equivalence rejects false domain collapses (e.g., $\sqrt{x^2} \not\equiv x$), while `score_math_steps` pinpoints the exact `first_error_step` across reasoning chains.
-- **Zero-Poisoning Synthetic Data Factory (`qedx-gen`):** Deterministic `(seed, shard_id)` Rayon backward generator emitting Multi-Path solutions, deliberate Backtrack self-corrections, TIR tool-error recovery traces, and formal proofs/refutations in ChatML and JSONL.
-- **Full STEM Coverage:**
-  - **Mathematics:** Number theory (CRT, Diophantine, Miller–Rabin/Pollard-rho), exact RREF linear algebra & 1–3×3 eigenvalues, degree 1–3 Multi-Path equation/inequality solving, factoring over $\mathbb{Q}$, symbolic calculus (differentiation, elementary/u-sub/by-parts integration, limits + L'Hôpital, Taylor series), propositional logic, SOS non-negativity certificates, and sum induction.
-  - **Physics (`qedx-units`, `qedx-phys`):** 7D SI `DimVec([i8; 7])` dimensional proofs, affine temperature scales (`°C`/`°F`/`K`), CODATA constants, Multi-Path `FormulaGraph` with physical domain pruning, thermodynamics/optics/fluids/EM, and symbolic RC/RLC/SHO ODEs.
-  - **Chemistry (`qedx-chem`):** 118-element periodic table, hydrate/ion parsing, RREF reaction & half-cell redox balancing with independent conservation verification, limiting-reagent stoichiometry, weak-acid/buffer/Ksp equilibria, and Hess's Law / Gibbs / Nernst / kinetics.
+- **Zero Floating-Point Drift & `Ball64` Enclosures:** Arbitrary-precision SVO `BigInt` / `BigRational` (`ExactInt`, `ExactRat`) and exact algebraic radicals/constants ($\sqrt{n}, \pi, e, i$) ensure `0.1 + 0.2 = 3/10`, paired with outward-ULP `Ball64` interval arithmetic (`mid ± rad`) for transcendentals.
+- **Fuel-Bounded `#![no_std]` Arena AST:** Hash-consed `ExprArena` with deterministic `Budget` limits prevents runaway polynomial blowups and guarantees total memory safety (`#![forbid(unsafe_code)]` across core, TCB, and domain crates).
+- **Isolated LCF TCB (`qedx-tcb`) + `StepGraph` / `ProofKernel`:** Every algebraic rewrite records its `RuleId`, side-conditions (`ConstraintSet`), cost, and multi-tier verbosity (`Compact`, `Standard`, `Pedagogic`), audited by `verify_graph`, while zero-dependency `qedx-tcb` independently checks proof certificates (`PolyIdentity`, `SosNonNeg`, `DerivativeCheck`, `AntiderivativeCheck`, `IdealMembership`, `LinearSystemWitness`, `EigenpairWitness`, `EquationalChain`, `ChainComplexExactness`, `LieJacobiCheck`).
+- **Anti-Reward-Hacking RLVR & TIR-Native PRM (`qedx-verify`):** Sign-aware Schwartz–Zippel + bounded symbolic equivalence rejects false domain collapses (e.g., $\sqrt{x^2} \not\equiv x$), while `score_math_steps_grounded` and `STRICT_DOMAIN_VERBS` guard `<c>...</c><r>...</r>` TIR scoring against off-task hijacks (`OffTask = 0.0`, wrong-final cap `<= 0.02`) and pinpoint `first_error_step`.
+- **Zero-Poisoning Synthetic Data Factory (`qedx-gen`) & Lean 4 Bridge:** Deterministic `(seed, shard_id)` Rayon backward generator across **76 active families (`L0..L6`)** emitting Multi-Path solutions, Backtrack self-corrections, clean single-call TIR traces, Socratic/WhatIf dialogues, and formal proofs/refutations in ChatML and JSONL—with `exam_v2` oracle **76/76 (`1.0 / 1.0 / 1.0`)** and an optional `LeanVerifier` RLVR bridge (`crates/py/python/qedx/lean_bridge.py`).
+- **Full STEM & Graduate Coverage (`L0..L6`):**
+  - **Mathematics:** Number theory (CRT, Diophantine, Miller–Rabin/Pollard-rho), exact RREF linear algebra & eigenvalues/JNF, degree 1–3 solving, factoring over $\mathbb{Q}$, symbolic calculus, Gröbner bases, Cauchy residues, $\mathbb{F}_p[x]$ & Sylow counts, propositional logic, SOS/induction proofs, **Itô calculus / $L^2$ inner products / Betti homology (`analysis_ito`)**, and **2D Ricci/Christoffel tensors (`tensor_gr`)**.
+  - **Physics (`qedx-units`, `qedx-phys`):** 7D SI `DimVec([i8; 7])` dimensional proofs, affine temperature scales (`°C`/`°F`/`K`), CODATA constants, Multi-Path `FormulaGraph`, thermodynamics/optics/fluids/EM, symbolic RC/RLC/SHO ODEs, Euler–Lagrange/Hamiltonian/Poisson brackets, and **QFT Dirac traces / Lorentz boosts / GR metrics (`qft_gr`)**.
+  - **Chemistry (`qedx-chem`, `research_chem`):** 118-element periodic table, hydrate/ion parsing, RREF reaction & half-cell redox balancing, stoichiometry, weak-acid/buffer/Ksp equilibria, Hess's Law / Gibbs / Nernst / kinetics, Hückel MO, point-group reductions, Eyring rates, and **organometallic 18-electron / pericyclic Woodward–Hoffmann rules**.
 
 ---
 
@@ -28,16 +28,17 @@ Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV br
 
 | Crate | Path | `no_std` | `unsafe` | Role |
 | :--- | :--- | :---: | :---: | :--- |
-| `qedx-core` | [`crates/core`](crates/core) | yes | `forbid` | Exact arithmetic, Arena AST, `Budget`, `StepGraph`, `ProofKernel`, algebra, calculus, proofs |
+| `qedx-tcb` | [`crates/tcb`](crates/tcb) | yes | `forbid` | Isolated zero-dependency LCF certificate checker (incl. `ChainComplexExactness`, `LieJacobiCheck`) |
+| `qedx-core` | [`crates/core`](crates/core) | yes | `forbid` | Exact arithmetic, `Ball64`, Arena AST, `StepGraph`, `ProofKernel`, calculus, `tensor_gr`, `analysis_ito`, `qft_gr`, `research_chem` |
 | `qedx-units` | [`crates/units`](crates/units) | yes | `forbid` | 7D SI dimensional vectors, exact unit conversions, affine temperatures |
 | `qedx-chem` | [`crates/chem`](crates/chem) | yes | `forbid` | Periodic table, RREF reaction/redox balancer, stoichiometry, equilibrium, thermochem |
 | `qedx-phys` | [`crates/phys`](crates/phys) | yes | `forbid` | CODATA constants, dimensional proofs, `FormulaGraph`, RC/RLC/SHO ODEs |
 | `qedx-parse` | [`crates/parse`](crates/parse) | yes | `forbid` | Strict & lenient LaTeX/ASCII parser (`\boxed{}`, `\frac`, implicit mul) & renderers |
-| `qedx-verify` | [`crates/verify`](crates/verify) | yes | `forbid` | RLVR equivalence (`is_equiv_str`, `is_equiv_qty_str`) & 3-axis PRM scorer |
-| `qedx-gen` | [`crates/gen`](crates/gen) | std | `forbid` | Deterministic Rayon backward synthetic trace factory + hard-example mining |
-| `qedx-wasm` | [`crates/wasm`](crates/wasm) | std | `allow` (FFI) | Stateful `<c>...</c>` TIR sandbox + Physics/ODE/Chem-Eq Workbench API (~210 KiB gzipped) |
-| `qedx-py` | [`crates/py`](crates/py) | std | `allow` (FFI) | C-ABI + Python `ctypes` bindings & `RLVRCurriculumLoop` |
-| `qedx-cli` | [`crates/cli`](crates/cli) | std | `forbid` | Unified developer & dataset generation CLI |
+| `qedx-verify` | [`crates/verify`](crates/verify) | yes | `forbid` | RLVR equivalence (`is_equiv_str`, `is_equiv_qty_str`) & TIR-native 3-axis PRM (`STRICT_DOMAIN_VERBS`) |
+| `qedx-gen` | [`crates/gen`](crates/gen) | std | `forbid` | Deterministic Rayon backward synthetic factory (76 active families `L0..L6`) + hard-example mining |
+| `qedx-wasm` | [`crates/wasm`](crates/wasm) | std | `allow` (FFI) | Stateful `<c>...</c>` TIR sandbox + Physics/ODE/Chem/PhD Workbench API (~450 KiB gzipped) |
+| `qedx-py` | [`crates/py`](crates/py) | std | `allow` (FFI) | C-ABI + Python `ctypes` bindings, `RLVRCurriculumLoop`, and `LeanVerifier` bridge |
+| `qedx-cli` | [`crates/cli`](crates/cli) | std | `forbid` | Unified developer, benchmark, didactic, and dataset generation CLI |
 
 Further details:
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
@@ -61,8 +62,9 @@ cargo run -p qedx-cli -- integrate "2*x*exp(x^2)" x
 cargo run -p qedx-cli -- prove sos "x^4 - 2*x^2 + 2"
 cargo run -p qedx-cli -- balance "MnO4^- + Fe^2+ + H^+ -> Mn^2+ + Fe^3+ + H2O"
 cargo run -p qedx-cli -- tir "e1 = 3*x^2 - 7*x + 2; solve(e1 = 0, x)"
+cargo run -p qedx-cli -- tir "ricci_2d(4, 4*sin(theta)^2, theta, phi)"
 
-# Generate deterministic verified synthetic traces
+# Generate deterministic verified synthetic traces (76 families across L0..L6)
 cargo run -p qedx-cli -- gen --count 1000 --seed 2026 --domain mixed --format chatml
 ```
 

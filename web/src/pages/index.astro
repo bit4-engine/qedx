@@ -12,17 +12,17 @@ const wasmGzKib = (gzipSync(wasmBytes).length / 1024).toFixed(1);
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 const crates = [
-  { name: 'qedx-tcb', path: 'crates/tcb', noStd: true, unsafeMode: 'forbid', role: 'Physically isolated, zero-dependency LCF certificate checker (PolyIdentity, SOS, Derivative/Antiderivative, IdealMembership, Eigenpair)' },
-  { name: 'qedx-core', path: 'crates/core', noStd: true, unsafeMode: 'forbid', role: 'SVO BigInt/BigRational, Ball64 interval arithmetic, arena AST, StepGraph, multivar/PDE/Laplace, Gröbner, complex/abstract algebra' },
+  { name: 'qedx-tcb', path: 'crates/tcb', noStd: true, unsafeMode: 'forbid', role: 'Physically isolated, zero-dependency LCF certificate checker (PolyIdentity, SOS, Derivative/Antiderivative, IdealMembership, Eigenpair, ChainComplexExactness, LieJacobiCheck)' },
+  { name: 'qedx-core', path: 'crates/core', noStd: true, unsafeMode: 'forbid', role: 'SVO BigInt/BigRational, Ball64 interval arithmetic, arena AST, StepGraph, multivar/PDE/Laplace, Gröbner, tensor_gr, analysis_ito, qft_gr, research_chem' },
   { name: 'qedx-units', path: 'crates/units', noStd: true, unsafeMode: 'forbid', role: '7D SI DimVec algebra, exact unit conversions, affine temperature scales (°C/°F/K)' },
   { name: 'qedx-chem', path: 'crates/chem', noStd: true, unsafeMode: 'forbid', role: '118-element periodic table, RREF redox balancing, stoichiometry, pH/buffer/Ksp, Hess/Gibbs/Nernst' },
   { name: 'qedx-phys', path: 'crates/phys', noStd: true, unsafeMode: 'forbid', role: 'CODATA constants, dimensional consistency proofs, Multi-Path FormulaGraph, RLC/RC/SHO ODEs' },
   { name: 'qedx-parse', path: 'crates/parse', noStd: true, unsafeMode: 'forbid', role: 'Strict & Lenient LaTeX/ASCII parser (\\boxed{}, \\frac, implicit mul) + Plain/LaTeX/JSON/ChatML formatters' },
-  { name: 'qedx-verify', path: 'crates/verify', noStd: true, unsafeMode: 'forbid', role: 'Anti-reward-hacking equivalence (is_equiv_str) + 3-axis Process Reward Verifier (PRM)' },
-  { name: 'qedx-gen', path: 'crates/gen', noStd: false, unsafeMode: 'forbid', role: 'Rayon parallel backward generator (seed + shard_id) with 0%-poisoned verification gate' },
+  { name: 'qedx-verify', path: 'crates/verify', noStd: true, unsafeMode: 'forbid', role: 'Anti-reward-hacking equivalence (is_equiv_str) + TIR-native 3-axis PRM with STRICT_DOMAIN_VERBS off-task guard' },
+  { name: 'qedx-gen', path: 'crates/gen', noStd: false, unsafeMode: 'forbid', role: 'Rayon parallel backward generator (76 active families L0..L6, seed + shard_id) with 0%-poisoned verification gate' },
   { name: 'qedx-wasm', path: 'crates/wasm', noStd: false, unsafeMode: 'allow (FFI)', role: `wasm-bindgen stateful <c>...</c> TIR sandbox + Workbench JSON API (${wasmGzKib} KiB gzipped)` },
-  { name: 'qedx-py', path: 'crates/py', noStd: false, unsafeMode: 'allow (FFI)', role: 'C-ABI + Python ctypes wrapper & RLVRCurriculumLoop closed-loop training bridge' },
-  { name: 'qedx-cli', path: 'crates/cli', noStd: false, unsafeMode: 'forbid', role: 'Unified developer & batch CLI for evaluation, proof checking, TIR sessions, and dataset export' },
+  { name: 'qedx-py', path: 'crates/py', noStd: false, unsafeMode: 'allow (FFI)', role: 'C-ABI + Python ctypes wrapper, RLVRCurriculumLoop, exam_v2 harness, and LeanVerifier Lean 4 RLVR bridge' },
+  { name: 'qedx-cli', path: 'crates/cli', noStd: false, unsafeMode: 'forbid', role: 'Unified developer & batch CLI for evaluation, proof checking, semicolon-safe TIR sessions, and dataset export' },
 ];
 
 const bibtex = `@software{bit4_qedx_2026,
@@ -170,7 +170,7 @@ const bibtex = `@software{bit4_qedx_2026,
           Abstract
         </div>
         <p class="text-sm sm:text-[15px] leading-relaxed text-[var(--ink)]">
-          Small quantized language models such as 232&nbsp;MB Bit4 struggle with multi-step arithmetic drift, sign-ambiguity traps (<code class="font-mono-code text-xs">sqrt(x^2)</code> vs <code class="font-mono-code text-xs">x</code>), unverified algebraic rewrites, and Python/SymPy latency during RLVR/PRM rollouts. <code class="font-mono-code text-xs">qedx</code> solves all three stages—<em>synthetic trace generation</em>, <em>microsecond reward verification</em>, and <em>single-call Tool-Integrated Reasoning (TIR)</em>—inside one 11-crate Rust workspace. Every algebraic rewrite records a structured <code class="font-mono-code text-xs">StepGraph</code> (<code class="font-mono-code text-xs">Compact</code>, <code class="font-mono-code text-xs">Standard</code>, <code class="font-mono-code text-xs">Pedagogic</code>) and is re-audited rule-by-rule by the co-located <code class="font-mono-code text-xs">ProofKernel</code> rewrite auditor before reaching datasets or inference streams.
+          Small quantized language models such as 232&nbsp;MB Bit4 struggle with multi-step arithmetic drift, sign-ambiguity traps (<code class="font-mono-code text-xs">sqrt(x^2)</code> vs <code class="font-mono-code text-xs">x</code>), unverified algebraic rewrites, and Python/SymPy latency during RLVR/PRM rollouts. <code class="font-mono-code text-xs">qedx</code> solves all three stages—<em>synthetic trace generation</em> (<strong>76 active families</strong> across <code class="font-mono-code text-xs">L0..L6</code> up to graduate/PhD research STEM), <em>microsecond reward verification</em> (including an optional <code class="font-mono-code text-xs">LeanVerifier</code> Lean&nbsp;4 RLVR bridge), and <em>single-call Tool-Integrated Reasoning (TIR)</em>—inside one 11-crate Rust workspace. Every algebraic rewrite records a structured <code class="font-mono-code text-xs">StepGraph</code> (<code class="font-mono-code text-xs">Compact</code>, <code class="font-mono-code text-xs">Standard</code>, <code class="font-mono-code text-xs">Pedagogic</code>) and is re-audited rule-by-rule by the co-located <code class="font-mono-code text-xs">ProofKernel</code> rewrite auditor before reaching datasets or inference streams.
         </p>
       </div>
     </section>
@@ -468,7 +468,10 @@ const bibtex = `@software{bit4_qedx_2026,
                 <strong class="text-[var(--amber)]">Observed v0.7.0 &rarr; v0.7.1 Bottlenecks:</strong> Prior <code class="font-mono-code">mean_prm == 0.0</code> on short TIR traces, <code class="font-mono-code">&lt;/r&gt;;</code> repetition loops on 1.58-bit decoding, and 4 weakest families (<code class="font-mono-code">phys_modern_vec</code>, <code class="font-mono-code">chem_balance_dense</code>, <code class="font-mono-code">diff_dense</code>, <code class="font-mono-code">adv_tir_recovery</code>) motivated TIR-native PRM (<code class="font-mono-code">&lt;= 0.02</code> wrong-final cap), clean <code class="font-mono-code">&lt;/r&gt;\n\boxed&#123;&#125;</code> endings, single-call <code class="font-mono-code">balance_chem</code>/<code class="font-mono-code">lorentz</code>/<code class="font-mono-code">rotation</code>, <code class="font-mono-code">families=[...]</code>, and <code class="font-mono-code">&lt;= 25w</code> TIR coaching.
               </li>
               <li>
-                <strong class="text-[var(--cobalt)]">Planned / In Progress:</strong> Controlled OOD STEM ablation on <code class="font-mono-code">v0.7.1</code> comparing plain RLVR vs. TIR-native PRM + targeted <code class="font-mono-code">families=[...]</code> + Mastery Etüt distillation.
+                <strong class="text-[var(--emerald)]">Observed <code class="font-mono-code">exam_v2</code> Oracle (76 Families, L0..L6):</strong> Across all 76 active STEM &amp; PhD families (<code class="font-mono-code">tensor_gr</code>, <code class="font-mono-code">analysis_ito</code>, <code class="font-mono-code">qft_gr</code>, <code class="font-mono-code">research_chem</code>, plus core K–12/undergrad/grad), the oracle baseline scores <strong class="font-mono-code text-[var(--ink)]">1.0 / 1.0 / 1.0</strong> (non-TIR / TIR / multi-turn) with <strong class="font-mono-code text-[var(--ink)]">0.0</strong> Socratic leak rate and <strong class="font-mono-code text-[var(--ink)]">0</strong> oracle failures across 76&times;2&times;4 <code class="font-mono-code">RLVRCurriculumLoop</code> rollouts.
+              </li>
+              <li>
+                <strong class="text-[var(--cobalt)]">Planned / In Progress:</strong> Controlled OOD STEM ablation on <code class="font-mono-code">v0.8.5</code> comparing plain RLVR vs. TIR-native PRM + targeted <code class="font-mono-code">families=[...]</code> + hybrid <code class="font-mono-code">qedx</code>/Lean&nbsp;4 curriculum.
               </li>
             </ul>
           </div>
