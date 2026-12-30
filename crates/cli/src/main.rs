@@ -1092,6 +1092,34 @@ fn run_filter(args: &[String]) {
     }
 }
 
+fn split_top_level_semicolons(script: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut paren: i32 = 0;
+    let mut bracket: i32 = 0;
+    let mut start = 0usize;
+    for (idx, ch) in script.char_indices() {
+        match ch {
+            '(' => paren += 1,
+            ')' => paren = (paren - 1).max(0),
+            '[' => bracket += 1,
+            ']' => bracket = (bracket - 1).max(0),
+            ';' if paren == 0 && bracket == 0 => {
+                let seg = script[start..idx].trim();
+                if !seg.is_empty() {
+                    out.push(seg);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = script[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
 fn run_tir(args: &[String]) {
     if args.is_empty() {
         eprintln!("Usage: qedx-cli tir \"<cmd1>; <cmd2>\"");
@@ -1099,7 +1127,7 @@ fn run_tir(args: &[String]) {
     }
     let script = args.join(" ");
     let mut session = TirSession::new();
-    for cmd in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+    for cmd in split_top_level_semicolons(&script) {
         let out = session.exec(cmd);
         println!("<c>{cmd}</c> -> {out}");
     }

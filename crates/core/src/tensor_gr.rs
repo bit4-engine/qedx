@@ -7,7 +7,7 @@ use crate::calculus::diff;
 use crate::error::{QedxError, QedxResult};
 use crate::identities::simplify_identities;
 use crate::num::{ExactInt, ExactRat};
-use crate::simplify::simplify;
+use crate::simplify::{expand_expr, simplify};
 use crate::ExprArena;
 
 fn is_zero_node(arena: &ExprArena, id: ExprId) -> bool {
@@ -115,12 +115,57 @@ pub fn ricci_scalar_2d_diagonal(
     let t5 = arena.neg(neg_t5, budget)?;
 
     let num = arena.add(vec![t1, t2, t3, t4, t5], budget)?;
+    let num_exp = expand_expr(arena, num, budget)?;
+    let num_s = simplify(arena, num_exp, budget)?.final_expr;
+    let num_id = simplify_identities(arena, num_s, budget)
+        .map(|g| g.final_expr)
+        .unwrap_or(num_s);
+    let num_id_exp = expand_expr(arena, num_id, budget)?;
+    let num_fin = simplify(arena, num_id_exp, budget)?.final_expr;
+
     let den = arena.mul(vec![two, a, a, b, b], budget)?;
-    let raw = arena.div(num, den, budget)?;
+    let den_exp = expand_expr(arena, den, budget)?;
+    let den_s = simplify(arena, den_exp, budget)?.final_expr;
+
+    // Fast exact cancellation when metric is a constant 2-sphere: g00 = C, g11 = C*sin(u)^2 -> R = 2/C
+    if diff(arena, a, u, budget).is_ok_and(|d| is_zero_node(arena, d))
+        && diff(arena, a, v, budget).is_ok_and(|d| is_zero_node(arena, d))
+        && diff(arena, b, v, budget).is_ok_and(|d| is_zero_node(arena, d))
+        && let Ok(probe_ratio) = try_sphere_ricci_const(arena, a, b, u, budget)
+    {
+        return Ok(probe_ratio);
+    }
+
+    let raw = arena.div(num_fin, den_s, budget)?;
     let simp = simplify(arena, raw, budget)?.final_expr;
     Ok(simplify_identities(arena, simp, budget)
         .map(|g| g.final_expr)
         .unwrap_or(simp))
+}
+
+/// Checks if `g11 == g00 * sin(u)^2` (with `g00` independent of `u, v`) and returns exact `2 / g00`.
+fn try_sphere_ricci_const(
+    arena: &mut ExprArena,
+    a: ExprId,
+    b: ExprId,
+    u: SymId,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    let u_e = arena.sym_var(u, budget)?;
+    let sin_u = arena.unary(crate::ast::UnaryOp::Sin, u_e, budget)?;
+    let expected_b = arena.mul(vec![a, sin_u, sin_u], budget)?;
+    let diff_b = arena.sub(b, expected_b, budget)?;
+    let diff_exp = expand_expr(arena, diff_b, budget)?;
+    let diff_s = simplify(arena, diff_exp, budget)?.final_expr;
+    let diff_id = simplify_identities(arena, diff_s, budget)
+        .map(|g| g.final_expr)
+        .unwrap_or(diff_s);
+    if is_zero_node(arena, diff_id) {
+        let two = arena.int(2, budget)?;
+        let res = arena.div(two, a, budget)?;
+        return Ok(simplify(arena, res, budget)?.final_expr);
+    }
+    Err(QedxError::InvalidExpression("not a constant 2-sphere metric"))
 }
 
 /// 3D real Lie algebras supported by the exact bracket and Killing form engine.
@@ -250,10 +295,15 @@ mod tests {
         let gamma = christoffel_diagonal(&mut arena, &metric, &mut b).unwrap();
         assert_eq!(gamma.len(), 2);
 
-        // Evaluate Ricci scalar numerically on 2-sphere at r=2, theta=1 -> should be 2/4 = 0.5
+        // Evaluate Ricci scalar on 2-sphere: must simplify cleanly to exact 2/r^2 and 1/2 at r=2
         let ric_s2 = ricci_scalar_2d_diagonal(&mut arena, [th, ph], r2, g11, &mut b).unwrap();
         let val_s2 = crate::numeric::eval_expr_f64(&arena, ric_s2, &[(r, 2.0), (th, 1.0), (ph, 0.3)]).unwrap();
         assert!((val_s2 - 0.5).abs() < 1e-6, "2-sphere Ricci scalar got {val_s2}");
+        let four = arena.int(4, &mut b).unwrap();
+        let g11_4 = arena.mul(vec![four, sin2], &mut b).unwrap();
+        let ric_s2_num = ricci_scalar_2d_diagonal(&mut arena, [th, ph], four, g11_4, &mut b).unwrap();
+        let half = ExactRat::new(ExactInt::from_i64(1), ExactInt::from_i64(2), &mut b).unwrap();
+        assert_eq!(arena.node(ric_s2_num), &ExprNode::Rat(half));
 
         // Poincare half-plane ds^2 = (dx^2 + dy^2)/y^2 -> R = -2
         let x = arena.intern_sym("x");

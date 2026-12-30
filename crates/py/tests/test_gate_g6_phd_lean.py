@@ -61,6 +61,11 @@ def test_lean4_rlvr_antihack_and_runner() -> None:
         f"axiom helper : True\n{hdr} := Nat.add_comm a b",
         f"{hdr} := by native_decide",
         "theorem add_comm_nat (a b : Nat) : a = a := rfl",
+        f"opaque magic : True\n{hdr} := Nat.add_comm a b",
+        f"@[extern \"c_fake\"] constant magic : True\n{hdr} := Nat.add_comm a b",
+        f"{hdr} := by exact?",
+        f"local instance : Inhabited Empty := ⟨arbitrary⟩\n{hdr} := Nat.add_comm a b",
+        f"theorem decoy : True := trivial\n{hdr} := Nat.add_comm a b",
     ]:
         rep = always_ok.verify(hdr, bad_proof)
         assert not rep.verified and rep.reward == 0.0, (bad_proof, rep)

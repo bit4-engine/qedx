@@ -13,6 +13,23 @@ fn is_zero_node(arena: &ExprArena, id: ExprId) -> bool {
     matches!(arena.node(id), ExprNode::Rat(r) if r.is_zero())
 }
 
+fn has_only_var_or_const(arena: &ExprArena, id: ExprId, var: SymId) -> bool {
+    match arena.node(id) {
+        ExprNode::Rat(_) => true,
+        ExprNode::Const(crate::ast::ConstKind::Pi | crate::ast::ConstKind::E) => true,
+        ExprNode::Const(crate::ast::ConstKind::ImagI) => false,
+        ExprNode::Var(s) => *s == var,
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
+            xs.iter().all(|&x| has_only_var_or_const(arena, x, var))
+        }
+        ExprNode::Pow(b, e) => {
+            has_only_var_or_const(arena, *b, var) && has_only_var_or_const(arena, *e, var)
+        }
+        ExprNode::Unary(_, x) => has_only_var_or_const(arena, *x, var),
+        ExprNode::Rel(_, _, _) => false,
+    }
+}
+
 /// Exact Hilbert `L^2[a, b]` inner product `<f, g> = integral_a^b f(x)*g(x) dx`.
 pub fn l2_inner_product_poly(
     arena: &mut ExprArena,
@@ -26,6 +43,34 @@ pub fn l2_inner_product_poly(
     let prod = arena.mul(vec![f, g], budget)?;
     let prod_e = expand_expr(arena, prod, budget)?;
     let prod_s = simplify(arena, prod_e, budget)?.final_expr;
+
+    // Guard against non-integrable poles inside [a, b] (e.g., 1/x on [-1, 1])
+    if has_only_var_or_const(arena, prod_s, var)
+        && let (Some(av), Some(bv)) = (
+            crate::numeric::eval_expr_f64(arena, a, &[]),
+            crate::numeric::eval_expr_f64(arena, b, &[]),
+        )
+        && av.is_finite()
+        && bv.is_finite()
+    {
+        let lo = av.min(bv);
+        let hi = av.max(bv);
+        let span = hi - lo;
+        let probes = [lo, lo + 0.25 * span, lo + 0.5 * span, lo + 0.75 * span, hi, 0.0];
+        for px in probes {
+            if px >= lo && px <= hi {
+                match crate::numeric::eval_expr_f64(arena, prod_s, &[(var, px)]) {
+                    Some(v) if v.is_finite() => {}
+                    _ => {
+                        return Err(QedxError::DomainError(
+                            "L2 integrand has a singularity or undefined point on [a, b]",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     let raw = definite_integral(arena, prod_s, var, a, b, budget)?;
     Ok(simplify(arena, raw, budget)?.final_expr)
 }
@@ -173,5 +218,9 @@ mod tests {
         // Invalid boundary composition rejected
         let d2_bad = ExactMatrix::new(3, 1, vec![ExactRat::one(), ExactRat::zero(), ExactRat::zero()]).unwrap();
         assert!(betti_number_from_boundaries(&d1, &d2_bad, &mut b).is_err());
+
+        // Singular pole inside [a, b] rejected (no Cauchy principal-value trap)
+        let inv_x = arena.div(one, xe, &mut b).unwrap();
+        assert!(l2_inner_product_poly(&mut arena, inv_x, one, x, neg_one, one, &mut b).is_err());
     }
 }

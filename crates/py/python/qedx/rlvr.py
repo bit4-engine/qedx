@@ -98,7 +98,7 @@ class RLVRCurriculumLoop:
                 outcome_ok = qedx.is_equiv(cand, ref, seed=self.total_graded)
             except ValueError:
                 outcome_ok = False
-            if not outcome_ok and (("->" in ref) or ("," in ref and "=" in ref)):
+            if not outcome_ok:
                 outcome_ok = " ".join(cand.split()).lower() == " ".join(ref.split()).lower()
 
         has_tir = "<c>" in item.model_output or "<r>" in item.model_output

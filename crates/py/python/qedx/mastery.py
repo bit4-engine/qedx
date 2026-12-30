@@ -16,15 +16,18 @@ MAX_DRILL_BONUS = 0.35
 MAX_COACHED_TOTAL_REWARD = 0.85
 
 _THINK_RE = re.compile(r"<think>.*?</think>", flags=re.IGNORECASE | re.DOTALL)
-_CONCLUSION_PREFIXES = (
-    "final answer:",
-    "answer:",
-    "result:",
-    "conclusion:",
-    "therefore,",
-    "hence,",
-    "so we obtain",
-    "thus the answer is",
+_CONCLUSION_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"final\s+answer\s*:|answer\s*:|result\s*:|conclusion\s*:|exact\s+answer\s*:|final\s+value\s*:|"
+    r"therefore\s*,?\s*(?:the\s+(?:final\s+)?(?:answer|result|value)\s+is|we\s+obtain)?\s*|"
+    r"hence\s*,?\s*(?:the\s+(?:final\s+)?(?:answer|result|value)\s+is)?\s*|"
+    r"thus\s*,?\s*(?:the\s+(?:final\s+)?(?:answer|result|value)\s+is)?\s*|"
+    r"so\s+(?:the\s+(?:final\s+)?(?:answer|result|value)\s+is|we\s+obtain)\s*|"
+    r"the\s+(?:exact\s+)?(?:value|result|answer)\s+is\s+|"
+    r"evaluating\s+the\s+exact\s+terms\s+yields\s+|"
+    r"that\s+establishes\s+"
+    r")",
+    flags=re.IGNORECASE,
 )
 
 
@@ -56,13 +59,16 @@ def extract_answer(response: str) -> str:
     if not lines:
         return ""
     last = lines[-1]
-    lower = last.lower()
-    for pref in _CONCLUSION_PREFIXES:
-        if lower.startswith(pref):
-            body = last[len(pref) :].strip()
-            if body.endswith(".") and not re.search(r"\d\.$", body):
-                body = body[:-1].strip()
-            return body
+    prev = None
+    while prev != last:
+        prev = last
+        last = _CONCLUSION_PREFIX_RE.sub("", last).strip()
+    if last.lower().endswith(" directly."):
+        last = last[: -len(" directly.")].strip()
+    elif last.lower().endswith(" directly"):
+        last = last[: -len(" directly")].strip()
+    if last.endswith(".") and not last.endswith(".."):
+        last = last[:-1].strip()
     return last
 
 

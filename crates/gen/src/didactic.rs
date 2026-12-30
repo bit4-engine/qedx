@@ -535,6 +535,12 @@ fn compact_example_text(raw: &str, rng: &mut SplitMix64) -> String {
         ("R = (A_v*B_v*A + A_u*B_u*B + A_v^2*B + B_u^2*A - 2*A*B*(A_vv + B_uu)) / (2*A^2*B^2) =", &["Diagonal 2D Ricci formula ->", "Exact 2D curvature R =", "Gaussian/Ricci contraction R ="]),
         ("drift = f_t + mu*f_x + (1/2)*sigma^2*f_xx, diffusion = sigma*f_x ->", &["Ito terms (drift, diff):", "Stochastic differential ->", "By Ito lemma:"]),
         ("Apply Woodward-Hoffmann electrocyclic selection rule for", &["Electrocyclic symmetry check for", "WH rule on", "Frontier-orbital test for"]),
+        ("Classify the dominant substitution/elimination pathway (with rate law and stereochemistry) for", &["Predict SN1/SN2/E1/E2 outcome for", "Select sub/elim pathway (rate, stereo):", "Classify alkyl halide reaction:"]),
+        ("Two planets orbit the same star with semi-major axes", &["Orbiting one star, axes", "Kepler pair around a star with", "Co-orbiting bodies at semi-major"]),
+        ("Compute the minimum spanning tree (MST) total weight for the undirected graph", &["MST total weight on graph", "Minimum spanning tree weight of", "Find MST sum for graph"]),
+        ("In an undirected graph on vertices 0..3 with edge weights", &["Graph V={0,1,2,3}, weights", "Weighted 4-node graph edges:", "Undirected 4-vertex graph:"]),
+        ("Schwarzschild metric time dilation outside the event horizon", &["GR redshift outside horizon", "Outside r_s, Schwarzschild dilation", "Schwarzschild lapse factor"]),
+        ("State after pivot r1:", &["After pivot 1:", "Post-R1:", "Matrix after p1:"]),
     ];
     for &(pat, alts) in pairs {
         if s.contains(pat) {

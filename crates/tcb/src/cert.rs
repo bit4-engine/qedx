@@ -331,6 +331,12 @@ pub fn check_certificate(cert: &ProofCert) -> Result<ProofReceipt, TcbError> {
                 return Err(TcbError::EmptyChain);
             }
             let mid = d_k[0].len();
+            if d_k.len() > 128 || mid > 128 {
+                return Err(TcbError::RuleFailure {
+                    step: 0,
+                    reason: String::from("ChainComplexExactness matrix dimension exceeds cap (128)"),
+                });
+            }
             if mid == 0 || d_k_plus_1.len() != mid {
                 return Err(TcbError::ArityMismatch {
                     expected: mid,
@@ -340,6 +346,12 @@ pub fn check_certificate(cert: &ProofCert) -> Result<ProofReceipt, TcbError> {
             let cols = d_k_plus_1[0].len();
             if cols == 0 {
                 return Err(TcbError::EmptyChain);
+            }
+            if cols > 128 {
+                return Err(TcbError::RuleFailure {
+                    step: 0,
+                    reason: String::from("ChainComplexExactness matrix dimension exceeds cap (128)"),
+                });
             }
             for row in d_k {
                 if row.len() != mid {
@@ -381,6 +393,12 @@ pub fn check_certificate(cert: &ProofCert) -> Result<ProofReceipt, TcbError> {
             let n = structure.len();
             if n == 0 {
                 return Err(TcbError::EmptyChain);
+            }
+            if n > 16 {
+                return Err(TcbError::RuleFailure {
+                    step: 0,
+                    reason: String::from("LieJacobiCheck dimension exceeds cap (16)"),
+                });
             }
             for plane in structure {
                 if plane.len() != n {

@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Callable
 
 FORBIDDEN_LEAN_TOKENS_RE = re.compile(
-    r"\b(?:sorry|admit|axiom|unsafe|native_decide|partial|implemented_by)\b"
+    r"(?:\b(?:sorry|admit|axiom|constant|opaque|unsafe|extern|native_decide|"
+    r"partial|implemented_by|arbitrary|set_option|macro|macro_rules|elab|syntax)\b"
+    r"|#(?:eval|check|print)\b"
+    r"|\b(?:exact|apply|rw|simp)\?)"
 )
-_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
-_BLOCK_COMMENT_RE = re.compile(r"/-.*?-/", flags=re.DOTALL)
+_DECL_KEYWORD_RE = re.compile(r"\b(?:theorem|lemma)\b")
 
 
 @dataclass
@@ -27,9 +29,62 @@ class LeanVerifyReport:
     message: str = ""
 
 
-def _strip_comments(src: str) -> str:
-    no_block = _BLOCK_COMMENT_RE.sub(" ", src)
-    return _LINE_COMMENT_RE.sub(" ", no_block)
+def _strip_comments_and_strings(src: str) -> str:
+    """Strip nested `/- ... -/` block comments, `--` line comments, and quoted strings."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    block_depth = 0
+    in_line = False
+    in_str = False
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if in_line:
+            if ch == "\n":
+                in_line = False
+                out.append("\n")
+            i += 1
+        elif block_depth > 0:
+            if ch == "/" and nxt == "-":
+                block_depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                block_depth -= 1
+                i += 2
+                if block_depth == 0:
+                    out.append(" ")
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                i += 1
+        elif in_str:
+            if ch == "\\" and nxt:
+                i += 2
+            elif ch == '"':
+                in_str = False
+                out.append(" ")
+                i += 1
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+        else:
+            if ch == "/" and nxt == "-":
+                block_depth = 1
+                i += 2
+            elif ch == "-" and nxt == "-":
+                in_line = True
+                i += 2
+            elif ch == '"':
+                in_str = True
+                out.append(" ")
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
 
 
 def _norm_ws(s: str) -> str:
@@ -63,7 +118,7 @@ class LeanVerifier:
                 message="theorem_header must be non-empty",
             )
 
-        code_only = _strip_comments(proof_source)
+        code_only = _strip_comments_and_strings(proof_source)
         bad = FORBIDDEN_LEAN_TOKENS_RE.search(code_only)
         if bad is not None:
             return LeanVerifyReport(
@@ -83,9 +138,20 @@ class LeanVerifier:
                 message="proof source missing ':=' definition/proof body",
             )
 
+        # Reject extra theorem/lemma declarations (prevents decoy theorems or smuggling)
+        decl_count = len(_DECL_KEYWORD_RE.findall(code_only))
+        if decl_count != 1:
+            return LeanVerifyReport(
+                verified=False,
+                reward=0.0,
+                backend="antihack",
+                error_kind="ProofHackAttempt",
+                message=f"expected exactly 1 theorem/lemma declaration, found {decl_count}",
+            )
+
         # Enforce verbatim theorem header before ':=' (prevents statement weakening/tampering)
         header_region = _norm_ws(code_only.split(":=", 1)[0])
-        if clean_header not in header_region:
+        if not header_region.startswith(clean_header) and f" {clean_header}" not in header_region:
             return LeanVerifyReport(
                 verified=False,
                 reward=0.0,

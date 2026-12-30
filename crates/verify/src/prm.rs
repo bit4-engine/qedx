@@ -2294,15 +2294,15 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         || (cmd_lower.contains("point_group(") && (prob_lower.contains("c2v") || prob_lower.contains("c3v") || prob_lower.contains("d2h") || prob_lower.contains("d3h") || prob_lower.contains("td") || prob_lower.contains("oh") || prob_lower.contains("point group") || prob_lower.contains("reducible")))
         || (cmd_lower.contains("huckel(") && (prob_lower.contains("huckel") || prob_lower.contains("annulene") || prob_lower.contains("polyene") || prob_lower.contains("conjugated")))
         || (cmd_lower.contains("eyring(") && (prob_lower.contains("eyring") || prob_lower.contains("activation")))
-        || (cmd_lower.contains("sylow(") && (prob_lower.contains("sylow") || prob_lower.contains("group")))
+        || (cmd_lower.contains("sylow(") && prob_lower.contains("sylow"))
         || (cmd_lower.contains("euler_lagrange(") && prob_lower.contains("lagrangian"))
         || (cmd_lower.contains("hamiltonian(") && (prob_lower.contains("hamiltonian") || prob_lower.contains("legendre")))
         || (cmd_lower.contains("pde_mode(") && (prob_lower.contains("heat") || prob_lower.contains("wave") || prob_lower.contains("laplace") || prob_lower.contains("pde")))
         || (cmd_lower.contains("expm2(") && (prob_lower.contains("jordan") || prob_lower.contains("matrix exponential") || prob_lower.contains("exp(at)") || prob_lower.contains("expm")))
         || (cmd_lower.contains("series_test(") && prob_lower.contains("series"))
         || (cmd_lower.contains("triangle_area(") && prob_lower.contains("triangle"))
-        || (cmd_lower.contains("point_line_dist2(") && (prob_lower.contains("distance") || prob_lower.contains("line")))
-        || (cmd_lower.contains("bayes(") && (prob_lower.contains("bayes") || prob_lower.contains("posterior") || prob_lower.contains("test")))
+        || (cmd_lower.contains("point_line_dist2(") && prob_lower.contains("point") && prob_lower.contains("line") && prob_lower.contains("distance"))
+        || (cmd_lower.contains("bayes(") && (prob_lower.contains("bayes") || prob_lower.contains("posterior") || prob_lower.contains("prior")))
         || (cmd_lower.contains("markov2(") && (prob_lower.contains("markov") || prob_lower.contains("stationary") || prob_lower.contains("steady")))
         || (cmd_lower.contains("inertia(") && (prob_lower.contains("inertia") || prob_lower.contains("sphere") || prob_lower.contains("cylinder") || prob_lower.contains("hoop") || prob_lower.contains("rod")))
         || (cmd_lower.contains("rolling_v2(") && (prob_lower.contains("rolling") || prob_lower.contains("incline") || prob_lower.contains("ramp")))
@@ -2311,33 +2311,77 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         || (cmd_lower.contains("vsepr(") && (prob_lower.contains("vsepr") || prob_lower.contains("hybridization") || prob_lower.contains("bonding") || prob_lower.contains("lone pair")))
         || (cmd_lower.contains("mech_classify(") && (prob_lower.contains("sn1") || prob_lower.contains("sn2") || prob_lower.contains("e1") || prob_lower.contains("e2") || prob_lower.contains("substrate") || prob_lower.contains("pathway")))
         || (cmd_lower.contains("colligative_dt(") && (prob_lower.contains("molality") || prob_lower.contains("van't hoff") || prob_lower.contains("boiling") || prob_lower.contains("freezing") || prob_lower.contains("colligative")))
-        || (cmd_lower.contains("point_plane_dist2(") && (prob_lower.contains("plane") || prob_lower.contains("distance")))
-        || (cmd_lower.contains("law_cosines_c2(") && (prob_lower.contains("cosine") || prob_lower.contains("triangle") || prob_lower.contains("cos(")))
+        || (cmd_lower.contains("point_plane_dist2(") && prob_lower.contains("plane") && prob_lower.contains("distance"))
+        || (cmd_lower.contains("law_cosines_c2(") && (prob_lower.contains("cosine") || prob_lower.contains("cos(") || (prob_lower.contains("triangle") && prob_lower.contains("included"))))
         || (cmd_lower.contains("conic_e2(") && (prob_lower.contains("conic") || prob_lower.contains("ellipse") || prob_lower.contains("hyperbola") || prob_lower.contains("parabola") || prob_lower.contains("eccentricity")))
         || (cmd_lower.contains("recurrence_nth(") && (prob_lower.contains("recurrence") || prob_lower.contains("sequence")))
         || (cmd_lower.contains("gram_schmidt2(") && (prob_lower.contains("gram-schmidt") || prob_lower.contains("orthogonal")))
-        || (cmd_lower.contains("binom_pmf(") && (prob_lower.contains("binomial") || prob_lower.contains("trials")))
+        || (cmd_lower.contains("binom_pmf(") && (prob_lower.contains("binomial") || prob_lower.contains("independent trials")))
         || (cmd_lower.contains("geom_pmf(") && (prob_lower.contains("geometric") || prob_lower.contains("first success")))
-        || (cmd_lower.contains("kirchhoff2(") && (prob_lower.contains("kirchhoff") || prob_lower.contains("loop") || prob_lower.contains("mesh")))
-        || (cmd_lower.contains("kepler_t2_ratio(") && (prob_lower.contains("kepler") || prob_lower.contains("orbit") || prob_lower.contains("period")))
+        || (cmd_lower.contains("kirchhoff2(") && (prob_lower.contains("kirchhoff") || prob_lower.contains("mesh") || (prob_lower.contains("loop") && prob_lower.contains("ohm"))))
+        || (cmd_lower.contains("kepler_t2_ratio(") && (prob_lower.contains("kepler") || prob_lower.contains("semi-major") || prob_lower.contains("orbital period")))
         || (cmd_lower.contains("half_life(") && (prob_lower.contains("half-life") || prob_lower.contains("half-lives") || prob_lower.contains("decay") || prob_lower.contains("radioactive")))
-        || (cmd_lower.contains("cell_emf(") && (prob_lower.contains("cell") || prob_lower.contains("cathode") || prob_lower.contains("anode") || prob_lower.contains("electrochem")))
+        || (cmd_lower.contains("cell_emf(") && (prob_lower.contains("cathode") || prob_lower.contains("anode") || prob_lower.contains("electrochem") || prob_lower.contains("e0_cell")))
         || (cmd_lower.contains("cfse_oct(") && (prob_lower.contains("cfse") || prob_lower.contains("octahedral") || prob_lower.contains("crystal")))
         || (cmd_lower.contains("det(") && (prob_lower.contains("determinant") || prob_lower.contains("det(") || prob_lower.contains("matrix")))
         || (cmd_lower.contains("ricci_2d(") && (prob_lower.contains("ricci") || prob_lower.contains("metric") || prob_lower.contains("curvature")))
-        || (cmd_lower.contains("lie_bracket(") && (prob_lower.contains("lie") || prob_lower.contains("bracket") || prob_lower.contains("commutator") || prob_lower.contains("sl2") || prob_lower.contains("so3")))
-        || (cmd_lower.contains("su2_casimir(") && (prob_lower.contains("casimir") || prob_lower.contains("su(2)") || prob_lower.contains("su2") || prob_lower.contains("spin")))
+        || (cmd_lower.contains("lie_bracket(") && (prob_lower.contains("lie") || prob_lower.contains("sl2") || prob_lower.contains("so3") || prob_lower.contains("su2")))
+        || (cmd_lower.contains("su2_casimir(") && (prob_lower.contains("casimir") || prob_lower.contains("su(2)") || prob_lower.contains("su2")))
         || (cmd_lower.contains("betti_check(") && (prob_lower.contains("betti") || prob_lower.contains("homology") || prob_lower.contains("boundary")))
         || (cmd_lower.contains("l2_inner(") && (prob_lower.contains("l^2") || prob_lower.contains("l2") || prob_lower.contains("inner product") || prob_lower.contains("hilbert")))
-        || (cmd_lower.contains("ito_sde(") && (prob_lower.contains("ito") || prob_lower.contains("sde") || prob_lower.contains("stochastic") || prob_lower.contains("drift")))
-        || (cmd_lower.contains("dirac_tr4(") && (prob_lower.contains("dirac") || prob_lower.contains("gamma") || prob_lower.contains("trace")))
-        || (cmd_lower.contains("fock_ladder(") && (prob_lower.contains("fock") || prob_lower.contains("boson") || prob_lower.contains("fermion") || prob_lower.contains("ladder") || prob_lower.contains("pauli")))
+        || (cmd_lower.contains("ito_sde(") && (prob_lower.contains("ito") || prob_lower.contains("sde") || (prob_lower.contains("dw_t") && prob_lower.contains("dt"))))
+        || (cmd_lower.contains("dirac_tr4(") && (prob_lower.contains("dirac") || prob_lower.contains("gamma")))
+        || (cmd_lower.contains("fock_ladder(") && (prob_lower.contains("fock") || prob_lower.contains("boson") || prob_lower.contains("fermion") || prob_lower.contains("ladder")))
         || (cmd_lower.contains("schwarzschild_z2(") && (prob_lower.contains("schwarzschild") || prob_lower.contains("redshift") || prob_lower.contains("horizon")))
-        || (cmd_lower.contains("ve_count(") && (prob_lower.contains("18-electron") || prob_lower.contains("valence electron") || prob_lower.contains("organometallic") || prob_lower.contains("complex")))
-        || (cmd_lower.contains("cat_step(") && (prob_lower.contains("catalytic") || prob_lower.contains("oxidative") || prob_lower.contains("reductive") || prob_lower.contains("migratory") || prob_lower.contains("hydride") || prob_lower.contains("dissociation") || prob_lower.contains("association")))
+        || (cmd_lower.contains("ve_count(") && (prob_lower.contains("18-electron") || prob_lower.contains("valence electron") || prob_lower.contains("organometallic") || prob_lower.contains("ligand")))
+        || (cmd_lower.contains("cat_step(") && (prob_lower.contains("catalytic") || prob_lower.contains("oxidative") || prob_lower.contains("reductive") || prob_lower.contains("migratory") || prob_lower.contains("beta_hydride") || prob_lower.contains("ligand_dissociation") || prob_lower.contains("ligand_association")))
         || (cmd_lower.contains("wh_electro(") && (prob_lower.contains("electrocyclic") || prob_lower.contains("woodward") || prob_lower.contains("conrotatory") || prob_lower.contains("disrotatory")))
         || (cmd_lower.contains("wh_cyclo(") && (prob_lower.contains("cycloaddition") || prob_lower.contains("woodward") || prob_lower.contains("diels") || prob_lower.contains("pericyclic")))
         || (cmd_lower.contains("secular2(") && (prob_lower.contains("secular") || prob_lower.contains("overlap") || prob_lower.contains("orbital")));
+
+    // Specialized domain verbs MUST match their own domain keywords (never pass via coincidence digits)
+    const STRICT_DOMAIN_VERBS: &[&str] = &[
+        "triangle_area(",
+        "point_line_dist2(",
+        "point_plane_dist2(",
+        "law_cosines_c2(",
+        "conic_e2(",
+        "recurrence_nth(",
+        "gram_schmidt2(",
+        "bayes(",
+        "markov2(",
+        "binom_pmf(",
+        "geom_pmf(",
+        "inertia(",
+        "rolling_v2(",
+        "faraday_emf(",
+        "double_slit(",
+        "kirchhoff2(",
+        "kepler_t2_ratio(",
+        "half_life(",
+        "vsepr(",
+        "mech_classify(",
+        "colligative_dt(",
+        "cell_emf(",
+        "cfse_oct(",
+        "ricci_2d(",
+        "lie_bracket(",
+        "su2_casimir(",
+        "betti_check(",
+        "l2_inner(",
+        "ito_sde(",
+        "dirac_tr4(",
+        "fock_ladder(",
+        "schwarzschild_z2(",
+        "ve_count(",
+        "cat_step(",
+        "wh_electro(",
+        "wh_cyclo(",
+        "secular2(",
+    ];
+    if STRICT_DOMAIN_VERBS.iter().any(|v| cmd_lower.contains(v)) && !domain_kw_overlap {
+        return true;
+    }
 
     if prob_has_chem && !shared_chem_or_kw && !domain_kw_overlap && !big_nums_overlap {
         return true;

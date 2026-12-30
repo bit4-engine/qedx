@@ -5,15 +5,18 @@ use crate::budget::Budget;
 use crate::error::{QedxError, QedxResult};
 use crate::num::ExactRat;
 
+const MAX_GRAPH_NODES: usize = 4096;
+const MAX_GRAPH_EDGES: usize = 65_536;
+
 /// Shortest-path distance in an undirected graph with non-negative edge weights (`Dijkstra`).
-/// Returns `None` if `src`/`dst` are out of bounds or `dst` is unreachable from `src`.
+/// Returns `None` if `src`/`dst` are out of bounds, graph exceeds safety bounds, or `dst` is unreachable.
 pub fn dijkstra_shortest_path(
     n: usize,
     edges: &[(usize, usize, u64)],
     src: usize,
     dst: usize,
 ) -> Option<u64> {
-    if n == 0 || src >= n || dst >= n {
+    if n == 0 || n > MAX_GRAPH_NODES || edges.len() > MAX_GRAPH_EDGES || src >= n || dst >= n {
         return None;
     }
     let mut adj: Vec<Vec<(usize, u64)>> = vec![Vec::new(); n];
@@ -65,7 +68,7 @@ fn dsu_find(parent: &mut [usize], mut x: usize) -> usize {
 /// Minimum spanning tree total weight for an undirected graph via Kruskal's algorithm.
 /// Returns `None` if the graph is empty or disconnected.
 pub fn kruskal_mst_weight(n: usize, edges: &[(usize, usize, u64)]) -> Option<u64> {
-    if n == 0 {
+    if n == 0 || n > MAX_GRAPH_NODES || edges.len() > MAX_GRAPH_EDGES {
         return None;
     }
     if n == 1 {
