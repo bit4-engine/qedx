@@ -102,7 +102,7 @@ pub fn factorial_f64(x: f64) -> Option<f64> {
 /// Exact IEEE-754 binary64 scaling `x * 2^k` in chunks of at most `±512` so neither
 /// `k = 1024` overflows nor `-1075 <= k <= -1022` prematurely underflows the scale factor.
 #[inline]
-fn ldexp_f64(mut x: f64, mut k: i32) -> f64 {
+pub(crate) fn ldexp_f64(mut x: f64, mut k: i32) -> f64 {
     if !x.is_finite() || x == 0.0 {
         return x;
     }

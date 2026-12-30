@@ -598,6 +598,15 @@ pub(crate) fn check_atom_valence(
     bracketed: bool,
 ) -> Result<(), ChemError> {
     let total_half = bond_half_sum.saturating_add(2 * explicit_h.unwrap_or(0));
+    // RDKit-aligned odd valence rule for neutral unbracketed halogens Cl, Br, I: {1, 3, 5, 7}
+    if matches!(z, 17 | 35 | 53) && charge == 0 && !bracketed {
+        if total_half > 14 || (total_half > 0 && total_half % 4 != 2) {
+            return Err(ChemError::InvalidStoichiometry(
+                "impossible halogen valence (neutral Cl/Br/I must have odd valence 1, 3, 5, or 7)",
+            ));
+        }
+        return Ok(());
+    }
     let max_half: Option<u32> = match z {
         1 => Some(2),
         5 => Some(if charge == 0 && !bracketed { 6 } else { 8 }),
@@ -612,9 +621,8 @@ pub(crate) fn check_atom_valence(
         8 => Some(if charge > 0 { 6 } else { 4 }),
         9 => Some(2),
         14 => Some(8),
-        15 => Some(10),
+        15 => Some(if charge < 0 { 12 } else { 10 }),
         16 => Some(12),
-        17 | 35 | 53 if charge == 0 && !bracketed => Some(2),
         _ => None,
     };
     if let Some(limit) = max_half
@@ -634,13 +642,34 @@ mod valence_tests {
     #[test]
     fn smiles_formula_rejects_impossible_hypervalence() {
         let mut budget = Budget::default_native();
-        assert!(parse_smiles_formula("C(C)(C)(C)(C)C", &mut budget).is_err());
-        assert!(parse_smiles_formula("C=O=C", &mut budget).is_err());
-        assert!(parse_smiles_formula("CFC", &mut budget).is_err());
-        assert!(parse_smiles_formula("CCO", &mut budget).is_ok());
-        assert!(parse_smiles_formula("Cc1ccccc1", &mut budget).is_ok());
-        assert!(parse_smiles_formula("N[C@@H](C)C(=O)O", &mut budget).is_ok());
-        assert!(parse_smiles_formula("[NH4+]", &mut budget).is_ok());
-        assert!(parse_smiles_formula("O=S(=O)(O)O", &mut budget).is_ok());
+        for bad in ["C(C)(C)(C)(C)C", "C=O=C", "CFC", "CClC"] {
+            assert!(parse_smiles_formula(bad, &mut budget).is_err(), "expected err for {bad}");
+        }
+        for ok_s in [
+            "CCO",
+            "Cc1ccccc1",
+            "N[C@@H](C)C(=O)O",
+            "[NH4+]",
+            "[O-]C(=O)C",
+            "C[N+](=O)[O-]",
+            "[CH3+]",
+            "[CH3-]",
+            "[OH3+]",
+            "[BH4-]",
+            "O=S(=O)(O)O",
+            "O=P(O)(O)O",
+            "F[P-](F)(F)(F)F",
+            "FS(F)(F)(F)F",
+            "c1cc[nH]c1",
+            "c1ccncc1",
+            "C#[O+]",
+            "[C-]#[N+]",
+            "C=[N+]=[N-]",
+            "O=Cl(=O)(=O)[O-]",
+            "[O-][Cl+3]([O-])([O-])[O-]",
+            "B(O)(O)O",
+        ] {
+            assert!(parse_smiles_formula(ok_s, &mut budget).is_ok(), "expected ok for {ok_s}");
+        }
     }
 }

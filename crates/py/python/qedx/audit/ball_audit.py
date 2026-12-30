@@ -148,9 +148,12 @@ def run_ball64_mpmath_audit() -> tuple[list[ScientificEpisode], dict[str, Any]]:
         for expr, fn, non_canc in trig_specs:
             valid_cases.append((expr, fn, "trig_range", non_canc, False, False))
 
-        # 5. Chained operations (amplification, underflow composition, cancellation)
+        # 5. Chained operations (amplification, intermediate underflow/overflow, cancellation)
         chain_specs = [
             ("exp(-350)*exp(-350)", lambda: mpmath.exp(-700), True, False),
+            ("sqrt(exp(-800))", lambda: mpmath.exp(-400), True, False),
+            ("exp(-5000)*exp(5000)", lambda: mpmath.mpf(1), True, False),
+            ("ln(exp(-10000))", lambda: mpmath.mpf(-10000), True, False),
             ("ln(exp(500))", lambda: mpmath.mpf(500), True, False),
             ("sqrt(exp(-600))", lambda: mpmath.exp(-300), True, False),
             ("sin(1)^2 + cos(1)^2 - 1", lambda: mpmath.mpf(0), False, False),
@@ -181,6 +184,9 @@ def run_ball64_mpmath_audit() -> tuple[list[ScientificEpisode], dict[str, Any]]:
                 hi_mp = mpmath.mpf(repr(float(res["hi"])))
                 rad_f = float(res["rad"])
                 enclosed = lo_mp <= true_v <= hi_mp
+                if expr == "exp(-800)" and float(res["lo"]) < 0.0:
+                    enclosed = False
+                    err_msg = f"exp(-800) lower bound negative: {res['lo']}"
             except Exception as exc:
                 ms = (time.perf_counter() - t0) * 1000.0
                 res = None

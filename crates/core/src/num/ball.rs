@@ -107,6 +107,8 @@ impl Ball64 {
     pub fn lo(self) -> f64 {
         if self.rad == 0.0 {
             self.mid
+        } else if self.mid == self.rad {
+            0.0 // Sterbenz exact zero: x - x == 0.0 with zero rounding error
         } else {
             next_down(self.mid - self.rad)
         }
@@ -246,8 +248,12 @@ impl Ball64 {
             return Err(QedxError::DomainError("Ball64::exp overflow"));
         }
         if hi < EXP_MIN_UNDERFLOW_F64 {
-            // Strictly positive true value lies inside (0, f64::from_bits(1)]
-            return Self::from_interval(0.0, f64::from_bits(1));
+            // Strictly positive true value lies inside [0, 2^-1073]; lo() == 0.0 via Sterbenz zero.
+            let min_sub = f64::from_bits(1);
+            return Ok(Self {
+                mid: min_sub,
+                rad: min_sub,
+            });
         }
         let pad_lo = if lo < EXP_MIN_UNDERFLOW_F64 {
             0.0
@@ -363,7 +369,8 @@ impl fmt::Display for Ball64 {
     }
 }
 
-/// Evaluate an `ExprArena` expression using verified `Ball64` interval arithmetic.
+/// Evaluate an `ExprArena` expression using verified `WideBall` interval arithmetic
+/// with a Herbie-style symbolic pre-pass, then enclose into `Ball64`.
 pub fn eval_expr_ball(
     arena: &ExprArena,
     id: ExprId,
@@ -372,22 +379,23 @@ pub fn eval_expr_ball(
 ) -> QedxResult<Ball64> {
     let mut map = BTreeMap::new();
     for &(k, v) in env {
-        map.insert(k, v);
+        map.insert(k, crate::num::WideBall::from_ball64(v)?);
     }
-    eval_ball_rec(arena, id, &map, budget)
+    eval_wide_ball_rec(arena, id, &map, budget)?.to_ball64()
 }
 
-fn eval_ball_rec(
+fn eval_wide_ball_rec(
     arena: &ExprArena,
     id: ExprId,
-    env: &BTreeMap<&str, Ball64>,
+    env: &BTreeMap<&str, crate::num::WideBall>,
     budget: &mut Budget,
-) -> QedxResult<Ball64> {
+) -> QedxResult<crate::num::WideBall> {
+    use crate::num::WideBall;
     budget.consume(1)?;
     match arena.node(id) {
-        ExprNode::Rat(r) => Ball64::from_exact_rat(r),
-        ExprNode::Const(ConstKind::Pi) => Ok(Ball64::pi()),
-        ExprNode::Const(ConstKind::E) => Ok(Ball64::e()),
+        ExprNode::Rat(r) => WideBall::from_exact_rat(r),
+        ExprNode::Const(ConstKind::Pi) => WideBall::from_ball64(Ball64::pi()),
+        ExprNode::Const(ConstKind::E) => WideBall::from_ball64(Ball64::e()),
         ExprNode::Const(ConstKind::ImagI) => {
             Err(QedxError::DomainError("Ball64 only encloses real values (found i)"))
         }
@@ -398,32 +406,38 @@ fn eval_ball_rec(
                 .ok_or(QedxError::DomainError("unbound variable in eval_expr_ball"))
         }
         ExprNode::Add(items) => {
-            let mut acc = Ball64::from_f64(0.0)?;
+            let mut acc = WideBall::zero();
             for &it in items {
-                let v = eval_ball_rec(arena, it, env, budget)?;
+                let v = eval_wide_ball_rec(arena, it, env, budget)?;
                 acc = acc.add(v)?;
             }
             Ok(acc)
         }
         ExprNode::Mul(items) => {
-            let mut acc = Ball64::from_f64(1.0)?;
+            let mut acc = WideBall::from_f64(1.0)?;
             for &it in items {
-                let v = eval_ball_rec(arena, it, env, budget)?;
+                let v = eval_wide_ball_rec(arena, it, env, budget)?;
                 acc = acc.mul(v)?;
             }
             Ok(acc)
         }
         ExprNode::Pow(base, exp) => {
+            // Symbolic pre-pass: exp(u)^k -> exp(k * u)
+            if let ExprNode::Unary(UnaryOp::Exp, u) = arena.node(*base) {
+                let uv = eval_wide_ball_rec(arena, *u, env, budget)?;
+                let ev = eval_wide_ball_rec(arena, *exp, env, budget)?;
+                return uv.mul(ev)?.exp();
+            }
             if let ExprNode::Rat(r) = arena.node(*exp)
                 && r.is_int()
                 && let Some(ei) = r.num().to_i32()
             {
-                let b = eval_ball_rec(arena, *base, env, budget)?;
+                let b = eval_wide_ball_rec(arena, *base, env, budget)?;
                 return b.pow_i32(ei);
             }
-            let b = eval_ball_rec(arena, *base, env, budget)?;
-            let e = eval_ball_rec(arena, *exp, env, budget)?;
-            if b.lo() <= 0.0 {
+            let b = eval_wide_ball_rec(arena, *base, env, budget)?;
+            let e = eval_wide_ball_rec(arena, *exp, env, budget)?;
+            if b.mid - b.rad <= 0.0 {
                 return Err(QedxError::DomainError(
                     "Ball64 fractional power requires positive base interval",
                 ));
@@ -431,7 +445,18 @@ fn eval_ball_rec(
             (e.mul(b.ln()?))?.exp()
         }
         ExprNode::Unary(op, inner) => {
-            let v = eval_ball_rec(arena, *inner, env, budget)?;
+            // Herbie-style symbolic pre-pass for zero-loss compositions
+            match (op, arena.node(*inner)) {
+                (UnaryOp::Sqrt, ExprNode::Unary(UnaryOp::Exp, u)) => {
+                    let uv = eval_wide_ball_rec(arena, *u, env, budget)?;
+                    return uv.div(WideBall::from_f64(2.0)?)?.exp();
+                }
+                (UnaryOp::Ln, ExprNode::Unary(UnaryOp::Exp, u)) => {
+                    return eval_wide_ball_rec(arena, *u, env, budget);
+                }
+                _ => {}
+            }
+            let v = eval_wide_ball_rec(arena, *inner, env, budget)?;
             match op {
                 UnaryOp::Neg => Ok(v.neg()),
                 UnaryOp::Abs => v.abs(),
@@ -444,7 +469,7 @@ fn eval_ball_rec(
                 UnaryOp::Ln => v.ln(),
                 UnaryOp::Log10 => v.log10(),
                 UnaryOp::Log2 => {
-                    let ln2 = Ball64::from_f64(core::f64::consts::LN_2)?;
+                    let ln2 = WideBall::from_ball64(Ball64::new(core::f64::consts::LN_2, 1e-15)?)?;
                     v.ln()?.div(ln2)
                 }
                 _ => {
@@ -529,11 +554,52 @@ mod tests {
         assert!(em740.hi() > 0.0 && em740.lo() >= 0.0);
 
         let em800 = Ball64::from_f64(-800.0).unwrap().exp().unwrap();
-        assert!(em800.lo() <= 0.0 && em800.lo() >= -1e-322, "lo={}", em800.lo());
+        assert_eq!(em800.lo(), 0.0, "lo={}", em800.lo());
         assert!(em800.hi() >= f64::from_bits(1) && em800.hi() <= 1e-322, "hi={}", em800.hi());
 
         let e709 = Ball64::from_f64(709.0).unwrap().exp().unwrap();
         assert!(e709.mid > 8.21e307 && e709.mid < 8.23e307);
         assert!(Ball64::from_f64(710.0).unwrap().exp().is_err());
+    }
+
+    #[test]
+    fn wide_ball_chained_underflow_and_overflow() {
+        let mut arena = ExprArena::new();
+        let mut budget = Budget::default_native();
+        let neg800 = arena.int(-800, &mut budget).unwrap();
+        let e800 = arena.unary(UnaryOp::Exp, neg800, &mut budget).unwrap();
+        let sq = arena.unary(UnaryOp::Sqrt, e800, &mut budget).unwrap();
+        let res = eval_expr_ball(&arena, sq, &[], &mut budget).unwrap();
+        // true = exp(-400) = 1.9151695967140057e-174
+        assert!(res.contains(1.915_169_596_714_005_7e-174), "res={res}");
+        assert!(res.rad / res.mid < 1e-9, "ratio={}", res.rad / res.mid);
+
+        // Native WideBall sqrt(exp(-800)) without symbolic rewrite
+        let wb_sq = crate::num::WideBall::from_f64(-800.0)
+            .unwrap()
+            .exp()
+            .unwrap()
+            .sqrt()
+            .unwrap()
+            .to_ball64()
+            .unwrap();
+        assert!(wb_sq.contains(1.915_169_596_714_005_7e-174), "wb_sq={wb_sq}");
+
+        // exp(-5000) * exp(5000) == 1
+        let n5k = arena.int(-5000, &mut budget).unwrap();
+        let p5k = arena.int(5000, &mut budget).unwrap();
+        let en = arena.unary(UnaryOp::Exp, n5k, &mut budget).unwrap();
+        let ep = arena.unary(UnaryOp::Exp, p5k, &mut budget).unwrap();
+        let prod = arena.mul(alloc::vec![en, ep], &mut budget).unwrap();
+        let prod_b = eval_expr_ball(&arena, prod, &[], &mut budget).unwrap();
+        assert!(prod_b.contains(1.0), "prod_b={prod_b}");
+        assert!(prod_b.rad < 1e-9, "rad={}", prod_b.rad);
+
+        // ln(exp(-10000)) == -10000
+        let n10k = arena.int(-10000, &mut budget).unwrap();
+        let e10k = arena.unary(UnaryOp::Exp, n10k, &mut budget).unwrap();
+        let ln_e = arena.unary(UnaryOp::Ln, e10k, &mut budget).unwrap();
+        let ln_b = eval_expr_ball(&arena, ln_e, &[], &mut budget).unwrap();
+        assert!(ln_b.contains(-10000.0), "ln_b={ln_b}");
     }
 }

@@ -25,3 +25,9 @@
 {"id":"reg_ball64_exp_neg800","kind":"ball_enclose","expr":"exp(-800)","expected":0.0,"max_rad":1e-322,"note":"Underflow below 2^-1074 encloses [0, 5e-324] instead of crashing"}
 {"id":"reg_smiles_pentavalent_c","kind":"tir_err","cmd":"smiles(C(C)(C)(C)(C)C)","note":"Reject pentavalent carbon in parse_smiles_formula"}
 {"id":"reg_cip_pentavalent_c","kind":"tir_err","cmd":"cip_stereo(C(C)(C)(C)(C)C)","note":"Reject pentavalent carbon in MolGraph::from_smiles"}
+{"id":"reg_ball64_sqrt_exp_neg800","kind":"ball_enclose","expr":"sqrt(exp(-800))","expected":1.9151695967140057e-174,"max_rel_rad":1e-9,"note":"WideBall + symbolic pre-pass preserves full precision across exp(-800) intermediate underflow"}
+{"id":"reg_ball64_exp_5000_cancel","kind":"ball_enclose","expr":"exp(-5000)*exp(5000)","expected":1.0,"max_rel_rad":1e-9,"note":"WideBall exact exponent addition cancels exp(-5000)*exp(5000) to 1"}
+{"id":"reg_ball64_ln_exp_neg10000","kind":"ball_enclose","expr":"ln(exp(-10000))","expected":-10000.0,"max_rel_rad":1e-9,"note":"WideBall + symbolic pre-pass evaluates ln(exp(-10000)) accurately"}
+{"id":"reg_smiles_pf6_anion","kind":"tir_contains","cmd":"smiles(F[P-](F)(F)(F)(F)F)","must_contain":"F6P^-","note":"Valid octahedral PF6- anion accepted"}
+{"id":"reg_smiles_perchlorate_neutral_cl","kind":"tir_contains","cmd":"smiles(O=Cl(=O)(=O)[O-])","must_contain":"ClO4^-","note":"RDKit-aligned odd halogen valence accepts ClO4-"}
+{"id":"reg_smiles_divalent_cl_reject","kind":"tir_err","cmd":"smiles(CClC)","note":"Neutral divalent Cl rejected by odd halogen valence rule"}

@@ -1527,6 +1527,8 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
         ("mech_classify", "mech_classify(primary, strong_nu_weak_base, polar_aprotic)", "organic_substitution_mech", "SN2", lambda k, v: k == "ok" and "SN2" in v),
         ("point_group", "point_group(C2v, 2, 0, 2, 0)", "molecular_symmetry_irrep", "A1 + B1", lambda k, v: k == "ok" and v == "A1 + B1"),
         ("smiles", "smiles(CCO)", "molecular_formula_mass", "C2H6O", lambda k, v: k == "ok" and "C2H6O" in v and "46.069" in v),
+        ("smiles", "smiles(F[P-](F)(F)(F)(F)F)", "valence_hypervalent_anion", "F6P^-", lambda k, v: k == "ok" and "F6P^-" in v),
+        ("smiles", "smiles(O=Cl(=O)(=O)[O-])", "valence_halogen_oxyanion", "ClO4^-", lambda k, v: k == "ok" and "ClO4^-" in v),
     ]
     for idx, (tool, cmd, regime, anchor_v, chk) in enumerate(extra_chem):
         raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
@@ -1569,6 +1571,7 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
         ("cip_stereo", "cip_stereo(C(C)(C)(C)(C)C)", "valence_soundness_guard", "pentavalent carbon impossible"),
         ("smiles", "smiles(C=O=C)", "valence_soundness_guard", "trivalent neutral oxygen impossible"),
         ("smiles", "smiles(CFC)", "valence_soundness_guard", "divalent neutral fluorine impossible"),
+        ("smiles", "smiles(CClC)", "valence_soundness_guard", "divalent neutral chlorine impossible"),
         ("cip_stereo", "cip_stereo(NOT_A_SMILES!!!)", "smiles_syntax_guard", "invalid SMILES rejected"),
         ("smiles_react", "smiles_react(CCC, HBr)", "organic_graph_reactions", "no alkene C=C double bond"),
         ("balance", "balance(Fe + O2 -> CuO)", "stoichiometry_redox_balance", "element conservation impossible"),
