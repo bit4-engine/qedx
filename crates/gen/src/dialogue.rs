@@ -1,12 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
-use qedx_chem::{Spontaneity, balance_reaction, gibbs_free_energy};
+use qedx_chem::{
+    Spontaneity, balance_reaction, classify_sub_elim, colligative_delta_t, gibbs_free_energy,
+    octahedral_cfse_dq, standard_cell_potential,
+};
 use qedx_core::{
-    Budget, ExactInt, ExactRat, ExprArena, definite_integral, diff, laplace_transform,
-    lagrange_multipliers_2d, linalg::ExactMatrix, simplify, substitute,
+    Budget, ExactInt, ExactRat, ExprArena, Point2Rat, bayes_posterior, definite_integral, diff,
+    lagrange_multipliers_2d, laplace_transform, linalg::ExactMatrix, simplify, substitute,
+    triangle_area_2d,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
-use qedx_phys::{PhysVar, classify_rlc, solve_physics};
+use qedx_phys::{
+    PhysVar, RigidBodyShape, classify_rlc, moment_of_inertia, radioactive_remaining, solve_physics,
+};
 use qedx_units::{convert_rat, lookup_unit};
 use qedx_verify::{TurnKind, check_answer_leak, is_equiv_str};
 use rayon::prelude::*;
@@ -113,6 +119,7 @@ impl DialogueLevel {
                 "v07_stats_linreg",
                 "combinatorics_prob",
                 "math_geometry_analytic",
+                "math_trig_conics",
                 "phys_kinematics_energy",
                 "phys_dimcheck",
                 "chem_balance_dense",
@@ -124,6 +131,7 @@ impl DialogueLevel {
                 "definite_integral",
                 "taylor_dense",
                 "math_prob_stochastic",
+                "math_distributions_stats",
                 "phys_thermo",
                 "phys_waves_optics",
                 "phys_fluids_em",
@@ -149,6 +157,7 @@ impl DialogueLevel {
                 "matrix_rref_solve",
                 "matrix_det_inv",
                 "matrix_eig_matmul",
+                "math_discrete_graph_la",
                 "nt_crt_xgcd_dioph",
                 "formal_proofs",
                 "comp_vieta_symmetric",
@@ -160,8 +169,10 @@ impl DialogueLevel {
                 "phys_ode",
                 "phys_modern_vec",
                 "phys_rotational_maxwell",
+                "phys_circuits_orbit_nuclear",
                 "chem_advanced_v06",
                 "chem_organic_mechanisms",
+                "chem_inorg_electro_stereo",
                 "cross_chem_to_gas",
                 "cross_chem_to_thermo",
                 "cross_phys_to_complex",
@@ -878,8 +889,69 @@ fn gen_stem_what_if(
             ))
         }
         DialogueLevel::L2 => {
-            // Kinematics v^2 = v0^2 + 2*(F/m)*dx with doubled mass OR Ohm's Law P = V^2/R
-            if rng.chance(50) {
+            match rng.next_u64() % 3 {
+                0 => {
+                    // Analytic geometry: triangle shoelace area when base doubles
+                    let bx = rng.range_i64(2, 9) * 2;
+                    let hy = rng.range_i64(2, 9);
+                    let bx2 = bx * 2;
+                    let p0 = Point2Rat {
+                        x: ExactRat::zero(),
+                        y: ExactRat::zero(),
+                    };
+                    let p1 = Point2Rat {
+                        x: ExactRat::from_i64(bx),
+                        y: ExactRat::zero(),
+                    };
+                    let p2 = Point2Rat {
+                        x: ExactRat::from_i64(1),
+                        y: ExactRat::from_i64(hy),
+                    };
+                    let p1b = Point2Rat {
+                        x: ExactRat::from_i64(bx2),
+                        y: ExactRat::zero(),
+                    };
+                    let area1 = triangle_area_2d(&p0, &p1, &p2, &mut budget).ok()?;
+                    let area2 = triangle_area_2d(&p0, &p1b, &p2, &mut budget).ok()?;
+                    let a1 = area1.to_string();
+                    let a2 = area2.to_string();
+                    let msgs = vec![
+                        user_msg(format!(
+                            "Find the exact area of the triangle with vertices (0, 0), ({bx}, 0), and (1, {hy})."
+                        )),
+                        assistant_msg(format!(
+                            "Applying the shoelace formula: |0*(0 - {hy}) + {bx}*({hy} - 0) + 1*(0 - 0)| / 2 = {}/2 = {a1}.\n\\boxed{{{a1}}}",
+                            bx * hy
+                        )),
+                        user_msg(format!(
+                            "If we double the base endpoint from ({bx}, 0) to ({bx2}, 0) while keeping (0, 0) and (1, {hy}) fixed, what is the new exact area?"
+                        )),
+                        assistant_msg(format!(
+                            "Area scales linearly with base length, so doubling the base doubles the area: |{bx2}*{hy}| / 2 = {a2}.\n\\boxed{{{a2}}}"
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "math",
+                        "math_geometry_analytic",
+                        tier.clamp(2, 3),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                1 => {
                 let volt = rng.range_i64(2, 6) * 4;
                 let r1 = rng.range_i64(2, 8);
                 let r2 = r1 * 2;
@@ -945,7 +1017,8 @@ fn gen_stem_what_if(
                     msgs,
                     specs,
                 ))
-            } else {
+            }
+            _ => {
                 // Kinematics force-acceleration-displacement -> double force
                 let m = 2;
                 let f1 = rng.range_i64(2, 8) * 2;
@@ -1019,9 +1092,57 @@ fn gen_stem_what_if(
                     specs,
                 ))
             }
+            }
         }
         DialogueLevel::L3 => {
-            if rng.chance(55) {
+            match rng.next_u64() % 3 {
+                0 => {
+                    // Bayes posterior update when prior P(A) changes
+                    let prior1 = rat_frac(1, 10, &mut budget)?;
+                    let prior2 = rat_frac(1, 4, &mut budget)?;
+                    let lik = rat_frac(4, 5, &mut budget)?;
+                    let fp = rat_frac(1, 10, &mut budget)?;
+                    let post1 = bayes_posterior(&prior1, &lik, &fp, &mut budget).ok()?;
+                    let post2 = bayes_posterior(&prior2, &lik, &fp, &mut budget).ok()?;
+                    let a1 = post1.to_string();
+                    let a2 = post2.to_string();
+                    let msgs = vec![
+                        user_msg(String::from(
+                            "In a Bayes test problem, prior P(A) = 1/10, sensitivity P(B|A) = 4/5, and false-positive rate P(B|~A) = 1/10. Compute the exact posterior P(A|B)."
+                        )),
+                        assistant_msg(format!(
+                            "Using Bayes' theorem P(A|B) = P(A)*P(B|A) / (P(A)*P(B|A) + (1-P(A))*P(B|~A)):\n\
+                             (1/10)*(4/5) / ((1/10)*(4/5) + (9/10)*(1/10)) = {a1}.\n\\boxed{{{a1}}}"
+                        )),
+                        user_msg(String::from(
+                            "If the prior increases to P(A) = 1/4 while sensitivity P(B|A) = 4/5 and false-positive rate P(B|~A) = 1/10 stay fixed, what is the new exact posterior P(A|B)?"
+                        )),
+                        assistant_msg(format!(
+                            "Re-evaluating with P(A) = 1/4: (1/4)*(4/5) / ((1/4)*(4/5) + (3/4)*(1/10)) = {a2}.\n\\boxed{{{a2}}}"
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "math",
+                        "math_prob_stochastic",
+                        tier.clamp(3, 4),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                1 => {
                 // Definite integral then changed upper bound computed by exact calculus
                 let c2 = rng.range_i64(1, 5);
                 let c1 = rng.range_i64(1, 6);
@@ -1073,7 +1194,8 @@ fn gen_stem_what_if(
                     msgs,
                     specs,
                 ))
-            } else {
+            }
+            _ => {
                 // Gibbs free energy: exact DeltaG at T1 then at higher T2 -> sign crossover!
                 let dh_kj = rng.range_i64(-110, -40);
                 let ds_j = rng.range_i64(-220, -140);
@@ -1131,6 +1253,7 @@ fn gen_stem_what_if(
                     specs,
                 ))
             }
+            }
         }
         DialogueLevel::L4 => {
             // L4: derivative + shifted evaluation point (diff_dense is L3/L4 only)
@@ -1179,7 +1302,192 @@ fn gen_stem_what_if(
             ))
         }
         DialogueLevel::L5 => {
-            if rng.chance(55) {
+            match rng.next_u64() % 6 {
+                0 => {
+                    // Rotational solid sphere inertia when R doubles (4x scaling)
+                    let m_i = rng.range_i64(2, 10) * 5;
+                    let r1_i = rng.range_i64(1, 5);
+                    let r2_i = r1_i * 2;
+                    let i1 = moment_of_inertia(
+                        RigidBodyShape::SolidSphere,
+                        &ExactRat::from_i64(m_i),
+                        &ExactRat::from_i64(r1_i),
+                        &mut budget,
+                    )
+                    .ok()?;
+                    let i2 = moment_of_inertia(
+                        RigidBodyShape::SolidSphere,
+                        &ExactRat::from_i64(m_i),
+                        &ExactRat::from_i64(r2_i),
+                        &mut budget,
+                    )
+                    .ok()?;
+                    let a1 = i1.to_string();
+                    let a2 = i2.to_string();
+                    let msgs = vec![
+                        user_msg(format!(
+                            "Compute the exact moment of inertia (in kg*m^2) of a uniform solid sphere with mass m = {m_i} kg and radius R = {r1_i} m."
+                        )),
+                        assistant_msg(format!(
+                            "For a uniform solid sphere, I = (2/5)*m*R^2 = (2/5)*{m_i}*{r1_i}^2 = {a1}.\n\\boxed{{{a1}}}"
+                        )),
+                        user_msg(format!(
+                            "Keeping m = {m_i} kg fixed, what is the new exact moment of inertia if we double the radius to R = {r2_i} m?"
+                        )),
+                        assistant_msg(format!(
+                            "Because I scales with R^2, doubling R quadruples I: (2/5)*{m_i}*{r2_i}^2 = 4*{a1} = {a2}.\n\\boxed{{{a2}}}"
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "physics",
+                        "phys_rotational_maxwell",
+                        tier.clamp(4, 5),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                1 => {
+                    // Colligative Delta T when van 't Hoff factor i changes
+                    let k_val = rat_frac(186, 100, &mut budget)?;
+                    let m_val = rat_frac(rng.range_i64(1, 5), 2, &mut budget)?;
+                    let dt1 = colligative_delta_t(1, &k_val, &m_val, &mut budget).ok()?;
+                    let dt2 = colligative_delta_t(3, &k_val, &m_val, &mut budget).ok()?;
+                    let a1 = dt1.to_string();
+                    let a2 = dt2.to_string();
+                    let msgs = vec![
+                        user_msg(format!(
+                            "Compute exact colligative Delta T (in K) for a nonelectrolyte (van't Hoff i = 1) with K = {k_val} K/m and molality m = {m_val} m."
+                        )),
+                        assistant_msg(format!(
+                            "Delta T = i*K*m = 1*({k_val})*({m_val}) = {a1}.\n\\boxed{{{a1}}}"
+                        )),
+                        user_msg(format!(
+                            "If the solute instead dissociates with van't Hoff factor i = 3 at the same K = {k_val} K/m and m = {m_val} m, what is the new exact Delta T?"
+                        )),
+                        assistant_msg(format!(
+                            "Delta T scales linearly with i, so tripling i gives 3*({a1}) = {a2}.\n\\boxed{{{a2}}}"
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "chemistry",
+                        "chem_organic_mechanisms",
+                        tier.clamp(4, 5),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                2 => {
+                    // Radioactive half-life decay k -> k + 1
+                    let n0 = rng.range_i64(20, 120) * 2;
+                    let k1 = rng.range_i64(1, 4) as u32;
+                    let k2 = k1 + 1;
+                    let r1 = radioactive_remaining(&ExactRat::from_i64(n0), k1, &mut budget).ok()?;
+                    let r2 = radioactive_remaining(&ExactRat::from_i64(n0), k2, &mut budget).ok()?;
+                    let a1 = r1.to_string();
+                    let a2 = r2.to_string();
+                    let msgs = vec![
+                        user_msg(format!(
+                            "A radioactive sample initially has N0 = {n0} g. How much exact mass remains after k = {k1} half-lives?"
+                        )),
+                        assistant_msg(format!(
+                            "Using N = N0 / 2^k = {n0} / 2^{k1} = {a1}.\n\\boxed{{{a1}}}"
+                        )),
+                        user_msg(format!(
+                            "If one more half-life elapses (total k = {k2} half-lives), what exact mass remains?"
+                        )),
+                        assistant_msg(format!(
+                            "Each additional half-life halves the remaining sample: ({a1}) / 2 = {a2}.\n\\boxed{{{a2}}}"
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "physics",
+                        "phys_circuits_orbit_nuclear",
+                        tier.clamp(4, 5),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                3 => {
+                    // Octahedral d^6 weak-field vs strong-field CFSE switch
+                    let (cw, uw) = octahedral_cfse_dq(6, false, &mut budget).ok()?;
+                    let (cs, us) = octahedral_cfse_dq(6, true, &mut budget).ok()?;
+                    let a1 = format!("{cw} Dq; unpaired={uw}");
+                    let a2 = format!("{cs} Dq; unpaired={us}");
+                    let msgs = vec![
+                        user_msg(String::from(
+                            "For an octahedral d^6 coordination complex with a weak-field ligand, compute the exact CFSE (in Dq) and number of unpaired electrons."
+                        )),
+                        assistant_msg(format!(
+                            "High-spin d^6 puts 4 electrons in t2g (-4 Dq each) and 2 in eg (+6 Dq each): 4*(-4) + 2*(+6) = {cw} Dq, with {uw} unpaired electrons.\n\\boxed{{{a1}}}"
+                        )),
+                        user_msg(String::from(
+                            "If we replace the ligand with a strong-field (low-spin) ligand for the same d^6 ion, what are the new CFSE (in Dq) and unpaired electron count?"
+                        )),
+                        assistant_msg(format!(
+                            "Low-spin d^6 pairs all 6 electrons in t2g: 6*(-4) + 0*(+6) = {cs} Dq, with {us} unpaired electrons.\n\\boxed{{{a2}}}"
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "chemistry",
+                        "chem_inorg_electro_stereo",
+                        tier.clamp(4, 5),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                4 => {
                 // 2x2 matrix determinant scaling by row multiplier k
                 let a = rng.range_i64(1, 6);
                 let b = rng.range_i64(-5, 5);
@@ -1228,7 +1536,8 @@ fn gen_stem_what_if(
                     msgs,
                     specs,
                 ))
-            } else {
+            }
+            _ => {
                 // Series RLC circuit damping classification when R increases
                 let l_val = ExactRat::from_i64(rng.range_i64(1, 3));
                 let c_val = ExactRat::Small(1, 4);
@@ -1275,6 +1584,7 @@ fn gen_stem_what_if(
                     msgs,
                     specs,
                 ))
+            }
             }
         }
         DialogueLevel::L6 => {
@@ -1401,10 +1711,16 @@ fn gen_student_mistake_socratic(
         DialogueLevel::L1 => {
             if rng.chance(55) { 1 } else { 2 }
         }
-        DialogueLevel::L2 => 3,
-        DialogueLevel::L3 => if rng.chance(60) { 4 } else { 6 },
+        DialogueLevel::L2 => {
+            if rng.chance(50) { 3 } else { 10 }
+        }
+        DialogueLevel::L3 => match rng.next_u64() % 3 {
+            0 => 4,
+            1 => 6,
+            _ => 11,
+        },
         DialogueLevel::L4 => [4, 5, 6, 7][(rng.next_u64() as usize) % 4],
-        DialogueLevel::L5 => [6, 7, 8][(rng.next_u64() as usize) % 3],
+        DialogueLevel::L5 => [6, 7, 8, 12, 13, 14, 15][(rng.next_u64() as usize) % 7],
         DialogueLevel::L6 => [8, 9][(rng.next_u64() as usize) % 2],
     };
 
@@ -1699,7 +2015,7 @@ fn gen_student_mistake_socratic(
                     vec![ans],
                 )
             }
-            _ => {
+            9 => {
                 // L6 Lagrange multiplier: evaluated only x^2 instead of x^2 + y^2
                 let c = rng.range_i64(2, 9);
                 let k = 2 * c;
@@ -1725,6 +2041,186 @@ fn gen_student_mistake_socratic(
                     Some(format!("lagrange2d(x^2 + y^2, x + y - {k}, x, y)")),
                     Some(tir_res),
                     vec![ans],
+                )
+            }
+            10 => {
+                // L2 math_geometry_analytic: forgot factor 1/2 in shoelace triangle area
+                let bx = rng.range_i64(2, 9);
+                let hy = rng.range_i64(2, 9);
+                let wrong = bx * hy;
+                let area = triangle_area_2d(
+                    &Point2Rat { x: ExactRat::zero(), y: ExactRat::zero() },
+                    &Point2Rat { x: ExactRat::from_i64(bx), y: ExactRat::zero() },
+                    &Point2Rat { x: ExactRat::from_i64(1), y: ExactRat::from_i64(hy) },
+                    &mut budget,
+                )
+                .ok()?;
+                let ans = area.to_string();
+                let hint = String::from(
+                    "The determinant magnitude measures the area of the full parallelogram spanned by the two edge vectors; remember a triangle fills only a fraction of that parallelogram.",
+                );
+                let retry = format!(
+                    "Aha, dividing the determinant magnitude {wrong} by 2 gives triangle area {ans}."
+                );
+                (
+                    "math",
+                    "math_geometry_analytic",
+                    2u8,
+                    format!("For triangle vertices (0, 0), ({bx}, 0), and (1, {hy}), I took |det| and got area = {wrong}. Is that exact?"),
+                    hint,
+                    retry,
+                    String::from("Exactly right: halving the parallelogram determinant yields the exact triangle area."),
+                    ans.clone(),
+                    None,
+                    Some(format!("triangle_area(0, 0, {bx}, 0, 1, {hy})")),
+                    Some(ans.clone()),
+                    vec![ans],
+                )
+            }
+            11 => {
+                // L3 math_prob_stochastic: forgot to normalize Bayes numerator by total evidence P(B)
+                let prior = rat_frac(1, 10, &mut budget)?;
+                let lik = rat_frac(4, 5, &mut budget)?;
+                let fp = rat_frac(1, 5, &mut budget)?;
+                let post = bayes_posterior(&prior, &lik, &fp, &mut budget).ok()?;
+                let joint = prior.mul(&lik, &mut budget).ok()?;
+                let ans = post.to_string();
+                let hint = String::from(
+                    "That product gives only the joint probability of both events occurring together; Bayes' rule requires normalizing by the total probability of observing the positive evidence across both hypotheses.",
+                );
+                let retry = format!(
+                    "Right! Dividing {joint} by total evidence P(B) = (1/10)*(4/5) + (9/10)*(1/5) = 13/50 gives posterior {ans}."
+                );
+                (
+                    "math",
+                    "math_prob_stochastic",
+                    3u8,
+                    format!("Given prior P(A) = {prior}, sensitivity P(B|A) = {lik}, and false-positive rate P(B|~A) = {fp}, I computed P(A|B) = {prior}*{lik} = {joint}. Did I miss a step?"),
+                    hint,
+                    retry,
+                    String::from("Spot on: normalizing by the total evidence produces the true Bayesian posterior."),
+                    ans.clone(),
+                    None,
+                    Some(format!("bayes({prior}, {lik}, {fp})")),
+                    Some(ans.clone()),
+                    vec![ans],
+                )
+            }
+            12 => {
+                // L5 phys_rotational_maxwell: used thin hoop I=m*R^2 instead of solid sphere I=(2/5)*m*R^2
+                let m_i = rng.range_i64(2, 8) * 5;
+                let r_i = rng.range_i64(2, 6);
+                let wrong = m_i * r_i * r_i;
+                let inertia = moment_of_inertia(
+                    RigidBodyShape::SolidSphere,
+                    &ExactRat::from_i64(m_i),
+                    &ExactRat::from_i64(r_i),
+                    &mut budget,
+                )
+                .ok()?;
+                let ans = inertia.to_string();
+                let hint = String::from(
+                    "You used the formula where all mass lies at the rim radius; a uniform solid sphere concentrates much of its mass closer to the center, so it carries a smaller shape prefactor.",
+                );
+                let retry = format!(
+                    "Good catch! Applying the solid-sphere factor (2/5) gives (2/5)*{m_i}*{r_i}^2 = {ans}."
+                );
+                (
+                    "physics",
+                    "phys_rotational_maxwell",
+                    4u8,
+                    format!("For a uniform solid sphere with mass m = {m_i} kg and radius R = {r_i} m, I computed I = m*R^2 = {wrong} kg*m^2. Is that correct?"),
+                    hint,
+                    retry,
+                    String::from("Correct: including the solid-sphere prefactor (2/5) gives the exact moment of inertia."),
+                    ans.clone(),
+                    None,
+                    Some(format!("inertia(solid_sphere, {m_i}, {r_i})")),
+                    Some(ans.clone()),
+                    vec![ans],
+                )
+            }
+            13 => {
+                // L5 chem_organic_mechanisms: picked SN2 for tertiary substrate with bulky base
+                let out = classify_sub_elim("tertiary", "bulky_base", "polar_protic").ok()?;
+                let ans = format!("{} ({}; {})", out.pathway, out.rate_law, out.stereochemistry);
+                let hint = String::from(
+                    "Check both steric crowding at the electrophilic carbon and the size of the reagent: backside attack is blocked on a heavily substituted halide when a hindered base is present, favoring proton abstraction instead of substitution.",
+                );
+                let retry = format!(
+                    "Ah, steric hindrance blocks substitution and forces elimination: {ans}."
+                );
+                (
+                    "chemistry",
+                    "chem_organic_mechanisms",
+                    4u8,
+                    String::from("For a tertiary alkyl halide reacting with a bulky_base in polar_protic solvent, I predicted backside SN2 substitution. Did I classify the pathway properly?"),
+                    hint,
+                    retry,
+                    String::from("Exactly: steric crowding plus a strong hindered base drives bimolecular elimination."),
+                    ans.clone(),
+                    None,
+                    Some(String::from("mech_classify(tertiary, bulky_base, polar_protic)")),
+                    Some(ans.clone()),
+                    vec![String::from("E2"), String::from("anti-periplanar")],
+                )
+            }
+            14 => {
+                // L5 phys_circuits_orbit_nuclear: divided by 2*k instead of 2^k in half-life decay
+                let n0 = rng.range_i64(20, 100) * 2;
+                let k = rng.range_i64(3, 5) as u32;
+                let wrong = rat_frac(n0, 2 * (k as i64), &mut budget)?;
+                let rem = radioactive_remaining(&ExactRat::from_i64(n0), k, &mut budget).ok()?;
+                let ans = rem.to_string();
+                let hint = String::from(
+                    "Radioactive decay applies the halving factor repeatedly across each interval rather than scaling linearly by the number of intervals, so think of an exponential power of two.",
+                );
+                let retry = format!(
+                    "Right! Dividing by 2^{k} = {} instead of {} gives exact remaining mass {ans}.",
+                    1u64 << k,
+                    2 * k
+                );
+                (
+                    "physics",
+                    "phys_circuits_orbit_nuclear",
+                    4u8,
+                    format!("A sample starts at N0 = {n0} g. After k = {k} half-lives, I divided {n0} by {} and got {wrong} g. Is that linear division right?", 2 * k),
+                    hint,
+                    retry,
+                    String::from("Exactly right: exponential halving yields the true remaining mass."),
+                    ans.clone(),
+                    None,
+                    Some(format!("half_life({n0}, {k})")),
+                    Some(ans.clone()),
+                    vec![ans],
+                )
+            }
+            _ => {
+                // L5 chem_inorg_electro_stereo: subtracted E0_anode - E0_cathode backwards
+                let e_cat = rat_frac(34, 100, &mut budget)?;
+                let e_an = rat_frac(-76, 100, &mut budget)?;
+                let (ecell, _) = standard_cell_potential(&e_cat, &e_an, &mut budget).ok()?;
+                let wrong = e_an.sub(&e_cat, &mut budget).ok()?;
+                let ans = format!("{ecell} (spontaneous)");
+                let hint = String::from(
+                    "Check the subtraction order for standard cell potential: subtract the oxidation half-cell (anode) reduction potential from the reduction half-cell (cathode) potential.",
+                );
+                let retry = format!(
+                    "Got it! Computing E0_cathode - E0_anode = ({e_cat}) - ({e_an}) gives {ans}."
+                );
+                (
+                    "chemistry",
+                    "chem_inorg_electro_stereo",
+                    4u8,
+                    format!("For a cell with cathode E0_cathode = {e_cat} V and anode E0_anode = {e_an} V, I computed E0_anode - E0_cathode = {wrong} V. Is the sign right?"),
+                    hint,
+                    retry,
+                    String::from("Spot on: cathode minus anode gives the true positive cell potential and spontaneity."),
+                    ans.clone(),
+                    None,
+                    Some(format!("cell_emf({e_cat}, {e_an})")),
+                    Some(ans.clone()),
+                    vec![ecell.to_string(), String::from("spontaneous")],
                 )
             }
         };

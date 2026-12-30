@@ -17,8 +17,8 @@ use crate::families::generate_for_family_exact;
 use crate::quota::prompt_fingerprint;
 use crate::rng::SplitMix64;
 
-/// Complete 65 active families spanning L0..L6 in the curriculum ladder.
-pub const ALL_ACTIVE_FAMILIES: [&str; 65] = [
+/// Complete 70 active families spanning L0..L6 in the curriculum ladder.
+pub const ALL_ACTIVE_FAMILIES: [&str; 70] = [
     "equiv_frac_decimal",
     "prime_cancel_ratio",
     "distributive_mental",
@@ -84,6 +84,11 @@ pub const ALL_ACTIVE_FAMILIES: [&str; 65] = [
     "math_prob_stochastic",
     "phys_rotational_maxwell",
     "chem_organic_mechanisms",
+    "math_trig_conics",
+    "math_discrete_graph_la",
+    "math_distributions_stats",
+    "phys_circuits_orbit_nuclear",
+    "chem_inorg_electro_stereo",
 ];
 
 /// Progressive Stage 1A Pure-CoT curriculum buckets (25 / 25 / 20 / 15 / 15 split).
@@ -137,6 +142,9 @@ impl DidacticCategory {
                 "nonlinear_elementary",
                 "math_geometry_analytic",
                 "math_prob_stochastic",
+                "math_trig_conics",
+                "math_discrete_graph_la",
+                "math_distributions_stats",
             ],
             Self::CalculusOdeGrad => &[
                 "limit_lhopital",
@@ -164,6 +172,7 @@ impl DidacticCategory {
                 "phys_ode",
                 "phys_modern_vec",
                 "phys_rotational_maxwell",
+                "phys_circuits_orbit_nuclear",
             ],
             Self::ChemistryCross => &[
                 "chem_balance_dense",
@@ -176,12 +185,13 @@ impl DidacticCategory {
                 "adv_unsolvable_mismatch",
                 "adv_backtrack",
                 "chem_organic_mechanisms",
+                "chem_inorg_electro_stereo",
             ],
         }
     }
 }
 
-/// Dedicated English-first textbook Concept Card for each of the 65 active families.
+/// Dedicated English-first textbook Concept Card for each of the 70 active families.
 pub fn concept_card_for_family(family: &str) -> &'static str {
     match family {
         "phys_kinematics_energy" => "Constant-acceleration kinematics (v = v0 + a*t, dx = v0*t + 0.5*a*t^2, v^2 = v0^2 + 2*a*dx) holds only for constant net acceleration along one axis. Work-energy theorem (W_net = F*dx = 0.5*m*(v^2 - v0^2)) relates force and displacement without intermediate time; Ohm's law + Joule heating gives I = V/R and P = V*I = V^2/R for linear ohmic resistors.",
@@ -249,6 +259,11 @@ pub fn concept_card_for_family(family: &str) -> &'static str {
         "math_prob_stochastic" => "Bayes' rule updates beliefs P(A|B) = P(A)*P(B|A)/P(B) over exact rational probabilities in [0,1]; irreducible 2-state Markov chains reach stationary balance pi_0*p01 = pi_1*p10 with pi_0+pi_1 = 1; variance obeys Var[X] = E[X^2] - E[X]^2.",
         "phys_rotational_maxwell" => "Rigid-body rotation tracks I = k*m*R^2 (2/5 solid sphere, 1/2 solid cylinder, 1 thin hoop), rolling energy gives v^2 = 2*g*h/(1+k), angular momentum conserves I1*omega1 = I2*omega2, Maxwell-Faraday induction gives EMF = -N*dPhi_B/dt, and double-slit fringes space by lambda*L/d.",
         "chem_organic_mechanisms" => "SN1/SN2/E1/E2 competition balances substrate hindrance, nucleophile/base strength, and aprotic vs protic solvent polarity; VSEPR maps steric number (bp+lp) to hybridization and 3D shape; colligative shifts obey Delta T = i*K*m; 1H NMR follows the n+1 Pascal splitting rule.",
+        "math_trig_conics" => "3D point-to-plane squared distance is (a*x0+b*y0+c*z0+d)^2/(a^2+b^2+c^2); law of cosines yields c^2 = a^2+b^2-2*a*b*cos(theta); ellipse eccentricity obeys e^2 = 1-b^2/a^2 and hyperbola e^2 = 1+b^2/a^2; intersecting chords preserve a*b = c*d.",
+        "math_discrete_graph_la" => "Second-order linear recurrences iterate a_n = p*a_{n-1} + q*a_{n-2}; 2D Gram-Schmidt removes the projection ((v.u)/(u.u))*u to yield v_perp orthogonal to u; Dijkstra finds minimum-weight paths on non-negative graphs and Kruskal builds MSTs greedily without cycles.",
+        "math_distributions_stats" => "Binomial PMF uses C(n,k)*p^k*(1-p)^(n-k) over fixed independent trials; Geometric PMF gives (1-p)^(k-1)*p for first success on trial k; Hypergeometric PMF samples without replacement via C(K,k)*C(N-K,n-k)/C(N,n); z-scores standardize (x-mu)/sigma.",
+        "phys_circuits_orbit_nuclear" => "Two-loop Kirchhoff mesh equations enforce KVL across shared resistors via exact linear systems; Kepler's 3rd law scales (T2/T1)^2 = (a2/a1)^3; radioactive half-life decays as N0/2^k; parallel capacitors conserve charge; Doppler shifts scale f0*(v+v_obs)/(v-v_src).",
+        "chem_inorg_electro_stereo" => "Standard cell potential E0_cell = E0_cathode - E0_anode is spontaneous iff > 0; octahedral crystal-field theory assigns -4 Dq per t2g electron and +6 Dq per eg electron; Huckel aromaticity requires cyclic planar conjugated 4n+2 pi electrons; formal charge is V - N - B/2.",
         _ => "Work strictly in exact rationals/symbols without premature decimal rounding; preserve domain restrictions, conservation laws, and physical dimensions at every transition.",
     }
 }
@@ -489,6 +504,13 @@ fn compact_example_text(raw: &str, rng: &mut SplitMix64) -> String {
         ("kg of water (c = 4184 J/(kg*K)).", &["kg H2O (c=4184).", "kg water (c=4184 J/kgK).", "kg water, c=4184."]),
         ("J/(kg*K)", &["J/kgK", "J/(kgK)"]),
         ("kJ/mol rxn)", &["kJ/mol)", "kJ/rxn)"]),
+        ("greedily add 3 acyclic edges (Kruskal's algorithm) spanning vertices 0, 1, 2, 3.", &["pick 3 lightest cycle-free edges covering {0,1,2,3}.", "join 0..3 via 3 min-weight acyclic edges.", "select 3 cheapest tree edges over 0-3."]),
+        ("Double-slit fringe spacing (in mm): dy = lambda * L / d", &["Fringe width (mm): dy = lam*L/d", "Young spacing: dy = lambda*L/d", "Optics dy(mm) = lambda*L/d"]),
+        ("canonical radical form.", &["simplified surd.", "reduced radical.", "lowest radical form."]),
+        ("Exhaustive semantic check over", &["Truth-table check across", "Full valuation audit on", "Complete boolean check over"]),
+        ("(assuming generic domain where denominator != 0).", &["(where denominator != 0).", "(nonzero denominator).", "(domain: den != 0)."]),
+        ("Factor largest square out", &["Pull max square from", "Extract perfect square in", "Split square factor of"]),
+        ("Base case (n=1): Base case n=1 holds:", &["n=1 base:", "Anchor n=1:", "Base n=1 OK:"]),
     ];
     for &(pat, alts) in pairs {
         if s.contains(pat) {

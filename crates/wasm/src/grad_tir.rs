@@ -1,10 +1,12 @@
 use qedx_core::{
     BoundaryCond, Budget, ExactMatrix, ExprArena, MonomialOrder, MultiPoly, PdeKind, Point2Rat,
-    UniPoly, asymptotic_inf, bayes_posterior, contour_integral_real_axis, curl, eval_expr_ball,
+    Point3Rat, UniPoly, asymptotic_inf, bayes_posterior, binomial_pmf, conic_eccentricity_sq,
+    contour_integral_real_axis, curl, eval_expr_ball, geometric_pmf, gram_schmidt_2d_orth,
     groebner_basis, inv_laplace_transform, jordan_normal_form, lagrange_multipliers_2d,
-    lagrange_multipliers_2d_exact, laplace_transform, laplacian, markov_steady_state_2x2,
-    matrix_exp_2x2, point_to_line_dist_sq_2d, residue_at_pole, series_convergence, solve_pde_mode,
-    sylow_counts, triangle_area_2d,
+    lagrange_multipliers_2d_exact, laplace_transform, laplacian, law_of_cosines_c_sq,
+    linear_recurrence_nth, markov_steady_state_2x2, matrix_exp_2x2, point_to_line_dist_sq_2d,
+    point_to_plane_dist_sq_3d, residue_at_pole, series_convergence, solve_pde_mode, sylow_counts,
+    triangle_area_2d,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_tcb::{
@@ -24,14 +26,15 @@ use crate::tir::{
 
 #[cfg(feature = "chem")]
 use qedx_chem::{
-    classify_sub_elim, colligative_delta_t, eyring_rate_ball, huckel_mo, point_group_reduce,
-    vsepr_geometry,
+    classify_sub_elim, colligative_delta_t, eyring_rate_ball, huckel_mo, octahedral_cfse_dq,
+    point_group_reduce, standard_cell_potential, vsepr_geometry,
 };
 #[cfg(feature = "phys")]
 use qedx_phys::{
     RigidBodyShape, canonical_partition_discrete, double_slit_fringe_spacing, euler_lagrange,
-    faraday_emf, legendre_hamiltonian, matrix_commutator, minkowski_dot, moment_of_inertia,
-    poisson_bracket, rolling_incline_speed_sq,
+    faraday_emf, kepler_period_ratio_sq, kirchhoff_two_loop, legendre_hamiltonian,
+    matrix_commutator, minkowski_dot, moment_of_inertia, poisson_bracket, radioactive_remaining,
+    rolling_incline_speed_sq,
 };
 
 pub(crate) fn try_exec_grad(
@@ -96,6 +99,23 @@ pub(crate) fn try_exec_grad(
         "mech_classify" => exec_mech_classify(inner, bindings, budget),
         #[cfg(feature = "chem")]
         "colligative_dt" => exec_colligative_dt(inner, bindings, budget),
+        "point_plane_dist2" => exec_point_plane_dist2(inner, bindings, budget),
+        "law_cosines_c2" => exec_law_cosines_c2(inner, bindings, budget),
+        "conic_e2" => exec_conic_e2(inner, bindings, budget),
+        "recurrence_nth" => exec_recurrence_nth(inner, bindings, budget),
+        "gram_schmidt2" => exec_gram_schmidt2(inner, bindings, budget),
+        "binom_pmf" => exec_binom_pmf(inner, bindings, budget),
+        "geom_pmf" => exec_geom_pmf(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "kirchhoff2" => exec_kirchhoff2(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "kepler_t2_ratio" => exec_kepler_t2_ratio(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "half_life" => exec_half_life(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "cell_emf" => exec_cell_emf(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "cfse_oct" => exec_cfse_oct(inner, bindings, budget),
         _ => return None,
     };
     Some(res)
@@ -1136,6 +1156,309 @@ fn exec_colligative_dt(inner: &str, bindings: &[(String, TirValue)], budget: &mu
     };
     match colligative_delta_t(i_val, &k_val, &m_val, budget) {
         Ok(dt) => ok_tag(&dt.to_string()),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+fn exec_point_plane_dist2(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 7 {
+        return err_tag(
+            "InvalidArgs",
+            "point_plane_dist2 expects point_plane_dist2(x0, y0, z0, a, b, c, d)",
+        );
+    }
+    let mut vals = Vec::with_capacity(7);
+    for raw in &args {
+        match resolve_rat(raw, bindings, budget) {
+            Ok(v) => vals.push(v),
+            Err(e) => return e,
+        }
+    }
+    let p = Point3Rat {
+        x: vals[0].clone(),
+        y: vals[1].clone(),
+        z: vals[2].clone(),
+    };
+    match point_to_plane_dist_sq_3d(&p, &vals[3], &vals[4], &vals[5], &vals[6], budget) {
+        Ok(d2) => ok_tag(&d2.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_law_cosines_c2(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag(
+            "InvalidArgs",
+            "law_cosines_c2 expects law_cosines_c2(a, b, cos_t)",
+        );
+    }
+    let a = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let b = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let cos_t = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match law_of_cosines_c_sq(&a, &b, &cos_t, budget) {
+        Ok(c2) => ok_tag(&c2.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_conic_e2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "conic_e2 expects conic_e2(kind, a2, b2)");
+    }
+    let a2 = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let b2 = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match conic_eccentricity_sq(args[0], &a2, &b2, budget) {
+        Ok(e2) => ok_tag(&e2.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_recurrence_nth(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 5 {
+        return err_tag(
+            "InvalidArgs",
+            "recurrence_nth expects recurrence_nth(p, q, a0, a1, n)",
+        );
+    }
+    let p = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let q = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let a0 = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let a1 = match resolve_rat(args[3], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let n = match resolve_u32(args[4], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match linear_recurrence_nth(&p, &q, &a0, &a1, n, budget) {
+        Ok(an) => ok_tag(&an.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_gram_schmidt2(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag(
+            "InvalidArgs",
+            "gram_schmidt2 expects gram_schmidt2(u1, u2, v1, v2)",
+        );
+    }
+    let mut vals = Vec::with_capacity(4);
+    for raw in &args {
+        match resolve_rat(raw, bindings, budget) {
+            Ok(v) => vals.push(v),
+            Err(e) => return e,
+        }
+    }
+    match gram_schmidt_2d_orth(
+        &[vals[0].clone(), vals[1].clone()],
+        &[vals[2].clone(), vals[3].clone()],
+        budget,
+    ) {
+        Ok([vx, vy]) => ok_tag(&format!("[{vx}, {vy}]")),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_binom_pmf(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "binom_pmf expects binom_pmf(n, k, p)");
+    }
+    let n = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let k = match resolve_u32(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let p = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match binomial_pmf(n, k, &p, budget) {
+        Ok(prob) => ok_tag(&prob.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_geom_pmf(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "geom_pmf expects geom_pmf(k, p)");
+    }
+    let k = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let p = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match geometric_pmf(k, &p, budget) {
+        Ok(prob) => ok_tag(&prob.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_kirchhoff2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 5 {
+        return err_tag(
+            "InvalidArgs",
+            "kirchhoff2 expects kirchhoff2(v1, v2, r1, r2, r3)",
+        );
+    }
+    let mut vals = Vec::with_capacity(5);
+    for raw in &args {
+        match resolve_rat(raw, bindings, budget) {
+            Ok(v) => vals.push(v),
+            Err(e) => return e,
+        }
+    }
+    match kirchhoff_two_loop(&vals[0], &vals[1], &vals[2], &vals[3], &vals[4], budget) {
+        Ok((i1, i2)) => ok_tag(&format!("[{i1}, {i2}]")),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_kepler_t2_ratio(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag(
+            "InvalidArgs",
+            "kepler_t2_ratio expects kepler_t2_ratio(a1, a2)",
+        );
+    }
+    let a1 = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let a2 = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match kepler_period_ratio_sq(&a1, &a2, budget) {
+        Ok(r) => ok_tag(&r.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_half_life(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "half_life expects half_life(n0, k)");
+    }
+    let n0 = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let k = match resolve_u32(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match radioactive_remaining(&n0, k, budget) {
+        Ok(rem) => ok_tag(&rem.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_cell_emf(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "cell_emf expects cell_emf(e_cat, e_an)");
+    }
+    let e_cat = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let e_an = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match standard_cell_potential(&e_cat, &e_an, budget) {
+        Ok((ecell, spont)) => {
+            let tag = if spont { "spontaneous" } else { "nonspontaneous" };
+            ok_tag(&format!("{ecell} ({tag})"))
+        }
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_cfse_oct(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "cfse_oct expects cfse_oct(d_e, field)");
+    }
+    let d_e = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) if v <= 10 => v as u8,
+        Ok(_) => return err_tag("InvalidArgs", "d_e must be in 0..=10"),
+        Err(e) => return e,
+    };
+    let field_s = args[1].trim().to_ascii_lowercase();
+    let strong = match field_s.as_str() {
+        "strong" | "low_spin" => true,
+        "weak" | "high_spin" => false,
+        _ => return err_tag("InvalidArgs", "field must be strong or weak"),
+    };
+    match octahedral_cfse_dq(d_e, strong, budget) {
+        Ok((cfse, unpaired)) => ok_tag(&format!("{cfse} Dq; unpaired={unpaired}")),
         Err(e) => err_from_chem(&e),
     }
 }

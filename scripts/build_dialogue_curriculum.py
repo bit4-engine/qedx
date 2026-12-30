@@ -435,7 +435,7 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--exam-size", type=int, default=200)
     p.add_argument("--trace-mode", choices=["pure_cot", "tir", "mixed"], default="mixed")
-    p.add_argument("--stage2-mix", action="store_true", help="Compose 62% Non-TIR + 38% Stateful TIR SFT curriculum.")
+    p.add_argument("--stage2-mix", action="store_true", help="Compose 62%% Non-TIR + 38%% Stateful TIR SFT curriculum.")
     p.add_argument("--tir-ratio", type=float, default=0.38, help="Target TIR fraction when --stage2-mix is set.")
     p.add_argument("--format", choices=["jsonl", "chatml", "both"], default="both")
     p.add_argument("--levels", default="L0,L1,L2,L3,L4,L5,L6")

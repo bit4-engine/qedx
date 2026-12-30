@@ -9,14 +9,14 @@ use qedx_gen::{
 };
 
 #[test]
-fn gate_g3_all_65_concept_cards_present_in_rust_and_jsonl() {
+fn gate_g3_all_70_concept_cards_present_in_rust_and_jsonl() {
     let mut ladder_fams = BTreeSet::new();
     for lv in DialogueLevel::ALL {
         for &f in lv.families() {
             ladder_fams.insert(f);
         }
     }
-    assert_eq!(ladder_fams.len(), 65, "expected 65 unique families in L0..L6");
+    assert_eq!(ladder_fams.len(), 70, "expected 70 unique families in L0..L6");
 
     let static_fams: BTreeSet<&str> = ALL_ACTIVE_FAMILIES.iter().copied().collect();
     assert_eq!(static_fams, ladder_fams);

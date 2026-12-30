@@ -11,6 +11,7 @@ pub mod calculus;
 pub mod combinatorics;
 pub mod complex_analysis;
 pub mod constraint;
+pub mod discrete_la;
 pub mod error;
 pub mod float_math;
 pub mod geometry;
@@ -52,9 +53,14 @@ pub use combinatorics::{
 };
 pub use complex_analysis::{PoleInfo, contour_integral_real_axis, laurent_series, residue_at_pole};
 pub use constraint::{Constraint, ConstraintSet};
+pub use discrete_la::{
+    dijkstra_shortest_path, gram_schmidt_2d_orth, kruskal_mst_weight, least_squares_2param,
+    linear_recurrence_nth,
+};
 pub use error::{QedxError, QedxResult};
 pub use geometry::{
-    Point2Rat, Point3Rat, intersect_lines_2d, point_to_line_dist_sq_2d, point_to_plane_dist_sq_3d,
+    Point2Rat, Point3Rat, circle_power_chord_segment, conic_eccentricity_sq, conic_focal_dist_sq,
+    intersect_lines_2d, law_of_cosines_c_sq, point_to_line_dist_sq_2d, point_to_plane_dist_sq_3d,
     solid_volume_pi_coeff, triangle_area_2d,
 };
 pub use groebner::{MonomialOrder, MultiPoly, div_rem_multi, groebner_basis, ideal_membership_cert};
@@ -99,6 +105,7 @@ pub use stats::{
 };
 pub use step::{RuleId, Step, StepGraph, StepId, StepRelation, Verbosity};
 pub use stochastic::{
-    bayes_posterior, discrete_moments, markov_steady_state_2x2, uniform_moments,
+    bayes_posterior, binomial_pmf, discrete_moments, geometric_pmf, hypergeometric_pmf,
+    markov_steady_state_2x2, uniform_moments, z_score_exact,
 };
 pub use transforms::{inv_laplace_transform, laplace_transform, matrix_exp_2x2, solve_ode_system_2x2};

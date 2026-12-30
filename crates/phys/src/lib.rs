@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod circuits_orbit_nuclear;
 pub mod constants;
 pub mod dim_proof;
 pub mod formula_graph;
@@ -19,6 +20,10 @@ pub mod rotational_maxwell;
 pub mod v02;
 pub mod v06;
 
+pub use circuits_orbit_nuclear::{
+    acoustic_doppler_freq, capacitor_parallel_shared_v, escape_velocity_sq_ratio,
+    kepler_period_ratio_sq, kirchhoff_two_loop, lc_resonance_omega_sq, radioactive_remaining,
+};
 pub use constants::{
     PhysicalConstant, avogadro, boltzmann, elementary_charge, gas_constant, gravitational_const,
     planck, speed_of_light, standard_gravity,

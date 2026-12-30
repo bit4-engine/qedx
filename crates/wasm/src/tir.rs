@@ -2110,6 +2110,18 @@ fn is_reserved_ident(s: &str) -> bool {
             | "vsepr"
             | "mech_classify"
             | "colligative_dt"
+            | "point_plane_dist2"
+            | "law_cosines_c2"
+            | "conic_e2"
+            | "recurrence_nth"
+            | "gram_schmidt2"
+            | "binom_pmf"
+            | "geom_pmf"
+            | "kirchhoff2"
+            | "kepler_t2_ratio"
+            | "half_life"
+            | "cell_emf"
+            | "cfse_oct"
     )
 }
 
@@ -3383,6 +3395,18 @@ mod grad_tests {
             "vsepr(4, 2)",
             "mech_classify(primary, strong_nu_weak_base, polar_aprotic)",
             "colligative_dt(2, 2, 3)",
+            "point_plane_dist2(1, 2, 2, 2, 1, 2, -2)",
+            "law_cosines_c2(3, 5, 1/2)",
+            "conic_e2(ellipse, 25, 9)",
+            "recurrence_nth(1, 1, 0, 1, 7)",
+            "gram_schmidt2(1, 1, 2, 0)",
+            "binom_pmf(4, 2, 1/2)",
+            "geom_pmf(3, 1/4)",
+            "kirchhoff2(12, 6, 2, 3, 4)",
+            "kepler_t2_ratio(1, 4)",
+            "half_life(100, 3)",
+            "cell_emf(34/100, -76/100)",
+            "cfse_oct(6, strong)",
         ];
         for cmd in cases {
             let out = sess.exec(cmd);

@@ -1,4 +1,5 @@
 use crate::budget::Budget;
+use crate::combinatorics::{binomial_prob, hypergeometric_prob};
 use crate::error::{QedxError, QedxResult};
 use crate::num::ExactRat;
 
@@ -102,6 +103,72 @@ pub fn uniform_moments(
     Ok((mean, var))
 }
 
+/// Exact Binomial PMF `P(X = k) = C(n, k) * p^k * (1 - p)^(n - k)`, capped at `n <= 20`.
+pub fn binomial_pmf(
+    n: u32,
+    k: u32,
+    p: &ExactRat,
+    budget: &mut Budget,
+) -> QedxResult<ExactRat> {
+    if n > 20 {
+        return Err(QedxError::DomainError("binomial trial count n must be <= 20"));
+    }
+    if k > n {
+        return Err(QedxError::DomainError("success count k must be <= n"));
+    }
+    ensure_prob(p, "probability p must be in [0, 1]", budget)?;
+    binomial_prob(n, k, p, budget)
+}
+
+/// Exact Geometric PMF (first success on trial `k`): `P(X = k) = (1 - p)^(k - 1) * p`,
+/// with `k in 1..=20` and `p in (0, 1]`.
+pub fn geometric_pmf(k: u32, p: &ExactRat, budget: &mut Budget) -> QedxResult<ExactRat> {
+    if k == 0 || k > 20 {
+        return Err(QedxError::DomainError("geometric trial k must be in 1..=20"));
+    }
+    ensure_prob(p, "probability p must be in (0, 1]", budget)?;
+    if p.is_zero() {
+        return Err(QedxError::DomainError("geometric probability p must be > 0"));
+    }
+    let q = ExactRat::one().sub(p, budget)?;
+    let mut acc = ExactRat::one();
+    for _ in 0..(k - 1) {
+        budget.consume(1)?;
+        acc = acc.mul(&q, budget)?;
+    }
+    acc.mul(p, budget)
+}
+
+/// Exact Hypergeometric PMF `C(K, k) * C(N - K, n - k) / C(N, n)`.
+pub fn hypergeometric_pmf(
+    pop_n: u32,
+    succ_k: u32,
+    draws_n: u32,
+    obs_k: u32,
+    budget: &mut Budget,
+) -> QedxResult<ExactRat> {
+    if pop_n == 0 || pop_n > 30 {
+        return Err(QedxError::DomainError("population N must be in 1..=30"));
+    }
+    if succ_k > pop_n || draws_n > pop_n {
+        return Err(QedxError::DomainError("K and n must be <= N"));
+    }
+    hypergeometric_prob(pop_n, succ_k, draws_n, obs_k, budget)
+}
+
+/// Exact standardized z-score `(x - mu) / sigma`, requiring `sigma > 0`.
+pub fn z_score_exact(
+    x: &ExactRat,
+    mu: &ExactRat,
+    sigma: &ExactRat,
+    budget: &mut Budget,
+) -> QedxResult<ExactRat> {
+    if sigma.is_neg() || sigma.is_zero() {
+        return Err(QedxError::DomainError("standard deviation sigma must be > 0"));
+    }
+    x.sub(mu, budget)?.div(sigma, budget)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +206,15 @@ mod tests {
         let (um, uv) = uniform_moments(&ExactRat::from_i64(2), &ExactRat::from_i64(8), &mut b).unwrap();
         assert_eq!(um, ExactRat::from_i64(5));
         assert_eq!(uv, ExactRat::from_i64(3));
+
+        assert_eq!(binomial_pmf(4, 2, &r(1, 2, &mut b), &mut b).unwrap().to_string(), "3/8");
+        assert_eq!(geometric_pmf(3, &r(1, 4, &mut b), &mut b).unwrap().to_string(), "9/64");
+        assert_eq!(hypergeometric_pmf(5, 3, 2, 1, &mut b).unwrap().to_string(), "3/5");
+        assert_eq!(
+            z_score_exact(&ExactRat::from_i64(14), &ExactRat::from_i64(10), &ExactRat::from_i64(8), &mut b)
+                .unwrap()
+                .to_string(),
+            "1/2"
+        );
     }
 }
