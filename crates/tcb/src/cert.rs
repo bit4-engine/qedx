@@ -56,7 +56,9 @@ pub enum ProofCert {
     EquationalChain {
         steps: Vec<(TcbTerm, TcbTerm, AxiomRule)>,
     },
-    /// Independent check that `d_k * d_{k+1} == 0` over `TcbRat` (chain-complex axiom).
+    /// Independent check of full exactness at degree `k` over `TcbRat`:
+    /// both `d_k * d_{k+1} == 0` (`im(d_{k+1}) <= ker(d_k)`) and
+    /// `rank(d_k) + rank(d_{k+1}) == cols(d_k)` (`im(d_{k+1}) == ker(d_k)`, i.e., `H_k = 0`).
     ChainComplexExactness {
         d_k: Vec<Vec<TcbRat>>,
         d_k_plus_1: Vec<Vec<TcbRat>>,
@@ -384,9 +386,16 @@ pub fn check_certificate(cert: &ProofCert) -> Result<ProofReceipt, TcbError> {
                     checks += 1;
                 }
             }
+            let r_k = tcb_matrix_rank(d_k);
+            let r_kp1 = tcb_matrix_rank(d_k_plus_1);
+            if r_k + r_kp1 != mid {
+                return Err(TcbError::IdentityMismatch {
+                    context: "chain complex exactness im(d_{k+1}) = ker(d_k)",
+                });
+            }
             Ok(ProofReceipt {
                 kind: "ChainComplexExactness",
-                steps_checked: checks,
+                steps_checked: checks + 2,
             })
         }
         ProofCert::LieJacobiCheck { structure } => {
@@ -457,4 +466,40 @@ pub fn check_certificate(cert: &ProofCert) -> Result<ProofReceipt, TcbError> {
             })
         }
     }
+}
+
+/// Self-contained `#![no_std]` exact rational Gaussian elimination rank over `TcbRat`.
+fn tcb_matrix_rank(mat: &[Vec<TcbRat>]) -> usize {
+    let rows = mat.len();
+    if rows == 0 {
+        return 0;
+    }
+    let cols = mat[0].len();
+    let mut work: Vec<Vec<TcbRat>> = mat.to_vec();
+    let mut rank = 0usize;
+    for col in 0..cols {
+        if rank == rows {
+            break;
+        }
+        let Some(piv_row) = (rank..rows).find(|&r| !work[r][col].is_zero()) else {
+            continue;
+        };
+        work.swap(rank, piv_row);
+        let pivot = work[rank][col].clone();
+        let pivot_row = work[rank].clone();
+        for row in work.iter_mut().skip(rank + 1) {
+            if row[col].is_zero() {
+                continue;
+            }
+            let Some(factor) = row[col].div(&pivot) else {
+                continue;
+            };
+            for (entry, pval) in row.iter_mut().zip(pivot_row.iter()).skip(col) {
+                let sub = factor.mul(pval);
+                *entry = entry.sub(&sub);
+            }
+        }
+        rank += 1;
+    }
+    rank
 }

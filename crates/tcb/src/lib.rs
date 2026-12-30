@@ -302,8 +302,18 @@ mod tests {
         let d2_bad = vec![vec![o.clone()], vec![z.clone()], vec![z.clone()]];
         assert!(matches!(
             check_certificate(&ProofCert::ChainComplexExactness {
-                d_k: d1,
+                d_k: d1.clone(),
                 d_k_plus_1: d2_bad,
+            }),
+            Err(TcbError::IdentityMismatch { .. })
+        ));
+
+        // Hollow triangle S^1: d_1 * d_2 == 0, but rank(d_1) + rank(d_2) = 2 != 3 (H_1 != 0, not exact!)
+        let d2_hollow = vec![vec![z.clone()], vec![z.clone()], vec![z.clone()]];
+        assert!(matches!(
+            check_certificate(&ProofCert::ChainComplexExactness {
+                d_k: d1,
+                d_k_plus_1: d2_hollow,
             }),
             Err(TcbError::IdentityMismatch { .. })
         ));

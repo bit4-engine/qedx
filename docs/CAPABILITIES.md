@@ -52,7 +52,7 @@
 | `LinearSystemWitness` | $A x = b$ çözüm vektörünün doğrudan matris-vektör çarpımıyla doğrulanması |
 | `EigenpairWitness` | $A v = \lambda v$ özdeğer-özvektör çiftinin doğrulanması |
 | `EquationalChain` | Zincirleme eşitlik adımlarının bütünlüğünün denetlenmesi |
-| `ChainComplexExactness` | $d_1 d_2 = 0$ zincir kompleksi kesinlik kontrolü (DoS sınırı: boyut `<= 128`) |
+| `ChainComplexExactness` | Tam kesinlik kontrolü: $d_k d_{k+1} = 0$ ve $\operatorname{im}(d_{k+1}) = \ker(d_k)$ ($\operatorname{rank}(d_k) + \operatorname{rank}(d_{k+1}) = \operatorname{cols}(d_k)$, $H_k = 0$; DoS sınırı: boyut `<= 128`) |
 | `LieJacobiCheck` | Yapı sabitlerinin antisimetrisi ve tam Jacobi özdeşliği (DoS sınırı: `n <= 16`) |
 
 ---
