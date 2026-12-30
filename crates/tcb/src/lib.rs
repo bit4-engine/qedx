@@ -172,7 +172,58 @@ mod tests {
 
     #[test]
     fn tcb_equational_chain_valid_and_rejects_zero_mul() {
-        let chain = ProofCert::EquationalChain {
+        // Strict EquationalChain: continuous pure equality steps pass
+        let eq_chain = ProofCert::EquationalChain {
+            steps: vec![
+                (
+                    parse_tcb_term("(x + 1)^2").unwrap(),
+                    parse_tcb_term("x^2 + 2*x + 1").unwrap(),
+                    AxiomRule::PolyRingEq,
+                ),
+                (
+                    parse_tcb_term("x^2 + 2*x + 1").unwrap(),
+                    parse_tcb_term("1 + 2*x + x^2").unwrap(),
+                    AxiomRule::PolyRingEq,
+                ),
+            ],
+        };
+        assert_eq!(check_certificate(&eq_chain).unwrap().steps_checked, 2);
+
+        // Disconnected EquationalChain must be rejected
+        let disconnected_eq = ProofCert::EquationalChain {
+            steps: vec![
+                (
+                    parse_tcb_term("x + 1").unwrap(),
+                    parse_tcb_term("1 + x").unwrap(),
+                    AxiomRule::PolyRingEq,
+                ),
+                (
+                    parse_tcb_term("99").unwrap(),
+                    parse_tcb_term("99").unwrap(),
+                    AxiomRule::Refl,
+                ),
+            ],
+        };
+        assert!(matches!(
+            check_certificate(&disconnected_eq),
+            Err(TcbError::RuleFailure { step: 1, .. })
+        ));
+
+        // Transformation rules rejected inside strict EquationalChain
+        let mixed_eq = ProofCert::EquationalChain {
+            steps: vec![(
+                parse_tcb_term("2*x + 2").unwrap(),
+                parse_tcb_term("2*x + 5").unwrap(),
+                AxiomRule::AddSame(TcbTerm::rat_i64(3)),
+            )],
+        };
+        assert!(matches!(
+            check_certificate(&mixed_eq),
+            Err(TcbError::RuleFailure { step: 0, .. })
+        ));
+
+        // Continuous DerivationChain allows witnessed transformations
+        let chain = ProofCert::DerivationChain {
             steps: vec![
                 (
                     parse_tcb_term("(x + 1)^2").unwrap(),
@@ -197,9 +248,30 @@ mod tests {
             ],
         };
         let receipt = check_certificate(&chain).unwrap();
+        assert_eq!(receipt.kind, "DerivationChain");
         assert_eq!(receipt.steps_checked, 4);
 
-        let bad_mul = ProofCert::EquationalChain {
+        // Disconnected DerivationChain rejected
+        let disconnected_deriv = ProofCert::DerivationChain {
+            steps: vec![
+                (
+                    parse_tcb_term("x + 1").unwrap(),
+                    parse_tcb_term("1 + x").unwrap(),
+                    AxiomRule::PolyRingEq,
+                ),
+                (
+                    parse_tcb_term("x").unwrap(),
+                    parse_tcb_term("1").unwrap(),
+                    AxiomRule::DiffEq(String::from("x")),
+                ),
+            ],
+        };
+        assert!(matches!(
+            check_certificate(&disconnected_deriv),
+            Err(TcbError::RuleFailure { step: 1, .. })
+        ));
+
+        let bad_mul = ProofCert::DerivationChain {
             steps: vec![(
                 parse_tcb_term("x + 1").unwrap(),
                 parse_tcb_term("0").unwrap(),

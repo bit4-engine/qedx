@@ -166,6 +166,28 @@ fn proof_kernel_rejects_vacuous_domain_steps_and_verifies_transcendental_identit
         QedxError::ProofVerificationFailed { .. }
     ));
 
+    // Non-Equiv relation (Implies) must fail closed in ProofKernel
+    let bogus_implies = StepGraph {
+        root: sin_pi_6,
+        final_expr: one,
+        steps: vec![Step {
+            id: StepId(0),
+            parents: vec![],
+            rule_id: RuleId::TrigIdentity,
+            relation: StepRelation::Implies,
+            before: sin_pi_6,
+            after: one,
+            added_conditions: vec![],
+            cost: 1,
+            note: String::from("disguised bogus Implies"),
+        }],
+        constraints: qedx_core::ConstraintSet::new(),
+    };
+    assert!(matches!(
+        verify_graph(&arena, &bogus_implies, &mut budget).unwrap_err(),
+        QedxError::ProofVerificationFailed { .. }
+    ));
+
     // Genuine identity: sin(pi/6)^2 + cos(pi/6)^2 + ln(e^3) -> 4 passes verify_graph.
     let cos_pi_6 = arena.unary(UnaryOp::Cos, pi_6, &mut budget).unwrap();
     let s2 = arena.pow(sin_pi_6, two, &mut budget).unwrap();

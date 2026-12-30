@@ -10,7 +10,7 @@ Directories use short names under `crates/`, while Cargo package names are prefi
 
 | Directory | Package | Environment | Role |
 | :--- | :--- | :--- | :--- |
-| `crates/tcb` | `qedx-tcb` | `#![no_std] + alloc` | Physically isolated, zero-dependency LCF-style proof certificate checker (`PolyIdentity`, `SosNonNeg`, `DerivativeCheck`, `AntiderivativeCheck`, `IdealMembership`, `LinearSystemWitness`, `EigenpairWitness`, `EquationalChain`, `ChainComplexExactness`, `LieJacobiCheck`) with DoS dimension caps |
+| `crates/tcb` | `qedx-tcb` | `#![no_std] + alloc` | Physically isolated, zero-dependency LCF-style proof certificate checker (`PolyIdentity`, `SosNonNeg`, `DerivativeCheck`, `AntiderivativeCheck`, `IdealMembership`, `LinearSystemWitness`, `EigenpairWitness`, `EquationalChain`, `DerivationChain`, `ChainComplexExactness`, `LieJacobiCheck`) with DoS dimension caps |
 | `crates/core` | `qedx-core` | `#![no_std] + alloc` | SVO exact arithmetic, `Ball64` interval arithmetic, hash-consed arena AST, deterministic `Budget`, `Constraint`, `StepGraph`, rewrite auditor `ProofKernel`, multivar, transforms, PDE, Gröbner, complex/abstract alg, `tensor_gr`, `analysis_ito`, `qft_gr`, `research_chem` |
 | `crates/units` | `qedx-units` | `#![no_std] + alloc` | 7-component SI dimensional algebra `[M, L, T, I, Θ, N, J]`, exact rational affine conversions (`°C ↔ K ↔ °F`, `km/h ↔ m/s`), `Quantity` |
 | `crates/phys` | `qedx-phys` | `#![no_std] + alloc` | CODATA constants, multi-hop `FormulaGraph`, multi-path physics solvers, dimensional analysis & Buckingham Π proofs |

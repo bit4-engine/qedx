@@ -53,7 +53,14 @@ pub enum ProofCert {
         lambda: TcbRat,
         v: Vec<TcbRat>,
     },
+    /// Strict equality chain `t_0 = t_1 = ... = t_n`: enforces continuity `steps[i].0 == steps[i-1].1`
+    /// and permits only equality-preserving axioms (`Refl`, `PolyRingEq`).
     EquationalChain {
+        steps: Vec<(TcbTerm, TcbTerm, AxiomRule)>,
+    },
+    /// Continuous witnessed transformation chain (supports `Refl`, `PolyRingEq`, `DiffEq`, `AddSame`, `MulNonZero`)
+    /// with strict continuity `steps[i].0 == steps[i-1].1`.
+    DerivationChain {
         steps: Vec<(TcbTerm, TcbTerm, AxiomRule)>,
     },
     /// Independent check of full exactness at degree `k` over `TcbRat`:
@@ -269,62 +276,16 @@ pub fn check_certificate(cert: &ProofCert) -> Result<ProofReceipt, TcbError> {
             })
         }
         ProofCert::EquationalChain { steps } => {
-            if steps.is_empty() {
-                return Err(TcbError::EmptyChain);
-            }
-            for (idx, (lhs, rhs, rule)) in steps.iter().enumerate() {
-                match rule {
-                    AxiomRule::Refl => {
-                        if lhs != rhs {
-                            return Err(TcbError::RuleFailure {
-                                step: idx,
-                                reason: String::from("Refl requires identical AST terms"),
-                            });
-                        }
-                    }
-                    AxiomRule::PolyRingEq => {
-                        if !poly_eq(lhs, rhs) {
-                            return Err(TcbError::RuleFailure {
-                                step: idx,
-                                reason: String::from("polynomial ring mismatch"),
-                            });
-                        }
-                    }
-                    AxiomRule::DiffEq(var) => {
-                        let d = diff_term(lhs, var)
-                            .map_err(|r| TcbError::RuleFailure { step: idx, reason: r })?;
-                        if !poly_eq(&d, rhs) {
-                            return Err(TcbError::RuleFailure {
-                                step: idx,
-                                reason: format!("derivative w.r.t. {var} does not match RHS"),
-                            });
-                        }
-                    }
-                    AxiomRule::AddSame(delta) => {
-                        let shifted = TcbTerm::add(lhs.clone(), delta.clone());
-                        if !poly_eq(&shifted, rhs) {
-                            return Err(TcbError::RuleFailure {
-                                step: idx,
-                                reason: String::from("AddSame witness mismatch"),
-                            });
-                        }
-                    }
-                    AxiomRule::MulNonZero(k) => {
-                        if k.is_zero() {
-                            return Err(TcbError::ZeroMultiplier);
-                        }
-                        let scaled = TcbTerm::mul(lhs.clone(), TcbTerm::Rat(k.clone()));
-                        if !poly_eq(&scaled, rhs) {
-                            return Err(TcbError::RuleFailure {
-                                step: idx,
-                                reason: String::from("MulNonZero witness mismatch"),
-                            });
-                        }
-                    }
-                }
-            }
+            verify_chain_steps(steps, true)?;
             Ok(ProofReceipt {
                 kind: "EquationalChain",
+                steps_checked: steps.len(),
+            })
+        }
+        ProofCert::DerivationChain { steps } => {
+            verify_chain_steps(steps, false)?;
+            Ok(ProofReceipt {
+                kind: "DerivationChain",
                 steps_checked: steps.len(),
             })
         }
@@ -466,6 +427,83 @@ pub fn check_certificate(cert: &ProofCert) -> Result<ProofReceipt, TcbError> {
             })
         }
     }
+}
+
+/// Shared continuous chain verifier for `EquationalChain` (strict equality-preserving rules)
+/// and `DerivationChain` (witnessed transformation steps).
+fn verify_chain_steps(
+    steps: &[(TcbTerm, TcbTerm, AxiomRule)],
+    equality_only: bool,
+) -> Result<(), TcbError> {
+    if steps.is_empty() {
+        return Err(TcbError::EmptyChain);
+    }
+    for (idx, (lhs, rhs, rule)) in steps.iter().enumerate() {
+        if idx > 0 && *lhs != steps[idx - 1].1 {
+            return Err(TcbError::RuleFailure {
+                step: idx,
+                reason: String::from("chain discontinuity: lhs does not match previous rhs"),
+            });
+        }
+        if equality_only && !matches!(rule, AxiomRule::Refl | AxiomRule::PolyRingEq) {
+            return Err(TcbError::RuleFailure {
+                step: idx,
+                reason: String::from(
+                    "EquationalChain allows only equality-preserving rules (Refl, PolyRingEq); use DerivationChain for transformations",
+                ),
+            });
+        }
+        match rule {
+            AxiomRule::Refl => {
+                if lhs != rhs {
+                    return Err(TcbError::RuleFailure {
+                        step: idx,
+                        reason: String::from("Refl requires identical AST terms"),
+                    });
+                }
+            }
+            AxiomRule::PolyRingEq => {
+                if !poly_eq(lhs, rhs) {
+                    return Err(TcbError::RuleFailure {
+                        step: idx,
+                        reason: String::from("polynomial ring mismatch"),
+                    });
+                }
+            }
+            AxiomRule::DiffEq(var) => {
+                let d = diff_term(lhs, var)
+                    .map_err(|r| TcbError::RuleFailure { step: idx, reason: r })?;
+                if !poly_eq(&d, rhs) {
+                    return Err(TcbError::RuleFailure {
+                        step: idx,
+                        reason: format!("derivative w.r.t. {var} does not match RHS"),
+                    });
+                }
+            }
+            AxiomRule::AddSame(delta) => {
+                let shifted = TcbTerm::add(lhs.clone(), delta.clone());
+                if !poly_eq(&shifted, rhs) {
+                    return Err(TcbError::RuleFailure {
+                        step: idx,
+                        reason: String::from("AddSame witness mismatch"),
+                    });
+                }
+            }
+            AxiomRule::MulNonZero(k) => {
+                if k.is_zero() {
+                    return Err(TcbError::ZeroMultiplier);
+                }
+                let scaled = TcbTerm::mul(lhs.clone(), TcbTerm::Rat(k.clone()));
+                if !poly_eq(&scaled, rhs) {
+                    return Err(TcbError::RuleFailure {
+                        step: idx,
+                        reason: String::from("MulNonZero witness mismatch"),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Self-contained `#![no_std]` exact rational Gaussian elimination rank over `TcbRat`.

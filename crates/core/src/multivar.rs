@@ -7,7 +7,6 @@ use crate::calculus::{diff, gradient, hessian, is_free_of, substitute};
 use crate::error::{QedxError, QedxResult};
 use crate::groebner::{MonomialOrder, MultiPoly, groebner_basis};
 use crate::identities::simplify_identities;
-use crate::linalg::ExactMatrix;
 use crate::num::ExactRat;
 use crate::simplify::simplify;
 use crate::solve::{EquationSolution, QuadMethod, solve_equation};
@@ -125,8 +124,8 @@ pub(crate) fn eval_at_rat(
     }
 }
 
-/// Classify a critical point using Sylvester's criterion on exact leading principal minors
-/// of the Hessian `H(f)` at `pt`.
+/// Classify a critical point of `f` using exact rational symmetric congruence (inertia `(n+, n-, n0)`)
+/// on the Hessian `H(f)` at `pt`, after verifying `grad f(pt) == 0`.
 pub fn classify_hessian_sylvester(
     arena: &mut ExprArena,
     f: ExprId,
@@ -138,46 +137,80 @@ pub fn classify_hessian_sylvester(
     if n == 0 {
         return Ok(SylvesterKind::Degenerate);
     }
+    let g_exprs = gradient(arena, f, vars, budget)?;
+    for &gi in &g_exprs {
+        let gv = eval_at_rat(arena, gi, pt, budget)?;
+        if !gv.is_zero() {
+            return Err(QedxError::DomainError(
+                "point is not a critical point (gradient is non-zero)",
+            ));
+        }
+    }
+
     let h_exprs = hessian(arena, f, vars, budget)?;
-    let mut h_mat = ExactMatrix::zeros(n, n);
+    let mut h = vec![vec![ExactRat::zero(); n]; n];
     for (i, row) in h_exprs.iter().enumerate() {
         for (j, &cell) in row.iter().enumerate() {
-            let val = eval_at_rat(arena, cell, pt, budget)?;
-            h_mat.set(i, j, val);
+            h[i][j] = eval_at_rat(arena, cell, pt, budget)?;
         }
     }
 
-    let mut minors = Vec::with_capacity(n);
-    for k in 1..=n {
-        let mut sub = ExactMatrix::zeros(k, k);
-        for i in 0..k {
-            for j in 0..k {
-                sub.set(i, j, h_mat.get(i, j).clone());
+    // Exact symmetric congruence P * H * P^T = D to compute inertia (n_plus, n_minus, n_zero)
+    let mut n_plus = 0usize;
+    let mut n_minus = 0usize;
+    for k in 0..n {
+        if h[k][k].is_zero() {
+            if let Some(j) = ((k + 1)..n).find(|&j| !h[j][j].is_zero()) {
+                h.swap(k, j);
+                for row in &mut h {
+                    row.swap(k, j);
+                }
+            } else if let Some(j) = ((k + 1)..n).find(|&j| !h[k][j].is_zero()) {
+                // Symmetric congruence: row_k += row_j, then col_k += col_j => h[k][k] = 2 * h[k][j] != 0
+                #[allow(clippy::needless_range_loop)]
+                for c in k..n {
+                    let add_v = h[j][c].clone();
+                    h[k][c] = h[k][c].add(&add_v, budget)?;
+                }
+                for row in h.iter_mut().take(n).skip(k) {
+                    let add_v = row[j].clone();
+                    row[k] = row[k].add(&add_v, budget)?;
+                }
+            } else {
+                continue;
             }
         }
-        let d = sub.det(budget)?;
-        minors.push(d);
+        let piv = h[k][k].clone();
+        if piv.is_neg() {
+            n_minus += 1;
+        } else {
+            n_plus += 1;
+        }
+        let piv_row: Vec<ExactRat> = h[k][k..n].to_vec();
+        #[allow(clippy::needless_range_loop)]
+        for i in (k + 1)..n {
+            if h[i][k].is_zero() {
+                continue;
+            }
+            let factor = h[i][k].div(&piv, budget)?;
+            for (c_off, pv) in piv_row.iter().enumerate() {
+                let c = k + c_off;
+                let sub = factor.mul(pv, budget)?;
+                h[i][c] = h[i][c].sub(&sub, budget)?;
+            }
+            h[k][i] = ExactRat::zero();
+        }
     }
 
-    if minors.iter().any(ExactRat::is_zero) {
-        return Ok(SylvesterKind::Degenerate);
+    if n_plus == n {
+        Ok(SylvesterKind::LocalMin)
+    } else if n_minus == n {
+        Ok(SylvesterKind::LocalMax)
+    } else if n_plus > 0 && n_minus > 0 {
+        Ok(SylvesterKind::Saddle)
+    } else {
+        Ok(SylvesterKind::Degenerate)
     }
-    // Positive definite: all Δ_k > 0
-    if minors.iter().all(|m| !m.is_neg() && !m.is_zero()) {
-        return Ok(SylvesterKind::LocalMin);
-    }
-    // Negative definite: (-1)^k Δ_k > 0 (Δ_1 < 0, Δ_2 > 0, Δ_3 < 0, ...)
-    let neg_def = minors.iter().enumerate().all(|(idx, m)| {
-        if idx % 2 == 0 {
-            m.is_neg()
-        } else {
-            !m.is_neg() && !m.is_zero()
-        }
-    });
-    if neg_def {
-        return Ok(SylvesterKind::LocalMax);
-    }
-    Ok(SylvesterKind::Saddle)
 }
 
 /// Exact 2D Lagrange multiplier critical points `(x, y, f(x, y))` for `f(x, y)` subject to `g(x, y) = 0`.
@@ -272,9 +305,14 @@ pub fn lagrange_multipliers_2d(
 
     let mut out = Vec::new();
     for (xv, yv) in candidates {
-        // Dedup and check g(xv, yv) == 0
+        // Dedup, verify g(xv, yv) == 0, and enforce LICQ (grad g != 0)
         let g_val = eval_at_rat(arena, g, &[(x, xv.clone()), (y, yv.clone())], budget)?;
         if !g_val.is_zero() {
+            continue;
+        }
+        let gx_val = eval_at_rat(arena, gx, &[(x, xv.clone()), (y, yv.clone())], budget)?;
+        let gy_val = eval_at_rat(arena, gy, &[(x, xv.clone()), (y, yv.clone())], budget)?;
+        if gx_val.is_zero() && gy_val.is_zero() {
             continue;
         }
         let f_val = eval_at_rat(arena, f, &[(x, xv.clone()), (y, yv.clone())], budget)?;
@@ -500,5 +538,72 @@ mod tests {
         let ell_pts = lagrange_multipliers_2d(&mut arena, f_xy, g_ell, x, y, &mut budget).unwrap();
         assert_eq!(ell_pts.len(), 4);
         assert!(ell_pts.contains(&(ExactRat::from_i64(2), ExactRat::one(), ExactRat::from_i64(2))));
+
+        // Saddle with zero leading principal minor: f = x*y at (0,0) -> Saddle (NOT Degenerate!)
+        let k_xy = classify_hessian_sylvester(
+            &mut arena,
+            f_xy,
+            &[x, y],
+            &[(x, ExactRat::zero()), (y, ExactRat::zero())],
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(k_xy, SylvesterKind::Saddle);
+
+        // 3D indefinite degenerate: f = x^2 - y^2 at (0,0,0) -> Saddle (n+=1, n-=1, n0=1)
+        let z = arena.intern_sym("z");
+        let x2_m_y2 = arena.sub(x2, y2, &mut budget).unwrap();
+        let k_indef = classify_hessian_sylvester(
+            &mut arena,
+            x2_m_y2,
+            &[x, y, z],
+            &[(x, ExactRat::zero()), (y, ExactRat::zero()), (z, ExactRat::zero())],
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(k_indef, SylvesterKind::Saddle);
+
+        // Truly degenerate: f = x^2 + y^4 at (0,0) -> Degenerate
+        let y4 = arena.pow(vy, four, &mut budget).unwrap();
+        let f_deg = arena.add(vec![x2, y4], &mut budget).unwrap();
+        let k_deg = classify_hessian_sylvester(
+            &mut arena,
+            f_deg,
+            &[x, y],
+            &[(x, ExactRat::zero()), (y, ExactRat::zero())],
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(k_deg, SylvesterKind::Degenerate);
+
+        // Non-critical point rejected
+        assert!(classify_hessian_sylvester(
+            &mut arena,
+            circ,
+            &[x, y],
+            &[(x, ExactRat::one()), (y, ExactRat::zero())],
+            &mut budget,
+        ).is_err());
+
+        // LICQ singular cusp g = y^2 - x^3 at (0,0) must NOT be returned;
+        // genuine non-singular point (4/9, -8/27) where grad g = (-16/27, -16/27) IS kept
+        let three = arena.int(3, &mut budget).unwrap();
+        let x3 = arena.pow(vx, three, &mut budget).unwrap();
+        let g_cusp = arena.sub(y2, x3, &mut budget).unwrap();
+        let cusp_pts = lagrange_multipliers_2d(&mut arena, xpy, g_cusp, x, y, &mut budget).unwrap();
+        assert!(!cusp_pts.iter().any(|(xv, yv, _)| xv.is_zero() && yv.is_zero()));
+        let expected_x = ExactRat::new(
+            crate::num::ExactInt::from_i64(4),
+            crate::num::ExactInt::from_i64(9),
+            &mut budget,
+        )
+        .unwrap();
+        let expected_y = ExactRat::new(
+            crate::num::ExactInt::from_i64(-8),
+            crate::num::ExactInt::from_i64(27),
+            &mut budget,
+        )
+        .unwrap();
+        assert!(cusp_pts.iter().any(|(xv, yv, _)| *xv == expected_x && *yv == expected_y));
     }
 }

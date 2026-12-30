@@ -14,7 +14,7 @@ Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV br
 
 - **Zero Floating-Point Drift & `Ball64` Enclosures:** Arbitrary-precision SVO `BigInt` / `BigRational` (`ExactInt`, `ExactRat`) and exact algebraic radicals/constants ($\sqrt{n}, \pi, e, i$) ensure `0.1 + 0.2 = 3/10`, paired with outward-ULP `Ball64` interval arithmetic (`mid ± rad`) for transcendentals.
 - **Fuel-Bounded `#![no_std]` Arena AST:** Hash-consed `ExprArena` with deterministic `Budget` limits prevents runaway polynomial blowups and guarantees total memory safety (`#![forbid(unsafe_code)]` across core, TCB, and domain crates).
-- **Isolated LCF TCB (`qedx-tcb`) + `StepGraph` / `ProofKernel`:** Every algebraic rewrite records its `RuleId`, side-conditions (`ConstraintSet`), cost, and multi-tier verbosity (`Compact`, `Standard`, `Pedagogic`), audited by `verify_graph`, while zero-dependency `qedx-tcb` independently checks proof certificates (`PolyIdentity`, `SosNonNeg`, `DerivativeCheck`, `AntiderivativeCheck`, `IdealMembership`, `LinearSystemWitness`, `EigenpairWitness`, `EquationalChain`, `ChainComplexExactness`, `LieJacobiCheck`).
+- **Isolated LCF TCB (`qedx-tcb`) + `StepGraph` / `ProofKernel`:** Every algebraic rewrite records its `RuleId`, side-conditions (`ConstraintSet`), cost, and multi-tier verbosity (`Compact`, `Standard`, `Pedagogic`), audited by `verify_graph`, while zero-dependency `qedx-tcb` independently checks proof certificates (`PolyIdentity`, `SosNonNeg`, `DerivativeCheck`, `AntiderivativeCheck`, `IdealMembership`, `LinearSystemWitness`, `EigenpairWitness`, `EquationalChain`, `DerivationChain`, `ChainComplexExactness`, `LieJacobiCheck`).
 - **Anti-Reward-Hacking RLVR & TIR-Native PRM (`qedx-verify`):** Sign-aware Schwartz–Zippel + bounded symbolic equivalence rejects false domain collapses (e.g., $\sqrt{x^2} \not\equiv x$), while `score_math_steps_grounded` and `STRICT_DOMAIN_VERBS` guard `<c>...</c><r>...</r>` TIR scoring against off-task hijacks (`OffTask = 0.0`, wrong-final cap `<= 0.02`) and pinpoint `first_error_step`.
 - **Zero-Poisoning Synthetic Data Factory (`qedx-gen`) & Lean 4 Bridge:** Deterministic `(seed, shard_id)` Rayon backward generator across **76 active families (`L0..L6`)** emitting Multi-Path solutions, Backtrack self-corrections, clean single-call TIR traces, Socratic/WhatIf dialogues, and formal proofs/refutations in ChatML and JSONL—with `exam_v2` oracle **76/76 (`1.0 / 1.0 / 1.0`)** and an optional `LeanVerifier` RLVR bridge (`crates/py/python/qedx/lean_bridge.py`).
 - **Full STEM & Graduate Coverage (`L0..L6`):**
@@ -41,7 +41,7 @@ Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV br
 | `qedx-cli` | [`crates/cli`](crates/cli) | std | `forbid` | Unified developer, benchmark, didactic, and dataset generation CLI |
 
 Further details:
-- [`docs/CAPABILITIES.md`](docs/CAPABILITIES.md) — pure capabilities matrix (11 crates, 134 TIR verbs, 10 TCB certs, 76 families)
+- [`docs/CAPABILITIES.md`](docs/CAPABILITIES.md) — pure capabilities matrix (11 crates, 134 TIR verbs, 11 TCB certs, 76 families)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - [`docs/ROADMAP.md`](docs/ROADMAP.md)
 

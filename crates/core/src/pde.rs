@@ -45,9 +45,14 @@ pub fn solve_pde_mode(
     amp: &ExactRat,
     budget: &mut Budget,
 ) -> QedxResult<PdeModeSolution> {
-    if mode_n == 0 || length.is_zero() || length.is_neg() || param.is_zero() || param.is_neg() {
+    if (mode_n == 0 && bc == BoundaryCond::DirichletZero)
+        || length.is_zero()
+        || length.is_neg()
+        || param.is_zero()
+        || param.is_neg()
+    {
         return Err(QedxError::DomainError(
-            "PDE solver requires mode_n >= 1, L > 0, and positive physical parameter",
+            "PDE solver requires mode_n >= 1 for Dirichlet (or >= 0 for Neumann), L > 0, and positive physical parameter",
         ));
     }
     let x = arena.intern_sym("x");
@@ -179,5 +184,33 @@ mod tests {
         )
         .unwrap();
         assert!(lap.pde_residual_zero);
+
+        // Neumann n = 0 fundamental constant mode is valid (eigenvalue 0, residual 0)
+        let n0 = solve_pde_mode(
+            &mut arena,
+            PdeKind::Heat1D,
+            &ExactRat::from_i64(2),
+            &ExactRat::one(),
+            BoundaryCond::NeumannZero,
+            0,
+            &ExactRat::from_i64(7),
+            &mut budget,
+        )
+        .unwrap();
+        assert!(n0.pde_residual_zero);
+        assert_eq!(n0.eigenvalue, arena.int(0, &mut budget).unwrap());
+        assert_eq!(n0.full_expr, arena.int(7, &mut budget).unwrap());
+
+        // Dirichlet n = 0 remains invalid
+        assert!(solve_pde_mode(
+            &mut arena,
+            PdeKind::Heat1D,
+            &ExactRat::from_i64(2),
+            &ExactRat::one(),
+            BoundaryCond::DirichletZero,
+            0,
+            &ExactRat::from_i64(7),
+            &mut budget,
+        ).is_err());
     }
 }

@@ -97,14 +97,22 @@ pub fn asymptotic_inf(
     if let Ok(LimitValue::Finite(v)) = limit(arena, e, x, LimitPoint::PosInf, budget) {
         let vs = simplify_identities(arena, v, budget)?.final_expr;
         let is_z = matches!(arena.node(vs), ExprNode::Rat(r) if r.is_zero());
+        if is_z {
+            if matches!(arena.node(e), ExprNode::Rat(r) if r.is_zero()) {
+                return Ok(AsymptoticResult {
+                    dominant: vs,
+                    exponent: None,
+                    class: AsymptoticClass::Zero,
+                });
+            }
+            return Err(crate::error::QedxError::DomainError(
+                "non-zero decaying expression cannot have asymptotic 0 (f ~ 0 is undefined)",
+            ));
+        }
         return Ok(AsymptoticResult {
             dominant: vs,
-            exponent: if is_z { None } else { Some(ExactRat::zero()) },
-            class: if is_z {
-                AsymptoticClass::Zero
-            } else {
-                AsymptoticClass::Constant
-            },
+            exponent: Some(ExactRat::zero()),
+            class: AsymptoticClass::Constant,
         });
     }
 
@@ -129,6 +137,64 @@ fn contains_exp_in(arena: &ExprArena, id: ExprId, var: SymId) -> bool {
     }
 }
 
+fn has_positive_int_pole(denom: &UniPoly, budget: &mut Budget) -> bool {
+    let Ok(fact) = denom.factor_over_q(budget) else {
+        return false;
+    };
+    for (factor, _) in fact.factors {
+        if factor.degree() == 1 && !factor.coeffs[1].is_zero()
+            && let Ok(neg_c0) = factor.coeffs[0].neg(budget)
+            && let Ok(root) = neg_c0.div(&factor.coeffs[1], budget)
+            && root.is_int()
+            && !root.is_neg()
+            && !root.is_zero()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_term_denoms(arena: &ExprArena, id: ExprId, out: &mut alloc::vec::Vec<ExprId>) {
+    match arena.node(id) {
+        ExprNode::Pow(base, exp) => {
+            if let ExprNode::Rat(r) = arena.node(*exp)
+                && r.is_neg()
+                && !out.contains(base)
+            {
+                out.push(*base);
+            }
+            collect_term_denoms(arena, *base, out);
+            collect_term_denoms(arena, *exp, out);
+        }
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
+            for &x in xs {
+                collect_term_denoms(arena, x, out);
+            }
+        }
+        ExprNode::Unary(_, inner) => collect_term_denoms(arena, *inner, out),
+        ExprNode::Rel(_, l, r) => {
+            collect_term_denoms(arena, *l, out);
+            collect_term_denoms(arena, *r, out);
+        }
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => {}
+    }
+}
+
+fn expr_has_positive_int_pole(arena: &ExprArena, expr: ExprId, n: SymId, budget: &mut Budget) -> bool {
+    let mut denoms = alloc::vec::Vec::new();
+    collect_term_denoms(arena, expr, &mut denoms);
+    for d in denoms {
+        if let Ok(Some(poly)) = UniPoly::from_expr(arena, d, n, budget)
+            && poly.degree() >= 1
+            && has_positive_int_pole(&poly, budget)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Rigorous infinite series convergence analyzer `∑_{n >= 1} a_n` combining:
 /// 1. Rational Limit Comparison / p-series (`deg(Q) - deg(P) >= 2`),
 /// 2. Factorial / exponential Ratio Test (`lim |a_{n+1}/a_n|`),
@@ -141,6 +207,15 @@ pub fn series_convergence(
 ) -> QedxResult<ConvergenceReport> {
     let e = simplify_identities(arena, term, budget)?.final_expr;
 
+    // 0. Check for undefined terms at positive integer indices n >= 1
+    if expr_has_positive_int_pole(arena, e, n, budget) {
+        return Ok(ConvergenceReport {
+            verdict: ConvergenceVerdict::Divergent,
+            test_name: "pole_at_integer_index",
+            detail: String::from("denominator vanishes at a positive integer index n >= 1"),
+        });
+    }
+
     // 1. Exact rational series ∑ P(n)/Q(n) -> converges iff deg(Q) >= deg(P) + 2 (or P == 0)
     if let Ok((numer, denom)) = extract_rat_polys(arena, e, n, budget) {
         if numer.is_zero() {
@@ -148,6 +223,13 @@ pub fn series_convergence(
                 verdict: ConvergenceVerdict::Convergent,
                 test_name: "zero_series",
                 detail: String::from("term is identically zero"),
+            });
+        }
+        if has_positive_int_pole(&denom, budget) {
+            return Ok(ConvergenceReport {
+                verdict: ConvergenceVerdict::Divergent,
+                test_name: "pole_at_integer_index",
+                detail: String::from("denominator vanishes at a positive integer index n >= 1"),
             });
         }
         let dp = numer.degree() as i64;
@@ -649,5 +731,40 @@ mod tests {
         let b2 = arena.div(one, d2, &mut budget).unwrap();
         let rb2 = series_convergence(&mut arena, b2, n, &mut budget).unwrap();
         assert_eq!(rb2.verdict, ConvergenceVerdict::Convergent);
+
+        // Poles at positive integer indices n >= 1 must be Divergent
+        let n_minus_2 = arena.sub(vn, two, &mut budget).unwrap();
+        let nm2_sq = arena.pow(n_minus_2, two, &mut budget).unwrap();
+        let pole_s = arena.div(one, nm2_sq, &mut budget).unwrap();
+        let rp = series_convergence(&mut arena, pole_s, n, &mut budget).unwrap();
+        assert_eq!(rp.verdict, ConvergenceVerdict::Divergent);
+        assert_eq!(rp.test_name, "pole_at_integer_index");
+
+        let neg_one = arena.int(-1, &mut budget).unwrap();
+        let alt_num = arena.pow(neg_one, vn, &mut budget).unwrap();
+        let n_minus_3 = arena.sub(vn, three, &mut budget).unwrap();
+        let alt_pole = arena.div(alt_num, n_minus_3, &mut budget).unwrap();
+        let rap = series_convergence(&mut arena, alt_pole, n, &mut budget).unwrap();
+        assert_eq!(rap.verdict, ConvergenceVerdict::Divergent);
+        assert_eq!(rap.test_name, "pole_at_integer_index");
+
+        // Non-zero decaying function must NOT claim asymptotic ~ 0
+        let lnx = arena.unary(UnaryOp::Ln, vx, &mut budget).unwrap();
+        let inv_lnx = arena.div(one, lnx, &mut budget).unwrap();
+        if let Ok(a_ln) = asymptotic_inf(&mut arena, inv_lnx, x, &mut budget) {
+            assert_ne!(a_ln.class, AsymptoticClass::Zero);
+        }
+        let sqx = arena.unary(UnaryOp::Sqrt, vx, &mut budget).unwrap();
+        let inv_sqx = arena.div(one, sqx, &mut budget).unwrap();
+        if let Ok(a_sq) = asymptotic_inf(&mut arena, inv_sqx, x, &mut budget) {
+            assert_ne!(a_sq.class, AsymptoticClass::Zero);
+        }
+
+        // Identically zero expression still returns Zero
+        let zero = arena.int(0, &mut budget).unwrap();
+        assert_eq!(
+            asymptotic_inf(&mut arena, zero, x, &mut budget).unwrap().class,
+            AsymptoticClass::Zero
+        );
     }
 }

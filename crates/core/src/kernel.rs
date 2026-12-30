@@ -98,8 +98,8 @@ pub fn verify_graph(
         if step.rule_id == RuleId::PowZero {
             check_pow_zero_conditions(arena, step.before, &step.added_conditions, step.id.0)?;
         }
-        if step.relation == StepRelation::Equiv {
-            verify_equiv_step(
+        match step.relation {
+            StepRelation::Equiv => verify_equiv_step(
                 arena,
                 step.id.0,
                 step.rule_id,
@@ -107,7 +107,13 @@ pub fn verify_graph(
                 step.after,
                 &graph.constraints.items,
                 budget,
-            )?;
+            )?,
+            _ => {
+                return Err(QedxError::ProofVerificationFailed {
+                    step_id: step.id.0,
+                    reason: "non-Equiv step relation rejected: ProofKernel only certifies verified Equiv steps",
+                });
+            }
         }
     }
 
