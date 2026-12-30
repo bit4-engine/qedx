@@ -41,6 +41,7 @@ Designed for [Bit4](https://github.com/bit4-engine) training and live zero-KV br
 | `qedx-cli` | [`crates/cli`](crates/cli) | std | `forbid` | Unified developer, benchmark, didactic, and dataset generation CLI |
 
 Further details:
+- [`docs/CAPABILITIES.md`](docs/CAPABILITIES.md) — pure capabilities matrix (11 crates, 134 TIR verbs, 10 TCB certs, 76 families)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - [`docs/ROADMAP.md`](docs/ROADMAP.md)
 
