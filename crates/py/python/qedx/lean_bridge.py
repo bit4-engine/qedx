@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,11 +14,14 @@ from typing import Callable
 
 FORBIDDEN_LEAN_TOKENS_RE = re.compile(
     r"(?:\b(?:sorry|admit|axiom|constant|opaque|unsafe|extern|native_decide|"
-    r"partial|implemented_by|arbitrary|set_option|macro|macro_rules|elab|syntax)\b"
+    r"partial|implemented_by|arbitrary|set_option|macro|macro_rules|elab|syntax|"
+    r"attribute|run_cmd|initialize)\b"
+    r"|\blocal\s+instance\b"
     r"|#(?:eval|check|print)\b"
     r"|\b(?:exact|apply|rw|simp)\?)"
 )
 _DECL_KEYWORD_RE = re.compile(r"\b(?:theorem|lemma)\b")
+_IMPORT_LINE_RE = re.compile(r"^\s*import\s+([A-Za-z0-9_.]+)", re.MULTILINE)
 
 
 @dataclass
@@ -102,10 +106,56 @@ class LeanVerifier:
         lean_bin: str | None = None,
         timeout_seconds: float = 15.0,
         runner: Callable[[str], tuple[bool, str]] | None = None,
+        max_memory_mb: int = 1024,
+        max_heartbeats: int = 200_000,
+        allowed_imports: tuple[str, ...] = (),
+        project_dir: str | Path | None = None,
     ) -> None:
-        self.lean_bin = lean_bin or os.environ.get("QEDX_LEAN_BIN") or shutil.which("lean")
+        elan_lean = Path.home() / ".elan" / "bin" / "lean"
+        discovered = (
+            lean_bin
+            or os.environ.get("QEDX_LEAN_BIN")
+            or shutil.which("lean")
+            or (str(elan_lean) if elan_lean.is_file() else None)
+        )
+        self.lean_bin = discovered
         self.timeout_seconds = float(timeout_seconds)
         self.runner = runner
+        self.max_memory_mb = int(max_memory_mb)
+        self.max_heartbeats = int(max_heartbeats)
+        self.allowed_imports = tuple(allowed_imports)
+        self.project_dir = Path(project_dir) if project_dir is not None else None
+
+    def wrap_source(self, proof_source: str) -> str:
+        """Prepend verifier-owned heartbeat cap (user proofs cannot set_option)."""
+        return f"set_option maxHeartbeats {self.max_heartbeats}\n{proof_source}"
+
+    def _make_preexec_fn(self) -> Callable[[], None] | None:
+        if os.name != "posix":
+            return None
+        try:
+            import resource
+        except ImportError:
+            return None
+        cpu_limit = max(1, int(self.timeout_seconds) + 1)
+        mem_bytes = max(64, self.max_memory_mb) * 1024 * 1024
+
+        def _limit() -> None:
+            for kind, val in (
+                (resource.RLIMIT_CPU, cpu_limit),
+                (resource.RLIMIT_DATA, mem_bytes),
+            ):
+                try:
+                    resource.setrlimit(kind, (val, val))
+                except (ValueError, OSError):
+                    pass
+            if sys.platform.startswith("linux"):
+                try:
+                    resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+                except (ValueError, OSError):
+                    pass
+
+        return _limit
 
     def verify(self, theorem_header: str, proof_source: str) -> LeanVerifyReport:
         clean_header = _norm_ws(theorem_header)
@@ -128,6 +178,17 @@ class LeanVerifier:
                 error_kind="ProofHackAttempt",
                 message=f"forbidden Lean token detected: {bad.group(0)}",
             )
+
+        for imp_m in _IMPORT_LINE_RE.finditer(code_only):
+            mod = imp_m.group(1)
+            if mod not in self.allowed_imports:
+                return LeanVerifyReport(
+                    verified=False,
+                    reward=0.0,
+                    backend="antihack",
+                    error_kind="ProofHackAttempt",
+                    message=f"disallowed Lean import: {mod}",
+                )
 
         if ":=" not in code_only:
             return LeanVerifyReport(
@@ -160,8 +221,9 @@ class LeanVerifier:
                 message="theorem statement header was altered or missing before ':='",
             )
 
+        wrapped_source = self.wrap_source(proof_source)
         if self.runner is not None:
-            ok, msg = self.runner(proof_source)
+            ok, msg = self.runner(wrapped_source)
             return LeanVerifyReport(
                 verified=bool(ok),
                 reward=1.0 if ok else 0.0,
@@ -181,13 +243,23 @@ class LeanVerifier:
 
         with tempfile.TemporaryDirectory(prefix="qedx_lean_") as tmp:
             path = Path(tmp) / "Check.lean"
-            path.write_text(proof_source, encoding="utf-8")
+            path.write_text(wrapped_source, encoding="utf-8")
+            if self.project_dir is not None:
+                elan_lake = Path.home() / ".elan" / "bin" / "lake"
+                lake_bin = shutil.which("lake") or (str(elan_lake) if elan_lake.is_file() else "lake")
+                cmd = [lake_bin, "env", "lean", str(path)]
+                cwd: str | None = str(self.project_dir)
+            else:
+                cmd = [self.lean_bin, str(path)]
+                cwd = None
             try:
                 proc = subprocess.run(
-                    [self.lean_bin, str(path)],
+                    cmd,
+                    cwd=cwd,
                     capture_output=True,
                     text=True,
                     timeout=self.timeout_seconds,
+                    preexec_fn=self._make_preexec_fn(),
                     check=False,
                 )
             except subprocess.TimeoutExpired:

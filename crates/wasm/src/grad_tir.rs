@@ -1,14 +1,14 @@
 use qedx_core::{
-    BoundaryCond, Budget, ExactMatrix, ExprArena, LieAlgebraKind, MonomialOrder, MultiPoly,
-    PdeKind, Point2Rat, Point3Rat, UniPoly, asymptotic_inf, bayes_posterior,
+    BoundaryCond, Budget, ExactMatrix, ExprArena, GeneralMetric, LieAlgebraKind, MonomialOrder,
+    MultiPoly, PdeKind, Point2Rat, Point3Rat, UniPoly, asymptotic_inf, bayes_posterior,
     betti_number_from_boundaries, binomial_pmf, conic_eccentricity_sq, contour_integral_real_axis,
-    curl, eval_expr_ball, geometric_pmf, gram_schmidt_2d_orth, groebner_basis,
-    inv_laplace_transform, ito_lemma_1d, jordan_normal_form, l2_inner_product_poly,
+    curl, einstein_tensor_general, eval_expr_ball, geometric_pmf, gram_schmidt_2d_orth,
+    groebner_basis, inv_laplace_transform, ito_lemma_1d, jordan_normal_form, l2_inner_product_poly,
     lagrange_multipliers_2d, lagrange_multipliers_2d_exact, laplace_transform, laplacian,
-    law_of_cosines_c_sq, lie_bracket_basis, linear_recurrence_nth, markov_steady_state_2x2,
-    matrix_exp_2x2, point_to_line_dist_sq_2d, point_to_plane_dist_sq_3d, residue_at_pole,
-    ricci_scalar_2d_diagonal, series_convergence, solve_pde_mode, su2_casimir_eigenvalue,
-    sylow_counts, triangle_area_2d,
+    law_of_cosines_c_sq, lie_bracket_basis, lie_su3_bracket, linear_recurrence_nth,
+    markov_steady_state_2x2, matrix_exp_2x2, point_to_line_dist_sq_2d, point_to_plane_dist_sq_3d,
+    residue_at_pole, ricci_scalar_2d_diagonal, ricci_scalar_general, series_convergence,
+    solve_pde_mode, su2_casimir_eigenvalue, sylow_counts, triangle_area_2d,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_tcb::{
@@ -28,17 +28,19 @@ use crate::tir::{
 
 #[cfg(feature = "chem")]
 use qedx_chem::{
-    catalytic_step_delta, classify_sub_elim, colligative_delta_t, eyring_rate_ball, huckel_mo,
-    octahedral_cfse_dq, organometallic_electron_count, point_group_reduce,
-    secular_2orbital_energies, standard_cell_potential, vsepr_geometry,
+    apply_smiles_reaction, catalytic_step_delta, cip_ez_alkenes, cip_rs_centers,
+    classify_sub_elim, colligative_delta_t, eyring_rate_ball, huckel_mo, MolGraph,
+    octahedral_cfse_dq, organometallic_electron_count, organometallic_electron_count_ext,
+    point_group_reduce, secular_2orbital_energies, standard_cell_potential, vsepr_geometry,
     woodward_hoffmann_cycloaddition, woodward_hoffmann_electrocyclic,
 };
 #[cfg(feature = "phys")]
 use qedx_phys::{
-    RigidBodyShape, canonical_partition_discrete, dirac_trace_4, double_slit_fringe_spacing,
-    euler_lagrange, faraday_emf, fock_ladder_action, kepler_period_ratio_sq, kirchhoff_two_loop,
-    legendre_hamiltonian, matrix_commutator, minkowski_dot, moment_of_inertia, poisson_bracket,
-    radioactive_remaining, rolling_incline_speed_sq, schwarzschild_redshift_sq,
+    RigidBodyShape, canonical_partition_discrete, dirac_trace_4, dirac_trace_gamma5_4,
+    dirac_trace_slashed_4, double_slit_fringe_spacing, euler_lagrange, faraday_emf,
+    fock_ladder_action, kepler_period_ratio_sq, kirchhoff_two_loop, legendre_hamiltonian,
+    matrix_commutator, minkowski_dot, moment_of_inertia, parse_boson_ops, poisson_bracket,
+    radioactive_remaining, rolling_incline_speed_sq, schwarzschild_redshift_sq, wick_vev_boson,
 };
 
 pub(crate) fn try_exec_grad(
@@ -142,6 +144,21 @@ pub(crate) fn try_exec_grad(
         "wh_cyclo" => exec_wh_cyclo(inner, bindings, budget),
         #[cfg(feature = "chem")]
         "secular2" => exec_secular2(inner, bindings, budget),
+        "ricci_metric" => exec_ricci_metric(inner, bindings, budget),
+        "einstein_metric" => exec_einstein_metric(inner, bindings, budget),
+        "lie_su3_bracket" => exec_lie_su3_bracket(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "dirac_slash4" => exec_dirac_slash4(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "dirac_g5" => exec_dirac_g5(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "wick_boson" => exec_wick_boson(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "smiles_react" => exec_smiles_react(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "cip_stereo" => exec_cip_stereo(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "ve_count_ext" => exec_ve_count_ext(inner, bindings, budget),
         _ => return None,
     };
     Some(res)
@@ -1794,6 +1811,298 @@ fn exec_secular2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budg
     };
     match secular_2orbital_energies(&alpha, &beta, &s, budget) {
         Ok((eb, eab)) => ok_tag(&format!("[{eb}, {eab}]")),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+fn parse_sym_matrix_and_coords(
+    mat_raw: &str,
+    coords_raw: &str,
+    arena: &mut ExprArena,
+    budget: &mut Budget,
+) -> Result<GeneralMetric, String> {
+    let m = mat_raw.trim();
+    if !(m.starts_with('[') && m.ends_with(']')) {
+        return Err(err_tag("InvalidArgs", "metric matrix must be [[...], [...]]"));
+    }
+    let inner_m = &m[1..m.len() - 1];
+    let row_strs = split_top_args(inner_m);
+    if !(2..=4).contains(&row_strs.len()) {
+        return Err(err_tag("InvalidArgs", "metric dimension must be 2..=4"));
+    }
+    let mut g = Vec::with_capacity(row_strs.len());
+    for rs in row_strs {
+        let r = rs.trim();
+        if !(r.starts_with('[') && r.ends_with(']')) {
+            return Err(err_tag("InvalidArgs", "metric row must be [...]"));
+        }
+        let cols = split_top_args(&r[1..r.len() - 1]);
+        if cols.len() != g.capacity() {
+            return Err(err_tag("InvalidArgs", "metric matrix must be square"));
+        }
+        let mut row = Vec::with_capacity(cols.len());
+        for c in cols {
+            match parse_expr(c.trim(), ParseMode::Lenient, arena, budget) {
+                Ok(id) => row.push(id),
+                Err(e) => return Err(err_tag("ParseError", &format!("{e}"))),
+            }
+        }
+        g.push(row);
+    }
+    let cs = coords_raw.trim();
+    let cs_inner = cs
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(cs);
+    let coord_strs = split_top_args(cs_inner);
+    if coord_strs.len() != g.len() {
+        return Err(err_tag("InvalidArgs", "coords length must match metric dimension"));
+    }
+    let coords = coord_strs
+        .into_iter()
+        .map(|s| arena.intern_sym(s.trim()))
+        .collect();
+    Ok(GeneralMetric { coords, g })
+}
+
+fn exec_ricci_metric(
+    inner: &str,
+    _bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "ricci_metric expects ricci_metric([[...]], [coords])");
+    }
+    let mut arena = ExprArena::new();
+    let metric = match parse_sym_matrix_and_coords(args[0], args[1], &mut arena, budget) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    match ricci_scalar_general(&mut arena, &metric, budget) {
+        Ok(id) => ok_tag(&format_expr(&arena, id, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_einstein_metric(
+    inner: &str,
+    _bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag(
+            "InvalidArgs",
+            "einstein_metric expects einstein_metric([[...]], [coords])",
+        );
+    }
+    let mut arena = ExprArena::new();
+    let metric = match parse_sym_matrix_and_coords(args[0], args[1], &mut arena, budget) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    match einstein_tensor_general(&mut arena, &metric, budget) {
+        Ok(mat) => {
+            let rows: Vec<String> = mat
+                .into_iter()
+                .map(|row| {
+                    let cols: Vec<String> = row
+                        .into_iter()
+                        .map(|id| format_expr(&arena, id, FormatKind::Plain))
+                        .collect();
+                    format!("[{}]", cols.join(", "))
+                })
+                .collect();
+            ok_tag(&format!("[{}]", rows.join(", ")))
+        }
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_lie_su3_bracket(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "lie_su3_bracket expects lie_su3_bracket(a, b)");
+    }
+    let a = match resolve_usize(args[0], bindings, budget) {
+        Ok(v) if v < 8 => v,
+        Ok(_) => return err_tag("DomainError", "su(3) index must be in 0..=7"),
+        Err(e) => return e,
+    };
+    let b = match resolve_usize(args[1], bindings, budget) {
+        Ok(v) if v < 8 => v,
+        Ok(_) => return err_tag("DomainError", "su(3) index must be in 0..=7"),
+        Err(e) => return e,
+    };
+    let mut arena = ExprArena::new();
+    match lie_su3_bracket(&mut arena, a, b, budget) {
+        Ok(terms) if terms.is_empty() => ok_tag("0"),
+        Ok(terms) => {
+            let parts: Vec<String> = terms
+                .into_iter()
+                .map(|(c, id)| format!("({})*T_{c}", format_expr(&arena, id, FormatKind::Plain)))
+                .collect();
+            ok_tag(&parts.join(" + "))
+        }
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_dirac_slash4(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag(
+            "InvalidArgs",
+            "dirac_slash4 expects dirac_slash4([p1], [p2], [p3], [p4])",
+        );
+    }
+    let mut vecs = Vec::with_capacity(4);
+    for a in args {
+        let v = match resolve_rat_vec(a, bindings, budget) {
+            Ok(v) if v.len() == 4 => [v[0].clone(), v[1].clone(), v[2].clone(), v[3].clone()],
+            Ok(_) => return err_tag("InvalidArgs", "each 4-momentum must have length 4"),
+            Err(e) => return e,
+        };
+        vecs.push(v);
+    }
+    match dirac_trace_slashed_4(&vecs[0], &vecs[1], &vecs[2], &vecs[3], budget) {
+        Ok(r) => ok_tag(&r.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_dirac_g5(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag("InvalidArgs", "dirac_g5 expects dirac_g5(mu, nu, rho, sigma)");
+    }
+    let mut idx = [0usize; 4];
+    for i in 0..4 {
+        idx[i] = match resolve_usize(args[i], bindings, budget) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+    }
+    match dirac_trace_gamma5_4(idx[0], idx[1], idx[2], idx[3]) {
+        Ok(0) => ok_tag("0"),
+        Ok(c) => ok_tag(&format!("{c}*i")),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_wick_boson(
+    inner: &str,
+    _bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let ops = match parse_boson_ops(inner) {
+        Ok(v) => v,
+        Err(e) => return err_from_phys(&e),
+    };
+    match wick_vev_boson(&ops, budget) {
+        Ok(v) => ok_tag(&v.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_smiles_react(
+    inner: &str,
+    _bindings: &[(String, TirValue)],
+    _budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "smiles_react expects smiles_react(smiles, reagent)");
+    }
+    match apply_smiles_reaction(args[0].trim(), args[1].trim()) {
+        Ok(res) => ok_tag(&format!("{} ({})", res.product_smiles, res.hill_formula)),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_cip_stereo(
+    inner: &str,
+    _bindings: &[(String, TirValue)],
+    _budget: &mut Budget,
+) -> String {
+    let smi = inner.trim();
+    if smi.is_empty() {
+        return err_tag("InvalidArgs", "cip_stereo expects cip_stereo(smiles)");
+    }
+    let g = match MolGraph::from_smiles(smi) {
+        Ok(g) => g,
+        Err(e) => return err_from_chem(&e),
+    };
+    let mut tags: Vec<&'static str> = Vec::new();
+    for (_, rs) in cip_rs_centers(&g) {
+        tags.push(rs);
+    }
+    for (_, _, ez) in cip_ez_alkenes(&g) {
+        tags.push(ez);
+    }
+    if tags.is_empty() {
+        ok_tag("achiral")
+    } else {
+        ok_tag(&tags.join(","))
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_ve_count_ext(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 8 {
+        return err_tag(
+            "InvalidArgs",
+            "ve_count_ext expects ve_count_ext(group, charge, x, l, allyl, cp, arene, mm)",
+        );
+    }
+    let grp = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) if v <= 12 => v as u8,
+        Ok(_) => return err_tag("InvalidArgs", "group out of range"),
+        Err(e) => return e,
+    };
+    let q = match resolve_i64(args[1], bindings, budget) {
+        Ok(v) if (-4..=6).contains(&v) => v as i8,
+        Ok(_) => return err_tag("InvalidArgs", "charge out of range"),
+        Err(e) => return e,
+    };
+    let mut counts = [0u8; 6];
+    for i in 0..6 {
+        counts[i] = match resolve_u32(args[i + 2], bindings, budget) {
+            Ok(v) if v <= 12 => v as u8,
+            Ok(_) => return err_tag("InvalidArgs", "ligand/bond count out of range"),
+            Err(e) => return e,
+        };
+    }
+    match organometallic_electron_count_ext(
+        grp, q, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5],
+    ) {
+        Ok(rep) => ok_tag(&format!(
+            "VE={}; OS={}; d{} ({})",
+            rep.valence_electrons, rep.oxidation_state, rep.d_electrons, rep.status
+        )),
         Err(e) => err_from_chem(&e),
     }
 }

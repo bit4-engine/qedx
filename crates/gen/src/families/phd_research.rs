@@ -1,15 +1,20 @@
 use qedx_chem::{
-    catalytic_step_delta, eas_directing_effect, nmr_2d_counts, organometallic_electron_count,
-    secular_2orbital_energies, synthesis_chain_product, woodward_hoffmann_cycloaddition,
-    woodward_hoffmann_electrocyclic,
+    MolGraph, apply_smiles_reaction, catalytic_step_delta, cip_ez_alkenes, cip_rs_centers,
+    eas_directing_effect, nmr_2d_counts, organometallic_electron_count,
+    organometallic_electron_count_ext, secular_2orbital_energies, synthesis_chain_product,
+    woodward_hoffmann_cycloaddition, woodward_hoffmann_electrocyclic,
 };
 use qedx_core::{
-    Budget, ExactInt, ExactMatrix, ExactRat, ExprArena, LieAlgebraKind,
+    Budget, ExactInt, ExactMatrix, ExactRat, ExprArena, GeneralMetric, LieAlgebraKind,
     betti_number_from_boundaries, ito_lemma_1d, l2_inner_product_poly, l2_proj_coeff,
-    lie_bracket_basis, ricci_scalar_2d_diagonal, su2_casimir_eigenvalue,
+    lie_bracket_basis, lie_su3_bracket, ricci_scalar_2d_diagonal, ricci_scalar_general,
+    su2_casimir_eigenvalue,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
-use qedx_phys::{dirac_trace_4, fock_ladder_action, mandelstam_missing_var, schwarzschild_redshift_sq};
+use qedx_phys::{
+    dirac_trace_4, dirac_trace_gamma5_4, dirac_trace_slashed_4, fock_ladder_action,
+    mandelstam_missing_var, parse_boson_ops, schwarzschild_redshift_sq, wick_vev_boson,
+};
 
 use crate::config::{SyntheticSample, TraceMode, TraceStyle};
 use crate::format_helpers::{build_sample, should_emit_tir};
@@ -27,7 +32,7 @@ pub fn gen_phd_diffgeom_lie(
     rng: &mut SplitMix64,
 ) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
-    match rng.next_u64() % 4 {
+    match rng.next_u64() % 6 {
         0 => {
             // 2D Ricci scalar on scaled polar flat plane or Poincare half-plane
             let mut arena = ExprArena::new();
@@ -164,7 +169,7 @@ pub fn gen_phd_diffgeom_lie(
                 rng,
             ))
         }
-        _ => {
+        3 => {
             // Exact simplicial homology Betti number beta_1 for S^1 vs D^2
             let filled = rng.chance(50);
             let d1 = ExactMatrix::new(
@@ -220,6 +225,129 @@ pub fn gen_phd_diffgeom_lie(
                 vec![String::from("topology"), String::from("homology"), String::from("betti")],
                 format!(
                     "Compute the first homology Betti number beta_1 for the {space} with boundary matrix d_1 = [[-1, 0, 1], [1, -1, 0], [0, 1, -1]] and d_2 = {d2_s}."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        4 => {
+            // General / hyperbolic sinh(u)^2 or off-diagonal flat 2D metric via ricci_metric
+            let mut arena = ExprArena::new();
+            let (mat_s, coords_s, g00_s, g01_s, g11_s, u_s, v_s, explain) = if rng.chance(50) {
+                let k = rng.range_i64(1, 4);
+                let g = format!("[[{k}, 0], [0, {k}*sinh(u)^2]]");
+                (
+                    g,
+                    "[u, v]",
+                    format!("{k}"),
+                    String::from("0"),
+                    format!("{k}*sinh(u)^2"),
+                    "u",
+                    "v",
+                    format!("Constant-curvature hyperbolic 2-surface with scale C = {k}"),
+                )
+            } else {
+                let a = rng.range_i64(1, 3);
+                let c = a + rng.range_i64(1, 3);
+                let g = format!("[[{a}, 1], [1, {c}]]");
+                (
+                    g,
+                    "[x, y]",
+                    format!("{a}"),
+                    String::from("1"),
+                    format!("{c}"),
+                    "x",
+                    "y",
+                    String::from("Constant off-diagonal metric => all partial derivatives d_k g_{ij} vanish"),
+                )
+            };
+            let g00 = parse_expr(&g00_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+            let g01 = parse_expr(&g01_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+            let g11 = parse_expr(&g11_s, ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+            let su = arena.intern_sym(u_s);
+            let sv = arena.intern_sym(v_s);
+            let metric = GeneralMetric {
+                coords: vec![su, sv],
+                g: vec![vec![g00, g01], vec![g01, g11]],
+            };
+            let ric = ricci_scalar_general(&mut arena, &metric, &mut budget).ok()?;
+            let ans = format_expr(&arena, ric, FormatKind::Plain);
+            let use_tir = should_emit_tir(trace_mode, 50, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>ricci_metric({mat_s}, {coords_s})</c><r>{ans}</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Step 1: Invert the 2x2 symmetric metric g = {mat_s} (non-degenerate).\n\
+                         Step 2: {explain}.\n\
+                         Step 3: Contract R = g^{{mu nu}} R_{{mu nu}} = {ans}."
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "math",
+                "phd_diffgeom_lie",
+                tier.clamp(6, 8),
+                style,
+                4,
+                vec![String::from("diffgeom"), String::from("ricci"), String::from("metric")],
+                format!(
+                    "Compute the exact Ricci scalar curvature R for the general symmetric 2D metric g = {mat_s} in coordinates {coords_s}."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        _ => {
+            // su(3) Gell-Mann Lie algebra commutator
+            let mut arena = ExprArena::new();
+            const PAIRS: [(usize, usize); 6] = [(0, 1), (0, 3), (1, 4), (2, 3), (3, 4), (5, 6)];
+            let &(a, b) = rng.choose(&PAIRS);
+            let terms = lie_su3_bracket(&mut arena, a, b, &mut budget).ok()?;
+            let ans = if terms.is_empty() {
+                String::from("0")
+            } else {
+                terms
+                    .iter()
+                    .map(|(c, expr_id)| {
+                        format!("({})*T_{c}", format_expr(&arena, *expr_id, FormatKind::Plain))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            };
+            let use_tir = should_emit_tir(trace_mode, 50, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>lie_su3_bracket({a}, {b})</c><r>{ans}</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Step 1: Use the su(3) Gell-Mann commutation relation [T_a, T_b] = i * sum_c f_{{abc}} T_c.\n\
+                         Step 2: Look up all totally antisymmetric non-zero structure constants f_{{{a},{b},c}}.\n\
+                         Step 3: Combine terms to obtain {ans}."
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "math",
+                "phd_diffgeom_lie",
+                tier.clamp(6, 8),
+                style,
+                5,
+                vec![String::from("lie_algebra"), String::from("su3"), String::from("commutator")],
+                format!(
+                    "In the 0-indexed Gell-Mann basis (T_0..T_7) of su(3), compute the structure-constant expansion of the commutator [T_{a}, T_{b}] / i."
                 ),
                 steps,
                 ans,
@@ -384,7 +512,7 @@ pub fn gen_phd_qft_second_quant(
     rng: &mut SplitMix64,
 ) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
-    match rng.next_u64() % 3 {
+    match rng.next_u64() % 6 {
         0 => {
             // 4-gamma Dirac trace
             let mu = (rng.next_u64() as usize) % 4;
@@ -465,7 +593,7 @@ pub fn gen_phd_qft_second_quant(
                 rng,
             ))
         }
-        _ => {
+        2 => {
             if trace_mode == TraceMode::Tir {
                 return None;
             }
@@ -504,6 +632,145 @@ pub fn gen_phd_qft_second_quant(
                 vec![String::from("qft"), String::from("mandelstam")],
                 format!(
                     "In a 2-to-2 scattering process with squared masses [{m1_sq}, {m2_sq}, {m3_sq}, {m4_sq}], Mandelstam s = {s} and t = {t}, find the exact Mandelstam variable u."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        3 => {
+            // Momentum-slashed 4-Dirac trace
+            let e = rng.range_i64(1, 4);
+            let px = rng.range_i64(0, 2);
+            let p1 = [ExactRat::from_i64(e), ExactRat::from_i64(px), ExactRat::zero(), ExactRat::zero()];
+            let p2 = [ExactRat::from_i64(e), ExactRat::from_i64(-px), ExactRat::zero(), ExactRat::zero()];
+            let p3 = [ExactRat::from_i64(1), ExactRat::zero(), ExactRat::from_i64(1), ExactRat::zero()];
+            let p4 = [ExactRat::from_i64(1), ExactRat::zero(), ExactRat::from_i64(-1), ExactRat::zero()];
+            let tr = dirac_trace_slashed_4(&p1, &p2, &p3, &p4, &mut budget).ok()?;
+            let ans = tr.to_string();
+            let s1 = format!("[{e}, {px}, 0, 0]");
+            let s2 = format!("[{e}, {}, 0, 0]", -px);
+            let use_tir = should_emit_tir(trace_mode, 50, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>dirac_slash4({s1}, {s2}, [1, 0, 1, 0], [1, 0, -1, 0])</c><r>{ans}</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Step 1: Compute Minkowski dots with signature (+,-,-,-): p1.p2 = {}, p3.p4 = 2, p1.p3 = p2.p3 = p1.p4 = p2.p4 = {e}.\n\
+                         Step 2: Apply Tr(p1/ p2/ p3/ p4/) = 4*((p1.p2)(p3.p4) - (p1.p3)(p2.p4) + (p1.p4)(p2.p3)).\n\
+                         Step 3: Evaluate to {ans}.",
+                        e * e + px * px
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "physics",
+                "phd_qft_second_quant",
+                tier.clamp(6, 8),
+                style,
+                3,
+                vec![String::from("qft"), String::from("dirac"), String::from("slashed")],
+                format!(
+                    "Evaluate the exact momentum-slashed 4-Dirac trace Tr(p1_slash p2_slash p3_slash p4_slash) for four-momenta p1 = {s1}, p2 = {s2}, p3 = [1, 0, 1, 0], p4 = [1, 0, -1, 0]."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        4 => {
+            // gamma^5 4-index Dirac trace
+            let idx = *rng.choose(&[
+                [0usize, 1, 2, 3],
+                [1, 0, 2, 3],
+                [0, 2, 3, 1],
+                [0, 0, 1, 2],
+                [2, 3, 0, 1],
+            ]);
+            let c = dirac_trace_gamma5_4(idx[0], idx[1], idx[2], idx[3]).ok()?;
+            let ans = if c == 0 {
+                String::from("0")
+            } else {
+                format!("{c}*i")
+            };
+            let use_tir = should_emit_tir(trace_mode, 50, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>dirac_g5({}, {}, {}, {})</c><r>{ans}</r>", idx[0], idx[1], idx[2], idx[3]),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Step 1: Recall Tr(gamma^5 gamma^mu gamma^nu gamma^rho gamma^sigma) = -4*i*eps^{{mu nu rho sigma}} with eps^{{0123}} = +1.\n\
+                         Step 2: Compute the permutation parity of ({}, {}, {}, {}) -> coeff {c}.\n\
+                         Step 3: Trace evaluates to {ans}.",
+                        idx[0], idx[1], idx[2], idx[3]
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "physics",
+                "phd_qft_second_quant",
+                tier.clamp(6, 8),
+                style,
+                4,
+                vec![String::from("qft"), String::from("gamma5"), String::from("dirac")],
+                format!(
+                    "Compute the exact trace Tr(gamma^5 gamma^{} gamma^{} gamma^{} gamma^{}) using convention eps^{{0123}} = +1.",
+                    idx[0], idx[1], idx[2], idx[3]
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        _ => {
+            // Multi-mode bosonic Wick VEV
+            const WORDS: [&str; 5] = [
+                "a0, a0+",
+                "a0, a0, a0+, a0+",
+                "a0, a0+, a1, a1+",
+                "a0, a1+, a1, a0+",
+                "a0, a1+",
+            ];
+            let word = *rng.choose(&WORDS);
+            let ops = parse_boson_ops(word).ok()?;
+            let vev = wick_vev_boson(&ops, &mut budget).ok()?;
+            let ans = vev.to_string();
+            let use_tir = should_emit_tir(trace_mode, 50, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>wick_boson({word})</c><r>{ans}</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Step 1: Apply Wick's theorem for multi-mode bosons with [a_i, a_j^dag] = delta_{{ij}}.\n\
+                         Step 2: Sum over all valid forward contractions pairing a_m to the left of a_m^dag in ({word}).\n\
+                         Step 3: Total vacuum expectation value <0| {word} |0> = {ans}."
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "physics",
+                "phd_qft_second_quant",
+                tier.clamp(6, 8),
+                style,
+                5,
+                vec![String::from("qft"), String::from("wick"), String::from("boson")],
+                format!(
+                    "Using the multi-mode bosonic canonical commutation relation [a_i, a_j^dag] = delta_{{ij}}, evaluate the vacuum expectation value <0| {word} |0>."
                 ),
                 steps,
                 ans,
@@ -612,7 +879,7 @@ pub fn gen_phd_organomet_pericyclic(
     trace_mode: TraceMode,
     rng: &mut SplitMix64,
 ) -> Option<SyntheticSample> {
-    match rng.next_u64() % 4 {
+    match rng.next_u64() % 5 {
         0 => {
             // 18-electron count
             let grp = rng.range_i64(6, 10) as u8;
@@ -735,7 +1002,7 @@ pub fn gen_phd_organomet_pericyclic(
                 rng,
             ))
         }
-        _ => {
+        3 => {
             // Woodward-Hoffmann cycloaddition rule
             const PAIRS: [(u32, u32); 4] = [(2, 2), (4, 2), (4, 4), (6, 4)];
             let &(m_pi, n_pi) = rng.choose(&PAIRS);
@@ -774,6 +1041,66 @@ pub fn gen_phd_organomet_pericyclic(
                 rng,
             ))
         }
+        _ => {
+            // Extended organometallic electron count (eta3-allyl, eta6-arene, M-M bond)
+            struct ExtComplexSpec {
+                name: &'static str,
+                grp: u8,
+                q: i8,
+                xl: u8,
+                ll: u8,
+                allyl: u8,
+                cp: u8,
+                arene: u8,
+                mm: u8,
+            }
+            const COMPLEXES: [ExtComplexSpec; 4] = [
+                ExtComplexSpec { name: "(eta6-C6H6)Cr(CO)3", grp: 6, q: 0, xl: 0, ll: 3, allyl: 0, cp: 0, arene: 1, mm: 0 },
+                ExtComplexSpec { name: "(eta3-allyl)Mn(CO)4", grp: 7, q: 0, xl: 0, ll: 4, allyl: 1, cp: 0, arene: 0, mm: 0 },
+                ExtComplexSpec { name: "Mn2(CO)10 (per Mn center)", grp: 7, q: 0, xl: 0, ll: 5, allyl: 0, cp: 0, arene: 0, mm: 1 },
+                ExtComplexSpec { name: "(eta6-C6H6)Fe(CO)2", grp: 8, q: 0, xl: 0, ll: 2, allyl: 0, cp: 0, arene: 1, mm: 0 },
+            ];
+            let c = rng.choose(&COMPLEXES);
+            let (name, grp, q, xl, ll, allyl, cp, arene, mm) =
+                (c.name, c.grp, c.q, c.xl, c.ll, c.allyl, c.cp, c.arene, c.mm);
+            let rep = organometallic_electron_count_ext(grp, q, xl, ll, allyl, cp, arene, mm).ok()?;
+            let ans = format!(
+                "VE={}; OS={}; d{} ({})",
+                rep.valence_electrons, rep.oxidation_state, rep.d_electrons, rep.status
+            );
+            let use_tir = should_emit_tir(trace_mode, 50, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>ve_count_ext({grp}, {q}, {xl}, {ll}, {allyl}, {cp}, {arene}, {mm})</c><r>{ans}</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Step 1: Neutral-ligand count for {name}: group {grp}, charge {q}, X={xl}, L={ll}, eta3-allyl={allyl}, eta5-Cp={cp}, eta6-arene={arene}, M-M={mm}.\n\
+                         Step 2: Oxidation state OS = {q} + {xl} + {allyl} + {cp} = {}, giving d{}.\n\
+                         Step 3: Total VE = {} ({}).",
+                        rep.oxidation_state, rep.d_electrons, rep.valence_electrons, rep.status
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "chemistry",
+                "phd_organomet_pericyclic",
+                tier.clamp(6, 8),
+                style,
+                4,
+                vec![String::from("organometallic"), String::from("18e")],
+                format!(
+                    "Using the neutral-ligand convention, determine total valence electrons (VE), formal oxidation state (OS), and d-count for the organometallic complex {name}."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
     }
 }
 
@@ -785,7 +1112,7 @@ pub fn gen_phd_retrosynth_quantchem(
     rng: &mut SplitMix64,
 ) -> Option<SyntheticSample> {
     let mut budget = Budget::default_native();
-    match rng.next_u64() % 4 {
+    match rng.next_u64() % 6 {
         0 => {
             // Exact 2-orbital variational secular energies
             let alpha_i = rng.range_i64(-15, -5);
@@ -896,7 +1223,7 @@ pub fn gen_phd_retrosynth_quantchem(
                 rng,
             ))
         }
-        _ => {
+        3 => {
             if trace_mode == TraceMode::Tir {
                 return None;
             }
@@ -917,6 +1244,108 @@ pub fn gen_phd_retrosynth_quantchem(
                 vec![String::from("spectroscopy"), String::from("nmr_2d")],
                 format!(
                     "For a molecule with {pairs} distinct vicinal 1H-1H coupled pairs and {carbons} distinct protonated carbons, report expected off-diagonal COSY cross-peaks and HSQC correlation counts."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        4 => {
+            // Graph-level SMILES organic reaction
+            const RXNS: [(&str, &str); 6] = [
+                ("CC=C", "HBr"),
+                ("CC=C", "HBr_ROOR"),
+                ("CCO", "PCC"),
+                ("CCO", "KMnO4"),
+                ("CC(=O)C", "NaBH4"),
+                ("Cc1ccccc1", "Br2_FeBr3"),
+            ];
+            let &(smi, reagent) = rng.choose(&RXNS);
+            let res = apply_smiles_reaction(smi, reagent).ok()?;
+            let ans = format!("{} ({})", res.product_smiles, res.hill_formula);
+            let use_tir = should_emit_tir(trace_mode, 50, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>smiles_react({smi}, {reagent})</c><r>{ans}</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Step 1: Parse substrate SMILES {smi} into its atom-bond molecular graph.\n\
+                         Step 2: Apply selective transformation ({}) with reagent {reagent}.\n\
+                         Step 3: Emit canonical product SMILES and Hill formula: {ans}.",
+                        res.reaction_type
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "chemistry",
+                "phd_retrosynth_quantchem",
+                tier.clamp(6, 8),
+                style,
+                4,
+                vec![String::from("organic_synthesis"), String::from("smiles")],
+                format!(
+                    "Predict the product SMILES and Hill formula when substrate SMILES {smi} reacts with reagent {reagent}."
+                ),
+                steps,
+                ans,
+                rng,
+            ))
+        }
+        _ => {
+            // CIP R/S or E/Z stereochemistry
+            const STEREO: [&str; 6] = [
+                "N[C@@H](C)C(=O)O",
+                "N[C@H](C)C(=O)O",
+                "C[C@H](F)Cl",
+                "F/C=C/F",
+                "F/C=C\\F",
+                "Cl/C(C)=C(\\F)Br",
+            ];
+            let smi = *rng.choose(&STEREO);
+            let g = MolGraph::from_smiles(smi).ok()?;
+            let mut tags = Vec::new();
+            for (_, rs) in cip_rs_centers(&g) {
+                tags.push(rs);
+            }
+            for (_, _, ez) in cip_ez_alkenes(&g) {
+                tags.push(ez);
+            }
+            let ans = if tags.is_empty() {
+                String::from("achiral")
+            } else {
+                tags.join(",")
+            };
+            let use_tir = should_emit_tir(trace_mode, 50, rng);
+            let (style, steps) = if use_tir {
+                (
+                    TraceStyle::Tir,
+                    format!("<c>cip_stereo({smi})</c><r>{ans}</r>"),
+                )
+            } else {
+                (
+                    TraceStyle::DirectCoT,
+                    format!(
+                        "Step 1: Parse stereochemical SMILES {smi} preserving @/@@ and /,\\ markers.\n\
+                         Step 2: Rank substituents sphere-by-sphere using Cahn-Ingold-Prelog (CIP) atomic numbers.\n\
+                         Step 3: Assign configuration descriptor: {ans}."
+                    ),
+                )
+            };
+            Some(build_sample(
+                id,
+                "chemistry",
+                "phd_retrosynth_quantchem",
+                tier.clamp(6, 8),
+                style,
+                5,
+                vec![String::from("stereochemistry"), String::from("cip"), String::from("smiles")],
+                format!(
+                    "Determine the Cahn-Ingold-Prelog (CIP) stereochemical descriptor (R/S or E/Z) for the chiral/alkene SMILES {smi}."
                 ),
                 steps,
                 ans,

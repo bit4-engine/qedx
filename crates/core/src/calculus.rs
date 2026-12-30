@@ -398,6 +398,170 @@ pub fn integrate(
     integrate_single(arena, simp, var, budget)
 }
 
+fn has_only_var_or_const(arena: &ExprArena, id: ExprId, var: SymId) -> bool {
+    match arena.node(id) {
+        ExprNode::Rat(_) => true,
+        ExprNode::Const(crate::ast::ConstKind::Pi | crate::ast::ConstKind::E) => true,
+        ExprNode::Const(crate::ast::ConstKind::ImagI) => false,
+        ExprNode::Var(s) => *s == var,
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
+            xs.iter().all(|&x| has_only_var_or_const(arena, x, var))
+        }
+        ExprNode::Pow(b, e) => {
+            has_only_var_or_const(arena, *b, var) && has_only_var_or_const(arena, *e, var)
+        }
+        ExprNode::Unary(_, x) => has_only_var_or_const(arena, *x, var),
+        ExprNode::Rel(_, _, _) => false,
+    }
+}
+
+fn collect_singular_denominators(arena: &ExprArena, id: ExprId, out: &mut Vec<ExprId>) {
+    match arena.node(id) {
+        ExprNode::Pow(base, exp) => {
+            if let ExprNode::Rat(r) = arena.node(*exp)
+                && r.is_neg()
+                && !out.contains(base)
+            {
+                out.push(*base);
+            }
+            collect_singular_denominators(arena, *base, out);
+            collect_singular_denominators(arena, *exp, out);
+        }
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
+            for &x in xs {
+                collect_singular_denominators(arena, x, out);
+            }
+        }
+        ExprNode::Unary(_, x) => collect_singular_denominators(arena, *x, out),
+        ExprNode::Rel(_, l, r) => {
+            collect_singular_denominators(arena, *l, out);
+            collect_singular_denominators(arena, *r, out);
+        }
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => {}
+    }
+}
+
+/// Checks whether a univariate integrand has algebraic denominator poles, sign-changing
+/// irrational/non-dyadic denominator zeros, or non-finite values inside `[lower, upper]`.
+pub fn check_integrand_poles_on_interval(
+    arena: &mut ExprArena,
+    expr: ExprId,
+    var: SymId,
+    lower: ExprId,
+    upper: ExprId,
+    budget: &mut Budget,
+) -> QedxResult<()> {
+    if !has_only_var_or_const(arena, expr, var) {
+        return Ok(());
+    }
+    let (Some(av), Some(bv)) = (
+        crate::numeric::eval_expr_f64(arena, lower, &[]),
+        crate::numeric::eval_expr_f64(arena, upper, &[]),
+    ) else {
+        return Ok(());
+    };
+    if !av.is_finite() || !bv.is_finite() {
+        return Ok(());
+    }
+    let lo = av.min(bv);
+    let hi = av.max(bv);
+    let span = hi - lo;
+
+    // Check A: algebraic roots + 32-interval sweep of all denominator subexpressions
+    let mut denoms = Vec::new();
+    collect_singular_denominators(arena, expr, &mut denoms);
+    for d in denoms {
+        if let Ok(Some(poly)) = crate::poly::UniPoly::from_expr(arena, d, var, budget)
+            && poly.degree() >= 1
+            && let Ok(fact) = poly.factor_over_q(budget)
+        {
+            for (factor, _) in fact.factors {
+                if factor.degree() == 1 {
+                    let c0 = factor.coeffs[0].to_f64_approx();
+                    let c1 = factor.coeffs[1].to_f64_approx();
+                    if c1.abs() > 1e-30 {
+                        let root = -c0 / c1;
+                        if root >= lo - 1e-12 && root <= hi + 1e-12 {
+                            return Err(QedxError::DomainError(
+                                "integrand has a pole inside [a, b]",
+                            ));
+                        }
+                    }
+                } else if factor.degree() == 2 {
+                    let c0 = factor.coeffs[0].to_f64_approx();
+                    let c1 = factor.coeffs[1].to_f64_approx();
+                    let c2 = factor.coeffs[2].to_f64_approx();
+                    if c2.abs() > 1e-30 {
+                        let disc = c1 * c1 - 4.0 * c2 * c0;
+                        if disc >= 0.0 {
+                            let sq = crate::float_math::sqrt_f64(disc);
+                            for root in [(-c1 - sq) / (2.0 * c2), (-c1 + sq) / (2.0 * c2)] {
+                                if root >= lo - 1e-12 && root <= hi + 1e-12 {
+                                    return Err(QedxError::DomainError(
+                                        "integrand has a pole inside [a, b]",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if lo <= 0.0 && 0.0 <= hi
+            && let Some(v0) = crate::numeric::eval_expr_f64(arena, d, &[(var, 0.0)])
+            && v0.abs() < 1e-12
+        {
+            return Err(QedxError::DomainError(
+                "integrand denominator vanishes inside [a, b]",
+            ));
+        }
+        let mut prev: Option<f64> = None;
+        for k in 0..=32 {
+            let px = lo + (k as f64 / 32.0) * span;
+            if let Some(v) = crate::numeric::eval_expr_f64(arena, d, &[(var, px)]) {
+                if v.abs() < 1e-12 {
+                    return Err(QedxError::DomainError(
+                        "integrand denominator vanishes inside [a, b]",
+                    ));
+                }
+                if let Some(vp) = prev
+                    && vp * v < 0.0
+                {
+                    return Err(QedxError::DomainError(
+                        "integrand denominator vanishes inside [a, b]",
+                    ));
+                }
+                prev = Some(v);
+            } else {
+                prev = None;
+            }
+        }
+    }
+
+    // Check B: direct integrand finiteness check on endpoints, midpoint, 0, and 16 subdivisions
+    let mut check_pts = Vec::with_capacity(19);
+    check_pts.push(lo);
+    check_pts.push(hi);
+    check_pts.push(lo + 0.5 * span);
+    if lo <= 0.0 && 0.0 <= hi {
+        check_pts.push(0.0);
+    }
+    for k in 1..16 {
+        check_pts.push(lo + (k as f64 / 16.0) * span);
+    }
+    for px in check_pts {
+        match crate::numeric::eval_expr_f64(arena, expr, &[(var, px)]) {
+            Some(v) if v.is_finite() => {}
+            _ => {
+                return Err(QedxError::DomainError(
+                    "integrand has a singularity or undefined point on [a, b]",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn definite_integral(
     arena: &mut ExprArena,
     expr: ExprId,
@@ -406,6 +570,7 @@ pub fn definite_integral(
     upper: ExprId,
     budget: &mut Budget,
 ) -> QedxResult<ExprId> {
+    check_integrand_poles_on_interval(arena, expr, var, lower, upper, budget)?;
     let anti = integrate(arena, expr, var, budget)?.antiderivative;
     let f_hi = substitute(arena, anti, var, upper, budget)?;
     let f_lo = substitute(arena, anti, var, lower, budget)?;

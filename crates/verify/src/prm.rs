@@ -1543,6 +1543,15 @@ const KNOWN_TIR_FUNCS: &[&str] = &[
     "wh_electro",
     "wh_cyclo",
     "secular2",
+    "ricci_metric",
+    "einstein_metric",
+    "lie_su3_bracket",
+    "dirac_slash4",
+    "dirac_g5",
+    "wick_boson",
+    "smiles_react",
+    "cip_stereo",
+    "ve_count_ext",
 ];
 
 fn score_tir_steps(
@@ -2337,7 +2346,16 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         || (cmd_lower.contains("cat_step(") && (prob_lower.contains("catalytic") || prob_lower.contains("oxidative") || prob_lower.contains("reductive") || prob_lower.contains("migratory") || prob_lower.contains("beta_hydride") || prob_lower.contains("ligand_dissociation") || prob_lower.contains("ligand_association")))
         || (cmd_lower.contains("wh_electro(") && (prob_lower.contains("electrocyclic") || prob_lower.contains("woodward") || prob_lower.contains("conrotatory") || prob_lower.contains("disrotatory")))
         || (cmd_lower.contains("wh_cyclo(") && (prob_lower.contains("cycloaddition") || prob_lower.contains("woodward") || prob_lower.contains("diels") || prob_lower.contains("pericyclic")))
-        || (cmd_lower.contains("secular2(") && (prob_lower.contains("secular") || prob_lower.contains("overlap") || prob_lower.contains("orbital")));
+        || (cmd_lower.contains("secular2(") && (prob_lower.contains("secular") || prob_lower.contains("overlap") || prob_lower.contains("orbital")))
+        || (cmd_lower.contains("ricci_metric(") && (prob_lower.contains("ricci") || prob_lower.contains("metric") || prob_lower.contains("curvature") || prob_lower.contains("ds^2") || prob_lower.contains("tensor")))
+        || (cmd_lower.contains("einstein_metric(") && (prob_lower.contains("einstein") || prob_lower.contains("metric") || prob_lower.contains("curvature") || prob_lower.contains("spacetime") || prob_lower.contains("tensor")))
+        || (cmd_lower.contains("lie_su3_bracket(") && (prob_lower.contains("su(3)") || prob_lower.contains("su3") || prob_lower.contains("gell-mann") || prob_lower.contains("commutator") || prob_lower.contains("lie")))
+        || (cmd_lower.contains("dirac_slash4(") && (prob_lower.contains("dirac") || prob_lower.contains("slashed") || prob_lower.contains("4-momentum") || prob_lower.contains("four-momentum") || prob_lower.contains("feynman") || prob_lower.contains("qft")))
+        || (cmd_lower.contains("dirac_g5(") && (prob_lower.contains("gamma5") || prob_lower.contains("gamma^5") || prob_lower.contains("dirac") || prob_lower.contains("levi-civita") || prob_lower.contains("qft")))
+        || (cmd_lower.contains("wick_boson(") && (prob_lower.contains("wick") || prob_lower.contains("boson") || prob_lower.contains("fock") || prob_lower.contains("vacuum") || prob_lower.contains("normal order") || prob_lower.contains("creation") || prob_lower.contains("annihilation")))
+        || (cmd_lower.contains("smiles_react(") && (prob_lower.contains("smiles") || prob_lower.contains("reagent") || prob_lower.contains("markovnikov") || prob_lower.contains("alkene") || prob_lower.contains("alcohol") || prob_lower.contains("benzene") || prob_lower.contains("nitration") || prob_lower.contains("bromination")))
+        || (cmd_lower.contains("cip_stereo(") && (prob_lower.contains("cip") || prob_lower.contains("stereocenter") || prob_lower.contains("chiral") || prob_lower.contains("r/s") || prob_lower.contains("e/z") || prob_lower.contains("smiles") || prob_lower.contains("alkene")))
+        || (cmd_lower.contains("ve_count_ext(") && (prob_lower.contains("organometallic") || prob_lower.contains("valence electron") || prob_lower.contains("18-electron") || prob_lower.contains("allyl") || prob_lower.contains("arene") || prob_lower.contains("metal-metal") || prob_lower.contains("ligand")));
 
     // Specialized domain verbs MUST match their own domain keywords (never pass via coincidence digits)
     const STRICT_DOMAIN_VERBS: &[&str] = &[
@@ -2378,6 +2396,15 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         "wh_electro(",
         "wh_cyclo(",
         "secular2(",
+        "ricci_metric(",
+        "einstein_metric(",
+        "lie_su3_bracket(",
+        "dirac_slash4(",
+        "dirac_g5(",
+        "wick_boson(",
+        "smiles_react(",
+        "cip_stereo(",
+        "ve_count_ext(",
     ];
     if STRICT_DOMAIN_VERBS.iter().any(|v| cmd_lower.contains(v)) && !domain_kw_overlap {
         return true;

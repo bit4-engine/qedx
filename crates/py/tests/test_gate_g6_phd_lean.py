@@ -54,7 +54,11 @@ def test_phd_families_live_tir_and_forged_rejection() -> None:
 def test_lean4_rlvr_antihack_and_runner() -> None:
     hdr = "theorem add_comm_nat (a b : Nat) : a + b = b + a"
     # Anti-hack rejects sorry/admit/axiom/native_decide/statement tamper even if runner returns True
-    always_ok = LeanVerifier(runner=lambda _src: (True, "ok"))
+    seen_wrapped: list[str] = []
+    always_ok = LeanVerifier(
+        runner=lambda src: (seen_wrapped.append(src) or True, "ok"),
+        max_heartbeats=123_456,
+    )
     for bad_proof in [
         f"{hdr} := by sorry",
         f"{hdr} := by admit",
@@ -66,12 +70,16 @@ def test_lean4_rlvr_antihack_and_runner() -> None:
         f"{hdr} := by exact?",
         f"local instance : Inhabited Empty := ⟨arbitrary⟩\n{hdr} := Nat.add_comm a b",
         f"theorem decoy : True := trivial\n{hdr} := Nat.add_comm a b",
+        f"import EvilMod\n{hdr} := Nat.add_comm a b",
+        f"attribute [simp] Nat.add_comm\n{hdr} := Nat.add_comm a b",
+        f"run_cmd pure ()\n{hdr} := Nat.add_comm a b",
+        f"initialize pure ()\n{hdr} := Nat.add_comm a b",
     ]:
         rep = always_ok.verify(hdr, bad_proof)
         assert not rep.verified and rep.reward == 0.0, (bad_proof, rep)
         assert rep.error_kind == "ProofHackAttempt", rep
 
-    # Valid proof with passing runner earns reward 1.0
+    # Valid proof with passing runner earns reward 1.0 and receives verifier heartbeat preamble
     loop = RLVRCurriculumLoop(lean_verifier=always_ok)
     ok_res = loop.grade_rollout(
         RolloutItem(
@@ -83,14 +91,30 @@ def test_lean4_rlvr_antihack_and_runner() -> None:
         )
     )
     assert ok_res["reward"] == 1.0 and ok_res["outcome_ok"] is True, ok_res
+    assert seen_wrapped and seen_wrapped[0].startswith("set_option maxHeartbeats 123456\n"), seen_wrapped
 
     # Without Lean installed and no runner, never fake a positive!
     no_lean = LeanVerifier(lean_bin="/nonexistent/lean")
-    # Force fallback path when binary doesn't exist by setting empty bin
     no_lean.lean_bin = None
     unavail = no_lean.verify(hdr, f"{hdr} := Nat.add_comm a b")
     assert not unavail.verified and unavail.reward == 0.0
     assert unavail.error_kind == "LeanNotInstalled", unavail
+
+    # Live Lean 4 subprocess checks (when elan/lean is installed)
+    live = LeanVerifier(timeout_seconds=20.0, max_heartbeats=200_000, max_memory_mb=2048)
+    if live.lean_bin:
+        r_ok = live.verify(hdr, f"{hdr} := Nat.add_comm a b")
+        assert r_ok.verified and r_ok.reward == 1.0 and r_ok.backend == "lean_cli", r_ok
+        bad_hdr = "theorem bad : 1 = 2"
+        r_bad = live.verify(bad_hdr, f"{bad_hdr} := by rfl")
+        assert not r_bad.verified and r_bad.reward == 0.0 and r_bad.error_kind == "LeanCompileError", r_bad
+        sorry_rep = live.verify(hdr, f"{hdr} := by sorry")
+        assert not sorry_rep.verified and sorry_rep.backend == "antihack", sorry_rep
+        hb_hdr = "theorem heavy_decide : (List.range 400).sum = 79800"
+        hb_capped = LeanVerifier(timeout_seconds=10.0, max_heartbeats=50, max_memory_mb=2048)
+        r_hb = hb_capped.verify(hb_hdr, f"{hb_hdr} := by decide")
+        assert not r_hb.verified and r_hb.reward == 0.0, r_hb
+        print(f"OK live Lean 4 subprocess tests via {live.lean_bin}")
     print("OK LeanVerifier anti-hack + RLVRCurriculumLoop integration")
 
 

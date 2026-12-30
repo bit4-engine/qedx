@@ -20,6 +20,22 @@ pub fn organometallic_electron_count(
     l_ligands: u8,
     eta5_cp: u8,
 ) -> Result<OrganometReport, ChemError> {
+    organometallic_electron_count_ext(metal_group, charge, x_ligands, l_ligands, 0, eta5_cp, 0, 0)
+}
+
+/// Extended organometallic electron counting supporting `eta^3-allyl` (LX, 3e-, OS +1),
+/// `eta^5-Cp` (L2X, 5e-, OS +1), `eta^6-arene` (L3, 6e-, OS 0), and metal-metal bonds (+1e-, OS 0).
+#[allow(clippy::too_many_arguments)]
+pub fn organometallic_electron_count_ext(
+    metal_group: u8,
+    charge: i8,
+    x_ligands: u8,
+    l_ligands: u8,
+    eta3_allyl: u8,
+    eta5_cp: u8,
+    eta6_arene: u8,
+    m_m_bonds: u8,
+) -> Result<OrganometReport, ChemError> {
     if !(3..=12).contains(&metal_group) {
         return Err(ChemError::InvalidStoichiometry(
             "transition-metal group must be in 3..=12",
@@ -29,16 +45,19 @@ pub fn organometallic_electron_count(
     let q = i64::from(charge);
     let x = i64::from(x_ligands);
     let l = i64::from(l_ligands);
+    let allyl = i64::from(eta3_allyl);
     let cp = i64::from(eta5_cp);
+    let arene = i64::from(eta6_arene);
+    let mm = i64::from(m_m_bonds);
 
-    let oxidation_state = q + x + cp;
+    let oxidation_state = q + x + allyl + cp;
     let d_electrons = grp - oxidation_state;
     if d_electrons < 0 {
         return Err(ChemError::InvalidStoichiometry(
             "formal oxidation state exceeds metal group valence electrons",
         ));
     }
-    let valence_electrons = grp - q + x + 2 * l + 5 * cp;
+    let valence_electrons = grp - q + x + 2 * l + 3 * allyl + 5 * cp + 6 * arene + mm;
     let status = if valence_electrons == 18 {
         "18e_saturated"
     } else if valence_electrons < 18 {
@@ -235,6 +254,16 @@ mod tests {
         assert_eq!(fc.oxidation_state, 2);
         assert_eq!(fc.d_electrons, 6);
         assert_eq!(fc.status, "18e_saturated");
+
+        // (eta6-C6H6)Cr(CO)3: group 6, 3 L, 1 arene -> VE=18, OS=0, d6
+        let bzc = organometallic_electron_count_ext(6, 0, 0, 3, 0, 0, 1, 0).unwrap();
+        assert_eq!((bzc.valence_electrons, bzc.oxidation_state, bzc.d_electrons), (18, 0, 6));
+        // Mn2(CO)10 per Mn: group 7, 5 L, 1 M-M -> VE=18, OS=0, d7
+        let mn = organometallic_electron_count_ext(7, 0, 0, 5, 0, 0, 0, 1).unwrap();
+        assert_eq!((mn.valence_electrons, mn.oxidation_state, mn.d_electrons), (18, 0, 7));
+        // (eta3-allyl)Mn(CO)4: group 7, 4 L, 1 allyl -> VE=18, OS=1, d6
+        let ally = organometallic_electron_count_ext(7, 0, 0, 4, 1, 0, 0, 0).unwrap();
+        assert_eq!((ally.valence_electrons, ally.oxidation_state, ally.d_electrons), (18, 1, 6));
 
         assert_eq!(catalytic_step_delta("oxidative_addition").unwrap(), (2, 2, 2));
         assert_eq!(catalytic_step_delta("migratory_insertion").unwrap(), (-2, 0, -1));

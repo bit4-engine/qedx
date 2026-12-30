@@ -2136,6 +2136,15 @@ fn is_reserved_ident(s: &str) -> bool {
             | "wh_electro"
             | "wh_cyclo"
             | "secular2"
+            | "ricci_metric"
+            | "einstein_metric"
+            | "lie_su3_bracket"
+            | "dirac_slash4"
+            | "dirac_g5"
+            | "wick_boson"
+            | "smiles_react"
+            | "cip_stereo"
+            | "ve_count_ext"
     )
 }
 

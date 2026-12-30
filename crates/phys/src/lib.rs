@@ -41,8 +41,10 @@ pub use ode::{
     solve_harmonic_oscillator, solve_rc_charging, solve_rc_discharging,
 };
 pub use qft_gr::{
-    dirac_trace_2, dirac_trace_4, fock_ladder_action, ising_1d_transfer_eigenvalues,
-    mandelstam_missing_var, minkowski_eta, schwarzschild_redshift_sq,
+    BosonOp, dirac_trace_2, dirac_trace_4, dirac_trace_6, dirac_trace_gamma5_4,
+    dirac_trace_slashed_2, dirac_trace_slashed_4, fock_ladder_action,
+    ising_1d_transfer_eigenvalues, mandelstam_missing_var, minkowski_dot_4, minkowski_eta,
+    normal_order_boson_str, parse_boson_ops, schwarzschild_redshift_sq, wick_vev_boson,
 };
 pub use rotational_maxwell::{
     RigidBodyShape, angular_momentum_omega2, double_slit_fringe_spacing, faraday_emf,

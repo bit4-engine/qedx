@@ -50,8 +50,8 @@ pub use asymptotics::{
 pub use budget::Budget;
 pub use calculus::{
     CriticalPoint2D, CriticalPointKind, IntegralResult, LimitPoint, LimitValue,
-    classify_critical_2d, definite_integral, diff, diff_n, divergence, gradient, hessian,
-    integrate, jacobian, limit, substitute, taylor_series,
+    check_integrand_poles_on_interval, classify_critical_2d, definite_integral, diff, diff_n,
+    divergence, gradient, hessian, integrate, jacobian, limit, substitute, taylor_series,
 };
 pub use combinatorics::{
     binomial_prob, catalan, combinations, factorial, hypergeometric_prob, multinomial, permutations,
@@ -114,7 +114,9 @@ pub use stochastic::{
     markov_steady_state_2x2, uniform_moments, z_score_exact,
 };
 pub use tensor_gr::{
-    DiagonalMetric, LieAlgebraKind, christoffel_diagonal, lie_bracket_basis, lie_killing_form,
-    ricci_scalar_2d_diagonal, su2_casimir_eigenvalue,
+    CustomLieAlgebra, DiagonalMetric, GeneralMetric, LieAlgebraKind, christoffel_diagonal,
+    christoffel_general, einstein_tensor_general, invert_symbolic_metric, lie_bracket_basis,
+    lie_killing_form, lie_su3_bracket, ricci_scalar_2d_diagonal, ricci_scalar_general,
+    ricci_tensor_general, su2_casimir_eigenvalue, su3_structure_constant_expr,
 };
 pub use transforms::{inv_laplace_transform, laplace_transform, matrix_exp_2x2, solve_ode_system_2x2};

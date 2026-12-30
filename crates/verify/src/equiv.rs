@@ -159,7 +159,20 @@ pub fn is_equiv_expr_with_options(
         }
     }
 
-    let has_complex = contains_imag_i(arena, a) || contains_imag_i(arena, b);
+    // Transcendental pole check under StrictDomain (e.g., tan(x)*cos(x) vs sin(x) at pi/2)
+    if mode == EquivMode::StrictDomain
+        && vars.len() == 1
+        && (has_transcendental_pole_op(arena, a) || has_transcendental_pole_op(arena, b))
+        && let Some(pole_err) = check_transcendental_poles(arena, a, b, vars[0])
+    {
+        return pole_err;
+    }
+
+    let has_complex = contains_imag_i(arena, a)
+        || contains_imag_i(arena, b)
+        || (vars.is_empty()
+            && (contains_implicit_complex_const(arena, a)
+                || contains_implicit_complex_const(arena, b)));
     let mut probes: Vec<ExactRat> = if seed == 0 {
         PROBE_VALUES
             .iter()
@@ -169,6 +182,11 @@ pub fn is_equiv_expr_with_options(
         generate_seeded_probes(seed, 12)
     };
     for p in collect_ast_boundary_probes(arena, a, b, budget) {
+        if !probes.contains(&p) {
+            probes.push(p);
+        }
+    }
+    for p in collect_domain_interior_probes(arena, a, b, budget) {
         if !probes.contains(&p) {
             probes.push(p);
         }
@@ -372,6 +390,224 @@ fn contains_imag_i(arena: &ExprArena, id: ExprId) -> bool {
         ExprNode::Unary(_, x) => contains_imag_i(arena, *x),
         ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => false,
     }
+}
+
+fn contains_implicit_complex_const(arena: &ExprArena, id: ExprId) -> bool {
+    eval_f64_strict(arena, id, &[]).is_none() && eval_complex_strict(arena, id, &[]).is_some()
+}
+
+fn has_transcendental_pole_op(arena: &ExprArena, id: ExprId) -> bool {
+    use qedx_core::UnaryOp;
+    match arena.node(id) {
+        ExprNode::Unary(
+            UnaryOp::Tan | UnaryOp::Sec | UnaryOp::Csc | UnaryOp::Cot,
+            _,
+        ) => true,
+        ExprNode::Pow(b, e) => {
+            if let ExprNode::Rat(r) = arena.node(*e)
+                && r.is_neg()
+                && matches!(
+                    arena.node(*b),
+                    ExprNode::Unary(UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tan, _)
+                )
+            {
+                return true;
+            }
+            has_transcendental_pole_op(arena, *b) || has_transcendental_pole_op(arena, *e)
+        }
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
+            xs.iter().any(|&x| has_transcendental_pole_op(arena, x))
+        }
+        ExprNode::Unary(_, x) => has_transcendental_pole_op(arena, *x),
+        ExprNode::Rel(_, l, r) => {
+            has_transcendental_pole_op(arena, *l) || has_transcendental_pole_op(arena, *r)
+        }
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => false,
+    }
+}
+
+fn check_transcendental_poles(
+    arena: &ExprArena,
+    a: ExprId,
+    b: ExprId,
+    var: SymId,
+) -> Option<EquivResult> {
+    let pts = [
+        (0.0_f64, "0"),
+        (core::f64::consts::FRAC_PI_2, "pi/2"),
+        (core::f64::consts::PI, "pi"),
+    ];
+    for (pv, label) in pts {
+        let va = qedx_core::numeric::eval_expr_f64(arena, a, &[(var, pv)]);
+        let vb = qedx_core::numeric::eval_expr_f64(arena, b, &[(var, pv)]);
+        let is_bounded = |v: Option<f64>| v.is_some_and(|x| x.is_finite() && x.abs() < 1e8);
+        let is_singular = |v: Option<f64>| v.is_none_or(|x| !x.is_finite() || x.abs() > 1e10);
+        if (is_bounded(va) && is_singular(vb)) || (is_bounded(vb) && is_singular(va)) {
+            return Some(EquivResult::no(
+                "transcendental_pole",
+                format!(
+                    "domain mismatch at transcendental pole {} = {}",
+                    arena.sym_name(var),
+                    label
+                ),
+            ));
+        }
+    }
+    None
+}
+
+fn collect_domain_args(
+    arena: &ExprArena,
+    id: ExprId,
+    out: &mut Vec<(ExprId, bool)>,
+) {
+    use qedx_core::UnaryOp;
+    if out.len() >= 12 {
+        return;
+    }
+    match arena.node(id) {
+        ExprNode::Unary(
+            UnaryOp::Sqrt | UnaryOp::Ln | UnaryOp::Log10 | UnaryOp::Log2 | UnaryOp::Acosh,
+            x,
+        ) => {
+            out.push((*x, false));
+            collect_domain_args(arena, *x, out);
+        }
+        ExprNode::Unary(UnaryOp::Asin | UnaryOp::Acos | UnaryOp::Atanh, x) => {
+            out.push((*x, true));
+            collect_domain_args(arena, *x, out);
+        }
+        ExprNode::Pow(b, e) => {
+            if let ExprNode::Rat(r) = arena.node(*e)
+                && !r.is_int()
+            {
+                out.push((*b, false));
+            }
+            collect_domain_args(arena, *b, out);
+            collect_domain_args(arena, *e, out);
+        }
+        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
+            for &x in xs {
+                collect_domain_args(arena, x, out);
+            }
+        }
+        ExprNode::Unary(_, x) => collect_domain_args(arena, *x, out),
+        ExprNode::Rel(_, l, r) => {
+            collect_domain_args(arena, *l, out);
+            collect_domain_args(arena, *r, out);
+        }
+        ExprNode::Rat(_) | ExprNode::Const(_) | ExprNode::Var(_) => {}
+    }
+}
+
+pub(crate) fn collect_domain_interior_probes(
+    arena: &ExprArena,
+    a: ExprId,
+    b: ExprId,
+    budget: &mut Budget,
+) -> Vec<ExactRat> {
+    let mut args = Vec::new();
+    collect_domain_args(arena, a, &mut args);
+    collect_domain_args(arena, b, &mut args);
+    let mut out = Vec::new();
+    let pos_offsets = [
+        ExactRat::Small(1, 3),
+        ExactRat::Small(5, 7),
+        ExactRat::Small(11, 5),
+        ExactRat::Small(19, 3),
+        ExactRat::Small(31, 7),
+        ExactRat::Small(43, 5),
+    ];
+    let unit_targets = [
+        ExactRat::Small(-5, 7),
+        ExactRat::Small(-1, 3),
+        ExactRat::Small(1, 4),
+        ExactRat::Small(2, 5),
+        ExactRat::Small(5, 7),
+    ];
+    let quad_fracs = [
+        ExactRat::Small(1, 5),
+        ExactRat::Small(1, 3),
+        ExactRat::Small(3, 7),
+    ];
+    for (u, is_bounded_unit) in args {
+        let vars = arena.free_vars(u);
+        if vars.len() != 1 {
+            continue;
+        }
+        let Ok(Some(poly)) = UniPoly::from_expr(arena, u, vars[0], budget) else {
+            continue;
+        };
+        if poly.degree() == 1 {
+            let c0 = &poly.coeffs[0];
+            let c1 = &poly.coeffs[1];
+            if c1.is_zero() {
+                continue;
+            }
+            if is_bounded_unit {
+                for t in &unit_targets {
+                    if let Ok(num) = t.sub(c0, budget)
+                        && let Ok(pt) = num.div(c1, budget)
+                        && !pt.is_zero()
+                        && !out.contains(&pt)
+                    {
+                        out.push(pt);
+                    }
+                }
+            } else if let Ok(neg_c0) = c0.neg(budget)
+                && let Ok(x0) = neg_c0.div(c1, budget)
+            {
+                let pos_dir = !c1.is_neg();
+                for off in &pos_offsets {
+                    let cand = if pos_dir {
+                        x0.add(off, budget)
+                    } else {
+                        x0.sub(off, budget)
+                    };
+                    if let Ok(pt) = cand
+                        && !pt.is_zero()
+                        && !out.contains(&pt)
+                    {
+                        out.push(pt);
+                    }
+                }
+            }
+        } else if poly.degree() == 2 {
+            let c0 = poly.coeffs[0].to_f64_approx();
+            let c1 = poly.coeffs[1].to_f64_approx();
+            let c2 = poly.coeffs[2].to_f64_approx();
+            let disc = c1 * c1 - 4.0 * c2 * c0;
+            if c2 < 0.0 && disc > 0.0 {
+                let two = ExactRat::Small(2, 1);
+                if let Ok(two_c2) = poly.coeffs[2].mul(&two, budget)
+                    && !two_c2.is_zero()
+                    && let Ok(neg_c1) = poly.coeffs[1].neg(budget)
+                    && let Ok(xv) = neg_c1.div(&two_c2, budget)
+                {
+                    let half_w = qedx_core::float_math::sqrt_f64(disc) / (2.0 * (-c2));
+                    let r_int = (half_w * 100.0) as i64;
+                    if r_int > 1 {
+                        let r_rat = ExactRat::Small(r_int.clamp(2, 10_000) as i32, 100);
+                        for k in &quad_fracs {
+                            if let Ok(step) = r_rat.mul(k, budget) {
+                                if let Ok(p_hi) = xv.add(&step, budget)
+                                    && !out.contains(&p_hi)
+                                {
+                                    out.push(p_hi);
+                                }
+                                if let Ok(p_lo) = xv.sub(&step, budget)
+                                    && !out.contains(&p_lo)
+                                {
+                                    out.push(p_lo);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn collect_ast_constants(arena: &ExprArena, id: ExprId, out: &mut Vec<ExactRat>) {
@@ -1548,5 +1784,45 @@ fn count_sig_figs(s: &str) -> Option<usize> {
     } else {
         let last_nz = digits.iter().rposition(|&d| d != b'0')?;
         Some(last_nz - first_nz + 1)
+    }
+}
+
+#[cfg(test)]
+mod phase1_tests {
+    use super::*;
+
+    #[test]
+    fn narrow_domain_implicit_complex_and_transcendental_poles() {
+        let mut b = Budget::default_native();
+
+        // Narrow-domain interior probing
+        assert!(is_equiv_str("ln(x - 50) + ln(x - 50)", "2*ln(x - 50)", &mut b).equivalent);
+        assert!(is_equiv_str("sqrt(1 - x^2)^2", "1 - x^2", &mut b).equivalent);
+
+        // Strict real-domain invariant MUST remain false for free variables
+        assert!(!is_equiv_str("sqrt(x^2)", "x", &mut b).equivalent);
+
+        // Implicit complex constants (vars.is_empty() only)
+        assert!(is_equiv_str("sqrt(-4)", "2*i", &mut b).equivalent);
+        assert!(is_equiv_str("(-8)^(1/3)", "1 + sqrt(3)*i", &mut b).equivalent);
+        assert!(!is_equiv_str("(-8)^(1/3)", "-2", &mut b).equivalent);
+
+        // Transcendental denominator pole under StrictDomain vs AlgebraicGeneric
+        let r_strict = is_equiv_str_with_options(
+            "tan(x)*cos(x)",
+            "sin(x)",
+            EquivMode::StrictDomain,
+            0,
+            &mut b,
+        );
+        assert!(!r_strict.equivalent, "StrictDomain should reject tan(x)*cos(x) == sin(x): {r_strict:?}");
+        let r_gen = is_equiv_str_with_options(
+            "tan(x)*cos(x)",
+            "sin(x)",
+            EquivMode::AlgebraicGeneric,
+            0,
+            &mut b,
+        );
+        assert!(r_gen.equivalent, "AlgebraicGeneric should accept tan(x)*cos(x) == sin(x): {r_gen:?}");
     }
 }

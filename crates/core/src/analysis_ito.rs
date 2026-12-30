@@ -13,23 +13,6 @@ fn is_zero_node(arena: &ExprArena, id: ExprId) -> bool {
     matches!(arena.node(id), ExprNode::Rat(r) if r.is_zero())
 }
 
-fn has_only_var_or_const(arena: &ExprArena, id: ExprId, var: SymId) -> bool {
-    match arena.node(id) {
-        ExprNode::Rat(_) => true,
-        ExprNode::Const(crate::ast::ConstKind::Pi | crate::ast::ConstKind::E) => true,
-        ExprNode::Const(crate::ast::ConstKind::ImagI) => false,
-        ExprNode::Var(s) => *s == var,
-        ExprNode::Add(xs) | ExprNode::Mul(xs) => {
-            xs.iter().all(|&x| has_only_var_or_const(arena, x, var))
-        }
-        ExprNode::Pow(b, e) => {
-            has_only_var_or_const(arena, *b, var) && has_only_var_or_const(arena, *e, var)
-        }
-        ExprNode::Unary(_, x) => has_only_var_or_const(arena, *x, var),
-        ExprNode::Rel(_, _, _) => false,
-    }
-}
-
 /// Exact Hilbert `L^2[a, b]` inner product `<f, g> = integral_a^b f(x)*g(x) dx`.
 pub fn l2_inner_product_poly(
     arena: &mut ExprArena,
@@ -44,32 +27,7 @@ pub fn l2_inner_product_poly(
     let prod_e = expand_expr(arena, prod, budget)?;
     let prod_s = simplify(arena, prod_e, budget)?.final_expr;
 
-    // Guard against non-integrable poles inside [a, b] (e.g., 1/x on [-1, 1])
-    if has_only_var_or_const(arena, prod_s, var)
-        && let (Some(av), Some(bv)) = (
-            crate::numeric::eval_expr_f64(arena, a, &[]),
-            crate::numeric::eval_expr_f64(arena, b, &[]),
-        )
-        && av.is_finite()
-        && bv.is_finite()
-    {
-        let lo = av.min(bv);
-        let hi = av.max(bv);
-        let span = hi - lo;
-        let probes = [lo, lo + 0.25 * span, lo + 0.5 * span, lo + 0.75 * span, hi, 0.0];
-        for px in probes {
-            if px >= lo && px <= hi {
-                match crate::numeric::eval_expr_f64(arena, prod_s, &[(var, px)]) {
-                    Some(v) if v.is_finite() => {}
-                    _ => {
-                        return Err(QedxError::DomainError(
-                            "L2 integrand has a singularity or undefined point on [a, b]",
-                        ));
-                    }
-                }
-            }
-        }
-    }
+    crate::calculus::check_integrand_poles_on_interval(arena, prod_s, var, a, b, budget)?;
 
     let raw = definite_integral(arena, prod_s, var, a, b, budget)?;
     Ok(simplify(arena, raw, budget)?.final_expr)
@@ -219,8 +177,28 @@ mod tests {
         let d2_bad = ExactMatrix::new(3, 1, vec![ExactRat::one(), ExactRat::zero(), ExactRat::zero()]).unwrap();
         assert!(betti_number_from_boundaries(&d1, &d2_bad, &mut b).is_err());
 
-        // Singular pole inside [a, b] rejected (no Cauchy principal-value trap)
+        // Singular poles inside [a, b] rejected (no Cauchy principal-value trap)
+        let zero = arena.int(0, &mut b).unwrap();
         let inv_x = arena.div(one, xe, &mut b).unwrap();
         assert!(l2_inner_product_poly(&mut arena, inv_x, one, x, neg_one, one, &mut b).is_err());
+
+        // Non-dyadic rational pole: 1/(3x - 1) on [0, 1] has pole at x = 1/3
+        let t3x = arena.mul(vec![three, xe], &mut b).unwrap();
+        let den_nd = arena.sub(t3x, one, &mut b).unwrap();
+        let inv_nd = arena.div(one, den_nd, &mut b).unwrap();
+        assert!(l2_inner_product_poly(&mut arena, inv_nd, one, x, zero, one, &mut b).is_err());
+        assert!(definite_integral(&mut arena, inv_nd, x, zero, one, &mut b).is_err());
+
+        // Irrational pole: 1/(x^2 - 2) on [0, 2] has pole at x = sqrt(2)
+        let den_irr = arena.sub(x2, two, &mut b).unwrap();
+        let inv_irr = arena.div(one, den_irr, &mut b).unwrap();
+        assert!(l2_inner_product_poly(&mut arena, inv_irr, one, x, zero, two, &mut b).is_err());
+        assert!(definite_integral(&mut arena, inv_irr, x, zero, two, &mut b).is_err());
+
+        // Symbolic parameter integrand remains allowed: <c*x, x> on [0, 1] = c/3
+        let c_sym = arena.intern_sym("c");
+        let c_e = arena.sym_var(c_sym, &mut b).unwrap();
+        let cx = arena.mul(vec![c_e, xe], &mut b).unwrap();
+        assert!(l2_inner_product_poly(&mut arena, cx, xe, x, zero, one, &mut b).is_ok());
     }
 }

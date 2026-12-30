@@ -127,11 +127,13 @@ pub fn ricci_scalar_2d_diagonal(
     let den_exp = expand_expr(arena, den, budget)?;
     let den_s = simplify(arena, den_exp, budget)?.final_expr;
 
-    // Fast exact cancellation when metric is a constant 2-sphere: g00 = C, g11 = C*sin(u)^2 -> R = 2/C
+    // Fast exact cancellation for constant-curvature 2D metrics:
+    // ds^2 = C*(du^2 + sin(u)^2 dv^2) -> R = 2/C
+    // ds^2 = C*(du^2 + sinh(u)^2 dv^2) -> R = -2/C
     if diff(arena, a, u, budget).is_ok_and(|d| is_zero_node(arena, d))
         && diff(arena, a, v, budget).is_ok_and(|d| is_zero_node(arena, d))
         && diff(arena, b, v, budget).is_ok_and(|d| is_zero_node(arena, d))
-        && let Ok(probe_ratio) = try_sphere_ricci_const(arena, a, b, u, budget)
+        && let Ok(probe_ratio) = try_constant_curvature_2d(arena, a, b, u, budget)
     {
         return Ok(probe_ratio);
     }
@@ -143,8 +145,9 @@ pub fn ricci_scalar_2d_diagonal(
         .unwrap_or(simp))
 }
 
-/// Checks if `g11 == g00 * sin(u)^2` (with `g00` independent of `u, v`) and returns exact `2 / g00`.
-fn try_sphere_ricci_const(
+/// Checks if `g11 == g00 * sin(u)^2` (`R = 2/g00`) or `g11 == g00 * sinh(u)^2` (`R = -2/g00`)
+/// when `g00` is independent of `(u, v)`.
+fn try_constant_curvature_2d(
     arena: &mut ExprArena,
     a: ExprId,
     b: ExprId,
@@ -153,19 +156,658 @@ fn try_sphere_ricci_const(
 ) -> QedxResult<ExprId> {
     let u_e = arena.sym_var(u, budget)?;
     let sin_u = arena.unary(crate::ast::UnaryOp::Sin, u_e, budget)?;
-    let expected_b = arena.mul(vec![a, sin_u, sin_u], budget)?;
-    let diff_b = arena.sub(b, expected_b, budget)?;
-    let diff_exp = expand_expr(arena, diff_b, budget)?;
-    let diff_s = simplify(arena, diff_exp, budget)?.final_expr;
-    let diff_id = simplify_identities(arena, diff_s, budget)
+    let expected_s2 = arena.mul(vec![a, sin_u, sin_u], budget)?;
+    let diff_s2 = arena.sub(b, expected_s2, budget)?;
+    let diff_s2_exp = expand_expr(arena, diff_s2, budget)?;
+    let diff_s2_s = simplify(arena, diff_s2_exp, budget)?.final_expr;
+    let diff_s2_id = simplify_identities(arena, diff_s2_s, budget)
         .map(|g| g.final_expr)
-        .unwrap_or(diff_s);
-    if is_zero_node(arena, diff_id) {
+        .unwrap_or(diff_s2_s);
+    if is_zero_node(arena, diff_s2_id) {
         let two = arena.int(2, budget)?;
         let res = arena.div(two, a, budget)?;
         return Ok(simplify(arena, res, budget)?.final_expr);
     }
-    Err(QedxError::InvalidExpression("not a constant 2-sphere metric"))
+
+    let sinh_u = arena.unary(crate::ast::UnaryOp::Sinh, u_e, budget)?;
+    let expected_h2 = arena.mul(vec![a, sinh_u, sinh_u], budget)?;
+    let diff_h2 = arena.sub(b, expected_h2, budget)?;
+    let diff_h2_exp = expand_expr(arena, diff_h2, budget)?;
+    let diff_h2_s = simplify(arena, diff_h2_exp, budget)?.final_expr;
+    let diff_h2_id = simplify_identities(arena, diff_h2_s, budget)
+        .map(|g| g.final_expr)
+        .unwrap_or(diff_h2_s);
+    if is_zero_node(arena, diff_h2_id) {
+        let neg_two = arena.int(-2, budget)?;
+        let res = arena.div(neg_two, a, budget)?;
+        return Ok(simplify(arena, res, budget)?.final_expr);
+    }
+
+    Err(QedxError::InvalidExpression("not a constant-curvature 2D metric"))
+}
+
+/// General symmetric pseudo-Riemannian metric `g_{mu nu}` of dimension `2..=4` (off-diagonal allowed).
+#[derive(Debug, Clone)]
+pub struct GeneralMetric {
+    pub coords: Vec<SymId>,
+    pub g: Vec<Vec<ExprId>>,
+}
+
+fn simp_full(arena: &mut ExprArena, id: ExprId, budget: &mut Budget) -> QedxResult<ExprId> {
+    let s1 = simplify(arena, id, budget)?.final_expr;
+    let s2 = simplify_identities(arena, s1, budget)
+        .map(|g| g.final_expr)
+        .unwrap_or(s1);
+    Ok(s2)
+}
+
+fn simp_expand_full(arena: &mut ExprArena, id: ExprId, budget: &mut Budget) -> QedxResult<ExprId> {
+    let e = expand_expr(arena, id, budget)?;
+    let s1 = simplify(arena, e, budget)?.final_expr;
+    let s2 = simplify_identities(arena, s1, budget)
+        .map(|g| g.final_expr)
+        .unwrap_or(s1);
+    Ok(s2)
+}
+
+fn det_symbolic(
+    arena: &mut ExprArena,
+    m: &[Vec<ExprId>],
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    let n = m.len();
+    if n == 1 {
+        return Ok(m[0][0]);
+    }
+    if n == 2 {
+        let p1 = arena.mul(vec![m[0][0], m[1][1]], budget)?;
+        let p2 = arena.mul(vec![m[0][1], m[1][0]], budget)?;
+        let raw = arena.sub(p1, p2, budget)?;
+        return simp_expand_full(arena, raw, budget);
+    }
+    let mut terms = Vec::new();
+    for c in 0..n {
+        if is_zero_node(arena, m[0][c]) {
+            continue;
+        }
+        let minor = submatrix(m, 0, c);
+        let sub_det = det_symbolic(arena, &minor, budget)?;
+        if is_zero_node(arena, sub_det) {
+            continue;
+        }
+        let prod = arena.mul(vec![m[0][c], sub_det], budget)?;
+        let term = if c.is_multiple_of(2) {
+            prod
+        } else {
+            arena.neg(prod, budget)?
+        };
+        terms.push(term);
+    }
+    if terms.is_empty() {
+        return arena.int(0, budget);
+    }
+    let raw = if terms.len() == 1 {
+        terms[0]
+    } else {
+        arena.add(terms, budget)?
+    };
+    simp_expand_full(arena, raw, budget)
+}
+
+fn submatrix(m: &[Vec<ExprId>], skip_r: usize, skip_c: usize) -> Vec<Vec<ExprId>> {
+    let n = m.len();
+    let mut out = Vec::with_capacity(n - 1);
+    for (r, row) in m.iter().enumerate() {
+        if r == skip_r {
+            continue;
+        }
+        let mut nr = Vec::with_capacity(n - 1);
+        for (c, &val) in row.iter().enumerate() {
+            if c != skip_c {
+                nr.push(val);
+            }
+        }
+        out.push(nr);
+    }
+    out
+}
+
+/// Exact symbolic inverse of a symmetric or general `n x n` matrix (`2 <= n <= 4`),
+/// skipping zero entries so diagonal and block-diagonal GR metrics run quickly.
+pub fn invert_symbolic_metric(
+    arena: &mut ExprArena,
+    g: &[Vec<ExprId>],
+    budget: &mut Budget,
+) -> QedxResult<Vec<Vec<ExprId>>> {
+    let n = g.len();
+    if !(2..=4).contains(&n) || g.iter().any(|row| row.len() != n) {
+        return Err(QedxError::InvalidExpression(
+            "metric tensor must be a square matrix of dimension 2..=4",
+        ));
+    }
+    let det = det_symbolic(arena, g, budget)?;
+    if is_zero_node(arena, det) {
+        return Err(QedxError::DomainError("metric tensor is singular (det g = 0)"));
+    }
+    let zero = arena.int(0, budget)?;
+    let mut inv = vec![vec![zero; n]; n];
+    #[allow(clippy::needless_range_loop)]
+    for r in 0..n {
+        for c in 0..n {
+            budget.consume(1)?;
+            let minor = submatrix(g, r, c);
+            let cof_mag = det_symbolic(arena, &minor, budget)?;
+            if is_zero_node(arena, cof_mag) {
+                continue;
+            }
+            let cof = if (r + c).is_multiple_of(2) {
+                cof_mag
+            } else {
+                arena.neg(cof_mag, budget)?
+            };
+            let entry_raw = arena.div(cof, det, budget)?;
+            inv[c][r] = simp_full(arena, entry_raw, budget)?;
+        }
+    }
+    Ok(inv)
+}
+
+fn validate_general_metric(
+    arena: &mut ExprArena,
+    metric: &GeneralMetric,
+    budget: &mut Budget,
+) -> QedxResult<usize> {
+    let n = metric.coords.len();
+    if !(2..=4).contains(&n) || metric.g.len() != n || metric.g.iter().any(|r| r.len() != n) {
+        return Err(QedxError::InvalidExpression(
+            "general metric dimension must be in 2..=4 matching g matrix shape",
+        ));
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if metric.g[i][j] != metric.g[j][i] {
+                let d = arena.sub(metric.g[i][j], metric.g[j][i], budget)?;
+                let ds = simp_expand_full(arena, d, budget)?;
+                if !is_zero_node(arena, ds) {
+                    return Err(QedxError::InvalidExpression("metric tensor must be symmetric"));
+                }
+            }
+        }
+    }
+    Ok(n)
+}
+
+type MetricInvAndGamma = (Vec<Vec<ExprId>>, Vec<Vec<Vec<ExprId>>>);
+
+fn christoffel_table_general(
+    arena: &mut ExprArena,
+    metric: &GeneralMetric,
+    budget: &mut Budget,
+) -> QedxResult<MetricInvAndGamma> {
+    let n = validate_general_metric(arena, metric, budget)?;
+    let g_inv = invert_symbolic_metric(arena, &metric.g, budget)?;
+    let zero = arena.int(0, budget)?;
+    let half = arena.rat(
+        ExactRat::new(ExactInt::from_i64(1), ExactInt::from_i64(2), budget)?,
+        budget,
+    )?;
+
+    // dg[k][i][j] = d_k g_{ij}
+    let mut dg = vec![vec![vec![zero; n]; n]; n];
+    #[allow(clippy::needless_range_loop)]
+    for k in 0..n {
+        for i in 0..n {
+            for j in i..n {
+                let d = diff(arena, metric.g[i][j], metric.coords[k], budget)?;
+                let ds = simp_full(arena, d, budget)?;
+                dg[k][i][j] = ds;
+                dg[k][j][i] = ds;
+            }
+        }
+    }
+
+    let mut gamma = vec![vec![vec![zero; n]; n]; n];
+    for lam in 0..n {
+        for mu in 0..n {
+            for nu in mu..n {
+                budget.consume(1)?;
+                let mut sum_terms = Vec::new();
+                for rho in 0..n {
+                    let g_lr = g_inv[lam][rho];
+                    if is_zero_node(arena, g_lr) {
+                        continue;
+                    }
+                    let d1 = dg[mu][nu][rho];
+                    let d2 = dg[nu][mu][rho];
+                    let d3 = dg[rho][mu][nu];
+                    let mut br = Vec::new();
+                    if !is_zero_node(arena, d1) {
+                        br.push(d1);
+                    }
+                    if !is_zero_node(arena, d2) {
+                        br.push(d2);
+                    }
+                    if !is_zero_node(arena, d3) {
+                        let neg_d3 = arena.neg(d3, budget)?;
+                        br.push(neg_d3);
+                    }
+                    if br.is_empty() {
+                        continue;
+                    }
+                    let bracket = if br.len() == 1 {
+                        br[0]
+                    } else {
+                        arena.add(br, budget)?
+                    };
+                    let prod = arena.mul(vec![g_lr, bracket], budget)?;
+                    sum_terms.push(prod);
+                }
+                if sum_terms.is_empty() {
+                    continue;
+                }
+                let raw_sum = if sum_terms.len() == 1 {
+                    sum_terms[0]
+                } else {
+                    arena.add(sum_terms, budget)?
+                };
+                let scaled = arena.mul(vec![half, raw_sum], budget)?;
+                let val = simp_expand_full(arena, scaled, budget)?;
+                gamma[lam][mu][nu] = val;
+                gamma[lam][nu][mu] = val;
+            }
+        }
+    }
+    Ok((g_inv, gamma))
+}
+
+/// Computes all nonzero Christoffel symbols `(lambda, mu, nu, expr)` for a general
+/// symmetric metric tensor (`2..=4` dimensions, off-diagonal terms allowed).
+pub fn christoffel_general(
+    arena: &mut ExprArena,
+    metric: &GeneralMetric,
+    budget: &mut Budget,
+) -> QedxResult<Vec<(usize, usize, usize, ExprId)>> {
+    let (_, gamma) = christoffel_table_general(arena, metric, budget)?;
+    let n = metric.coords.len();
+    let mut out = Vec::new();
+    for (lam, g_lam) in gamma.iter().enumerate().take(n) {
+        for (mu, g_lm) in g_lam.iter().enumerate().take(n) {
+            for (nu, &val) in g_lm.iter().enumerate().take(n).skip(mu) {
+                if !is_zero_node(arena, val) {
+                    out.push((lam, mu, nu, val));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn ricci_from_gamma(
+    arena: &mut ExprArena,
+    coords: &[SymId],
+    gamma: &[Vec<Vec<ExprId>>],
+    budget: &mut Budget,
+) -> QedxResult<Vec<Vec<ExprId>>> {
+    let n = coords.len();
+    let zero = arena.int(0, budget)?;
+    let mut ric = vec![vec![zero; n]; n];
+    for mu in 0..n {
+        for nu in mu..n {
+            budget.consume(1)?;
+            let mut terms = Vec::new();
+            for lam in 0..n {
+                if !is_zero_node(arena, gamma[lam][mu][nu]) {
+                    let d1 = diff(arena, gamma[lam][mu][nu], coords[lam], budget)?;
+                    if !is_zero_node(arena, d1) {
+                        terms.push(d1);
+                    }
+                }
+                if !is_zero_node(arena, gamma[lam][mu][lam]) {
+                    let d2 = diff(arena, gamma[lam][mu][lam], coords[nu], budget)?;
+                    if !is_zero_node(arena, d2) {
+                        let neg = arena.neg(d2, budget)?;
+                        terms.push(neg);
+                    }
+                }
+                for (rho, g_rho) in gamma.iter().enumerate().take(n) {
+                    let a1 = gamma[lam][lam][rho];
+                    let b1 = g_rho[mu][nu];
+                    if !is_zero_node(arena, a1) && !is_zero_node(arena, b1) {
+                        let p = arena.mul(vec![a1, b1], budget)?;
+                        terms.push(p);
+                    }
+                    let a2 = gamma[lam][nu][rho];
+                    let b2 = g_rho[mu][lam];
+                    if !is_zero_node(arena, a2) && !is_zero_node(arena, b2) {
+                        let p = arena.mul(vec![a2, b2], budget)?;
+                        let neg = arena.neg(p, budget)?;
+                        terms.push(neg);
+                    }
+                }
+            }
+            let val = if terms.is_empty() {
+                zero
+            } else {
+                let raw = if terms.len() == 1 {
+                    terms[0]
+                } else {
+                    arena.add(terms, budget)?
+                };
+                simp_expand_full(arena, raw, budget)?
+            };
+            ric[mu][nu] = val;
+            ric[nu][mu] = val;
+        }
+    }
+    Ok(ric)
+}
+
+/// Exact Ricci tensor `R_{mu nu}` for a general symmetric metric tensor (`2..=4` dimensions).
+pub fn ricci_tensor_general(
+    arena: &mut ExprArena,
+    metric: &GeneralMetric,
+    budget: &mut Budget,
+) -> QedxResult<Vec<Vec<ExprId>>> {
+    let (_, gamma) = christoffel_table_general(arena, metric, budget)?;
+    ricci_from_gamma(arena, &metric.coords, &gamma, budget)
+}
+
+/// Exact Ricci scalar `R = g^{mu nu} R_{mu nu}` for a general symmetric metric (`2..=4` dimensions).
+pub fn ricci_scalar_general(
+    arena: &mut ExprArena,
+    metric: &GeneralMetric,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    let n = validate_general_metric(arena, metric, budget)?;
+    if n == 2 && is_zero_node(arena, metric.g[0][1]) {
+        return ricci_scalar_2d_diagonal(
+            arena,
+            [metric.coords[0], metric.coords[1]],
+            metric.g[0][0],
+            metric.g[1][1],
+            budget,
+        );
+    }
+    let (g_inv, gamma) = christoffel_table_general(arena, metric, budget)?;
+    let ric = ricci_from_gamma(arena, &metric.coords, &gamma, budget)?;
+    let mut terms = Vec::new();
+    for mu in 0..n {
+        for nu in 0..n {
+            if !is_zero_node(arena, g_inv[mu][nu]) && !is_zero_node(arena, ric[mu][nu]) {
+                let p = arena.mul(vec![g_inv[mu][nu], ric[mu][nu]], budget)?;
+                terms.push(p);
+            }
+        }
+    }
+    if terms.is_empty() {
+        return arena.int(0, budget);
+    }
+    let raw = if terms.len() == 1 {
+        terms[0]
+    } else {
+        arena.add(terms, budget)?
+    };
+    simp_expand_full(arena, raw, budget)
+}
+
+/// Exact Einstein tensor `G_{mu nu} = R_{mu nu} - (1/2) R g_{mu nu}` for a general `2..=4` metric.
+pub fn einstein_tensor_general(
+    arena: &mut ExprArena,
+    metric: &GeneralMetric,
+    budget: &mut Budget,
+) -> QedxResult<Vec<Vec<ExprId>>> {
+    let n = validate_general_metric(arena, metric, budget)?;
+    let (g_inv, gamma) = christoffel_table_general(arena, metric, budget)?;
+    let ric = ricci_from_gamma(arena, &metric.coords, &gamma, budget)?;
+    let mut r_terms = Vec::new();
+    for mu in 0..n {
+        for nu in 0..n {
+            if !is_zero_node(arena, g_inv[mu][nu]) && !is_zero_node(arena, ric[mu][nu]) {
+                let p = arena.mul(vec![g_inv[mu][nu], ric[mu][nu]], budget)?;
+                r_terms.push(p);
+            }
+        }
+    }
+    let zero = arena.int(0, budget)?;
+    let r_scalar = if r_terms.is_empty() {
+        zero
+    } else {
+        let raw = if r_terms.len() == 1 {
+            r_terms[0]
+        } else {
+            arena.add(r_terms, budget)?
+        };
+        simp_expand_full(arena, raw, budget)?
+    };
+    let half = arena.rat(
+        ExactRat::new(ExactInt::from_i64(1), ExactInt::from_i64(2), budget)?,
+        budget,
+    )?;
+    let mut ein = vec![vec![zero; n]; n];
+    for mu in 0..n {
+        for nu in mu..n {
+            let val = if is_zero_node(arena, r_scalar) || is_zero_node(arena, metric.g[mu][nu]) {
+                ric[mu][nu]
+            } else {
+                let sub_t = arena.mul(vec![half, r_scalar, metric.g[mu][nu]], budget)?;
+                let raw = arena.sub(ric[mu][nu], sub_t, budget)?;
+                simp_expand_full(arena, raw, budget)?
+            };
+            ein[mu][nu] = val;
+            ein[nu][mu] = val;
+        }
+    }
+    Ok(ein)
+}
+
+/// Arbitrary finite-dimensional real Lie algebra (`1 <= dim <= 8`) with verified
+/// antisymmetry and Jacobi identity on construction.
+#[derive(Debug, Clone)]
+pub struct CustomLieAlgebra {
+    pub dim: usize,
+    pub f: Vec<Vec<Vec<ExactRat>>>,
+}
+
+impl CustomLieAlgebra {
+    pub fn new(f: Vec<Vec<Vec<ExactRat>>>, budget: &mut Budget) -> QedxResult<Self> {
+        let dim = f.len();
+        if !(1..=8).contains(&dim)
+            || f.iter()
+                .any(|mat| mat.len() != dim || mat.iter().any(|row| row.len() != dim))
+        {
+            return Err(QedxError::DomainError(
+                "CustomLieAlgebra dimension must be in 1..=8 with cubic f[a][b][c]",
+            ));
+        }
+        // Antisymmetry: f^c_{ab} == -f^c_{ba}
+        for (a, fa) in f.iter().enumerate() {
+            for (b, fab) in fa.iter().enumerate() {
+                for (c, fabc) in fab.iter().enumerate() {
+                    let sum = fabc.add(&f[b][a][c], budget)?;
+                    if !sum.is_zero() {
+                        return Err(QedxError::DomainError(
+                            "structure constants violate antisymmetry f^c_{ab} = -f^c_{ba}",
+                        ));
+                    }
+                }
+            }
+        }
+        // Jacobi identity: sum_d (f^d_{ab} f^e_{dc} + f^d_{bc} f^e_{da} + f^d_{ca} f^e_{db}) = 0
+        for a in 0..dim {
+            for b in 0..dim {
+                for c in 0..dim {
+                    for e in 0..dim {
+                        budget.consume(1)?;
+                        let mut acc = ExactRat::zero();
+                        for (d, fd) in f.iter().enumerate().take(dim) {
+                            let t1 = f[a][b][d].mul(&fd[c][e], budget)?;
+                            let t2 = f[b][c][d].mul(&fd[a][e], budget)?;
+                            let t3 = f[c][a][d].mul(&fd[b][e], budget)?;
+                            acc = acc.add(&t1, budget)?.add(&t2, budget)?.add(&t3, budget)?;
+                        }
+                        if !acc.is_zero() {
+                            return Err(QedxError::DomainError(
+                                "structure constants violate the Jacobi identity",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self { dim, f })
+    }
+
+    pub fn bracket(
+        &self,
+        u: &[ExactRat],
+        v: &[ExactRat],
+        budget: &mut Budget,
+    ) -> QedxResult<Vec<ExactRat>> {
+        if u.len() != self.dim || v.len() != self.dim {
+            return Err(QedxError::InvalidExpression("vector length mismatch"));
+        }
+        let mut out = vec![ExactRat::zero(); self.dim];
+        for (a, ua) in u.iter().enumerate() {
+            if ua.is_zero() {
+                continue;
+            }
+            for (b, vb) in v.iter().enumerate() {
+                if vb.is_zero() {
+                    continue;
+                }
+                let uavb = ua.mul(vb, budget)?;
+                for (c, out_c) in out.iter_mut().enumerate() {
+                    let term = uavb.mul(&self.f[a][b][c], budget)?;
+                    *out_c = out_c.add(&term, budget)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn killing_form(
+        &self,
+        u: &[ExactRat],
+        v: &[ExactRat],
+        budget: &mut Budget,
+    ) -> QedxResult<ExactRat> {
+        if u.len() != self.dim || v.len() != self.dim {
+            return Err(QedxError::InvalidExpression("vector length mismatch"));
+        }
+        let n = self.dim;
+        let mut ad_u = vec![vec![ExactRat::zero(); n]; n];
+        let mut ad_v = vec![vec![ExactRat::zero(); n]; n];
+        for j in 0..n {
+            for i in 0..n {
+                for row in 0..n {
+                    if !u[i].is_zero() && !self.f[i][j][row].is_zero() {
+                        let p = u[i].mul(&self.f[i][j][row], budget)?;
+                        ad_u[row][j] = ad_u[row][j].add(&p, budget)?;
+                    }
+                    if !v[i].is_zero() && !self.f[i][j][row].is_zero() {
+                        let p = v[i].mul(&self.f[i][j][row], budget)?;
+                        ad_v[row][j] = ad_v[row][j].add(&p, budget)?;
+                    }
+                }
+            }
+        }
+        let mut trace = ExactRat::zero();
+        for (i, ad_ui) in ad_u.iter().enumerate() {
+            for (k, ad_uik) in ad_ui.iter().enumerate() {
+                budget.consume(1)?;
+                trace = trace.add(&ad_uik.mul(&ad_v[k][i], budget)?, budget)?;
+            }
+        }
+        Ok(trace)
+    }
+}
+
+/// Sign-aware antisymmetric permutation lookup for `su(3)` Gell-Mann structure constants `f_{abc}`
+/// (`0`-indexed, corresponding to 1-indexed `T_1..T_8`).
+/// Returns `(sign * num, den, is_sqrt3)`.
+fn su3_raw_coeff(a: usize, b: usize, c: usize) -> Option<(i64, i64, bool)> {
+    const TABLE: [(usize, usize, usize, i64, i64, bool); 9] = [
+        (0, 1, 2, 1, 1, false),
+        (0, 3, 6, 1, 2, false),
+        (0, 4, 5, -1, 2, false),
+        (1, 3, 5, 1, 2, false),
+        (1, 4, 6, 1, 2, false),
+        (2, 3, 4, 1, 2, false),
+        (2, 5, 6, -1, 2, false),
+        (3, 4, 7, 1, 2, true),
+        (5, 6, 7, 1, 2, true),
+    ];
+    if a == b || b == c || a == c {
+        return None;
+    }
+    let mut arr = [a, b, c];
+    let mut swaps = 0usize;
+    if arr[0] > arr[1] {
+        arr.swap(0, 1);
+        swaps += 1;
+    }
+    if arr[1] > arr[2] {
+        arr.swap(1, 2);
+        swaps += 1;
+    }
+    if arr[0] > arr[1] {
+        arr.swap(0, 1);
+        swaps += 1;
+    }
+    let parity: i64 = if swaps.is_multiple_of(2) { 1 } else { -1 };
+    for &(i, j, k, num, den, is_sqrt3) in &TABLE {
+        if arr == [i, j, k] {
+            return Some((parity * num, den, is_sqrt3));
+        }
+    }
+    None
+}
+
+/// Exact symbolic Gell-Mann structure constant `f_{abc}` of `su(3)` for `a, b, c in 0..8`.
+pub fn su3_structure_constant_expr(
+    arena: &mut ExprArena,
+    a: usize,
+    b: usize,
+    c: usize,
+    budget: &mut Budget,
+) -> QedxResult<ExprId> {
+    if a >= 8 || b >= 8 || c >= 8 {
+        return Err(QedxError::DomainError("su(3) generator index must be in 0..=7"));
+    }
+    let Some((num, den, is_sqrt3)) = su3_raw_coeff(a, b, c) else {
+        return arena.int(0, budget);
+    };
+    let coeff = arena.rat(
+        ExactRat::new(ExactInt::from_i64(num), ExactInt::from_i64(den), budget)?,
+        budget,
+    )?;
+    if !is_sqrt3 {
+        return Ok(coeff);
+    }
+    let three = arena.int(3, budget)?;
+    let sq3 = arena.unary(crate::ast::UnaryOp::Sqrt, three, budget)?;
+    let prod = arena.mul(vec![coeff, sq3], budget)?;
+    simp_full(arena, prod, budget)
+}
+
+/// Returns all non-zero `(c, f_{abc})` terms for the `su(3)` commutator `[T_a, T_b] = i sum_c f_{abc} T_c`.
+pub fn lie_su3_bracket(
+    arena: &mut ExprArena,
+    a: usize,
+    b: usize,
+    budget: &mut Budget,
+) -> QedxResult<Vec<(usize, ExprId)>> {
+    if a >= 8 || b >= 8 {
+        return Err(QedxError::DomainError("su(3) generator index must be in 0..=7"));
+    }
+    let mut out = Vec::new();
+    for c in 0..8 {
+        if su3_raw_coeff(a, b, c).is_some() {
+            let expr = su3_structure_constant_expr(arena, a, b, c, budget)?;
+            out.push((c, expr));
+        }
+    }
+    Ok(out)
 }
 
 /// 3D real Lie algebras supported by the exact bracket and Killing form engine.
@@ -344,5 +986,86 @@ mod tests {
             ExactRat::new(ExactInt::from_i64(15), ExactInt::from_i64(4), &mut b).unwrap()
         );
         assert_eq!(su2_casimir_eigenvalue(2, &mut b).unwrap().to_string(), "2");
+
+        // Phase 2: hyperbolic sinh(u)^2 constant curvature -> R = -2
+        let u = arena.intern_sym("u");
+        let v = arena.intern_sym("v");
+        let u_e = arena.sym_var(u, &mut b).unwrap();
+        let sinh_u = arena.unary(UnaryOp::Sinh, u_e, &mut b).unwrap();
+        let sinh2 = arena.pow(sinh_u, two, &mut b).unwrap();
+        let ric_sinh = ricci_scalar_2d_diagonal(&mut arena, [u, v], one, sinh2, &mut b).unwrap();
+        assert_eq!(ric_sinh, arena.int(-2, &mut b).unwrap());
+
+        // Off-diagonal 2D flat metric [[1, 1], [1, 2]] -> R = 0
+        let off_m = GeneralMetric {
+            coords: vec![x, y],
+            g: vec![vec![one, one], vec![one, two]],
+        };
+        let ric_off = ricci_scalar_general(&mut arena, &off_m, &mut b).unwrap();
+        assert!(is_zero_node(&arena, ric_off));
+
+        // 3D flat Cartesian Einstein tensor == 0
+        let z = arena.intern_sym("z");
+        let zero = arena.int(0, &mut b).unwrap();
+        let flat3 = GeneralMetric {
+            coords: vec![x, y, z],
+            g: vec![
+                vec![one, zero, zero],
+                vec![zero, one, zero],
+                vec![zero, zero, one],
+            ],
+        };
+        let ein3 = einstein_tensor_general(&mut arena, &flat3, &mut b).unwrap();
+        assert!(ein3.iter().flatten().all(|&e| is_zero_node(&arena, e)));
+
+        // 4D Minkowski Einstein tensor == 0
+        let t_sym = arena.intern_sym("t");
+        let neg_one = arena.int(-1, &mut b).unwrap();
+        let mink4 = GeneralMetric {
+            coords: vec![t_sym, x, y, z],
+            g: vec![
+                vec![one, zero, zero, zero],
+                vec![zero, neg_one, zero, zero],
+                vec![zero, zero, neg_one, zero],
+                vec![zero, zero, zero, neg_one],
+            ],
+        };
+        let ein4 = einstein_tensor_general(&mut arena, &mink4, &mut b).unwrap();
+        assert!(ein4.iter().flatten().all(|&e| is_zero_node(&arena, e)));
+
+        // CustomLieAlgebra: so(3) valid, broken Jacobi rejected
+        let mut f_so3 = vec![vec![vec![ExactRat::zero(); 3]; 3]; 3];
+        f_so3[0][1][2] = ExactRat::one();
+        f_so3[1][0][2] = ExactRat::from_i64(-1);
+        f_so3[1][2][0] = ExactRat::one();
+        f_so3[2][1][0] = ExactRat::from_i64(-1);
+        f_so3[2][0][1] = ExactRat::one();
+        f_so3[0][2][1] = ExactRat::from_i64(-1);
+        let alg = CustomLieAlgebra::new(f_so3, &mut b).unwrap();
+        let kf = alg
+            .killing_form(
+                &[ExactRat::one(), ExactRat::zero(), ExactRat::zero()],
+                &[ExactRat::one(), ExactRat::zero(), ExactRat::zero()],
+                &mut b,
+            )
+            .unwrap();
+        assert_eq!(kf, ExactRat::from_i64(-2));
+
+        let mut f_bad = vec![vec![vec![ExactRat::zero(); 3]; 3]; 3];
+        f_bad[0][1][2] = ExactRat::one();
+        f_bad[1][0][2] = ExactRat::from_i64(-1);
+        f_bad[2][0][0] = ExactRat::one();
+        f_bad[0][2][0] = ExactRat::from_i64(-1);
+        assert!(CustomLieAlgebra::new(f_bad, &mut b).is_err());
+
+        // su(3) Gell-Mann bracket [T_3, T_4] = i*(sqrt(3)/2 T_7 + 1/2 T_2)
+        let br_34 = lie_su3_bracket(&mut arena, 3, 4, &mut b).unwrap();
+        assert_eq!(br_34.len(), 2);
+        let v_t2 = crate::numeric::eval_expr_f64(&arena, br_34[0].1, &[]).unwrap();
+        let v_t7 = crate::numeric::eval_expr_f64(&arena, br_34[1].1, &[]).unwrap();
+        assert_eq!(br_34[0].0, 2);
+        assert!((v_t2 - 0.5).abs() < 1e-9);
+        assert_eq!(br_34[1].0, 7);
+        assert!((v_t7 - 0.5 * crate::float_math::sqrt_f64(3.0)).abs() < 1e-9);
     }
 }

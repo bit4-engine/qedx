@@ -16,6 +16,7 @@ pub mod equilibrium;
 pub mod formula;
 pub mod grad;
 pub mod inorg_electro_stereo;
+pub mod mol_graph;
 pub mod organic_mech;
 pub mod periodic;
 pub mod research_chem;
@@ -45,10 +46,14 @@ pub use organic_mech::{
     nmr_multiplicity, vsepr_geometry,
 };
 pub use periodic::{ELEMENTS, Element, element_by_symbol, element_by_z};
+pub use mol_graph::{
+    BondDir, ChiralTag, MolAtom, MolBond, MolGraph, SmilesReactionResult, apply_smiles_reaction,
+    cip_ez_alkenes, cip_rs_centers,
+};
 pub use research_chem::{
     EasEffect, OrganometReport, catalytic_step_delta, eas_directing_effect, nmr_2d_counts,
-    organometallic_electron_count, secular_2orbital_energies, synthesis_chain_product,
-    woodward_hoffmann_cycloaddition, woodward_hoffmann_electrocyclic,
+    organometallic_electron_count, organometallic_electron_count_ext, secular_2orbital_energies,
+    synthesis_chain_product, woodward_hoffmann_cycloaddition, woodward_hoffmann_electrocyclic,
 };
 pub use stoich::{AmountInput, StoichReport, solve_stoichiometry};
 pub use thermochem::{
