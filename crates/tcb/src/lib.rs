@@ -280,4 +280,49 @@ mod tests {
             Err(TcbError::IdentityMismatch { .. })
         ));
     }
+
+    #[test]
+    fn tcb_chain_complex_and_lie_jacobi_certificates() {
+        let z = TcbRat::zero();
+        let o = TcbRat::from_i64(1);
+        let m = TcbRat::from_i64(-1);
+        // Filled triangle boundary d_1 * d_2 == 0
+        let d1 = vec![
+            vec![m.clone(), z.clone(), o.clone()],
+            vec![o.clone(), m.clone(), z.clone()],
+            vec![z.clone(), o.clone(), m.clone()],
+        ];
+        let d2 = vec![vec![o.clone()], vec![o.clone()], vec![o.clone()]];
+        let ok = check_certificate(&ProofCert::ChainComplexExactness {
+            d_k: d1.clone(),
+            d_k_plus_1: d2,
+        });
+        assert!(ok.is_ok());
+
+        let d2_bad = vec![vec![o.clone()], vec![z.clone()], vec![z.clone()]];
+        assert!(matches!(
+            check_certificate(&ProofCert::ChainComplexExactness {
+                d_k: d1,
+                d_k_plus_1: d2_bad,
+            }),
+            Err(TcbError::IdentityMismatch { .. })
+        ));
+
+        // so(3) structure constants f[a][b][c] = eps_{abc}
+        let mut so3 = vec![vec![vec![z.clone(); 3]; 3]; 3];
+        so3[0][1][2] = o.clone();
+        so3[1][0][2] = m.clone();
+        so3[1][2][0] = o.clone();
+        so3[2][1][0] = m.clone();
+        so3[2][0][1] = o.clone();
+        so3[0][2][1] = m.clone();
+        assert!(check_certificate(&ProofCert::LieJacobiCheck { structure: so3.clone() }).is_ok());
+
+        // Break antisymmetry -> must reject!
+        so3[1][0][2] = o;
+        assert!(matches!(
+            check_certificate(&ProofCert::LieJacobiCheck { structure: so3 }),
+            Err(TcbError::IdentityMismatch { .. })
+        ));
+    }
 }

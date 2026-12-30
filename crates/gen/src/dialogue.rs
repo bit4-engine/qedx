@@ -2,16 +2,18 @@ use std::collections::{HashMap, HashSet};
 
 use qedx_chem::{
     Spontaneity, balance_reaction, classify_sub_elim, colligative_delta_t, gibbs_free_energy,
-    octahedral_cfse_dq, standard_cell_potential,
+    octahedral_cfse_dq, standard_cell_potential, woodward_hoffmann_cycloaddition,
+    woodward_hoffmann_electrocyclic,
 };
 use qedx_core::{
     Budget, ExactInt, ExactRat, ExprArena, Point2Rat, bayes_posterior, definite_integral, diff,
-    lagrange_multipliers_2d, laplace_transform, linalg::ExactMatrix, simplify, substitute,
-    triangle_area_2d,
+    ito_lemma_1d, lagrange_multipliers_2d, laplace_transform, linalg::ExactMatrix, simplify,
+    substitute, su2_casimir_eigenvalue, triangle_area_2d,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_phys::{
-    PhysVar, RigidBodyShape, classify_rlc, moment_of_inertia, radioactive_remaining, solve_physics,
+    PhysVar, RigidBodyShape, classify_rlc, moment_of_inertia, radioactive_remaining,
+    schwarzschild_redshift_sq, solve_physics,
 };
 use qedx_units::{convert_rat, lookup_unit};
 use qedx_verify::{TurnKind, check_answer_leak, is_equiv_str};
@@ -188,6 +190,12 @@ impl DialogueLevel {
                 "grad_pure_math",
                 "grad_phys_theoretical",
                 "grad_chem_quantum",
+                "phd_diffgeom_lie",
+                "phd_func_analysis_ito",
+                "phd_qft_second_quant",
+                "phd_gr_statmech_rg",
+                "phd_organomet_pericyclic",
+                "phd_retrosynth_quantchem",
             ],
         }
     }
@@ -1588,7 +1596,133 @@ fn gen_stem_what_if(
             }
         }
         DialogueLevel::L6 => {
-            if rng.chance(50) {
+            match rng.next_u64() % 5 {
+                0 => {
+                    // Woodward-Hoffmann thermal -> photochemical switch (4 pi electrons)
+                    let a1 = String::from(woodward_hoffmann_electrocyclic(4, "thermal").ok()?);
+                    let a2 = String::from(woodward_hoffmann_electrocyclic(4, "photochemical").ok()?);
+                    let msgs = vec![
+                        user_msg(String::from(
+                            "By Woodward-Hoffmann rules, is thermal electrocyclic closure of a 4-pi-electron system conrotatory or disrotatory?"
+                        )),
+                        assistant_msg(format!(
+                            "A 4n (n=1) system under thermal conditions closes via a {a1} pathway.\n\\boxed{{{a1}}}"
+                        )),
+                        user_msg(String::from(
+                            "If we switch the same 4-pi-electron electrocyclic reaction to photochemical activation, what is the stereochemical pathway?"
+                        )),
+                        assistant_msg(format!(
+                            "Photochemical excitation flips the HOMO symmetry, changing 4n closure to {a2}.\n\\boxed{{{a2}}}"
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "chemistry",
+                        "phd_organomet_pericyclic",
+                        tier.clamp(6, 8),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                1 => {
+                    // Schwarzschild redshift factor as r/r_s moves closer to horizon
+                    let r1 = rat_frac(4, 1, &mut budget)?;
+                    let r2 = rat_frac(2, 1, &mut budget)?;
+                    let a1 = schwarzschild_redshift_sq(&r1, &mut budget).ok()?.to_string();
+                    let a2 = schwarzschild_redshift_sq(&r2, &mut budget).ok()?.to_string();
+                    let msgs = vec![
+                        user_msg(String::from(
+                            "Outside a Schwarzschild black hole at r/r_s = 4, compute the exact squared gravitational redshift factor (nu_inf / nu_e)^2."
+                        )),
+                        assistant_msg(format!(
+                            "Using (nu_inf / nu_e)^2 = 1 - r_s/r = 1 - 1/4 = {a1}.\n\\boxed{{{a1}}}"
+                        )),
+                        user_msg(String::from(
+                            "If the emitter moves inward to r/r_s = 2, what is the new exact squared redshift factor?"
+                        )),
+                        assistant_msg(format!(
+                            "At r/r_s = 2, (nu_inf / nu_e)^2 = 1 - 1/2 = {a2}.\n\\boxed{{{a2}}}"
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "physics",
+                        "phd_gr_statmech_rg",
+                        tier.clamp(6, 8),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                2 => {
+                    // su(2) Casimir scaling when two_j increments by 2 (j -> j + 1)
+                    let m1 = rng.range_i64(1, 5) as u32;
+                    let m2 = m1 + 2;
+                    let a1 = su2_casimir_eigenvalue(m1, &mut budget).ok()?.to_string();
+                    let a2 = su2_casimir_eigenvalue(m2, &mut budget).ok()?.to_string();
+                    let j1 = if m1.is_multiple_of(2) { format!("{}", m1 / 2) } else { format!("{m1}/2") };
+                    let j2 = if m2.is_multiple_of(2) { format!("{}", m2 / 2) } else { format!("{m2}/2") };
+                    let msgs = vec![
+                        user_msg(format!(
+                            "Compute the exact su(2) quadratic Casimir eigenvalue j(j+1) for spin j = {j1}."
+                        )),
+                        assistant_msg(format!(
+                            "For j = {j1}, C_2 = ({m1})*({})/4 = {a1}.\n\\boxed{{{a1}}}",
+                            m1 + 2
+                        )),
+                        user_msg(format!(
+                            "If we raise the spin by 1 to j = {j2}, what is the new exact Casimir eigenvalue?"
+                        )),
+                        assistant_msg(format!(
+                            "For j = {j2}, C_2 = ({m2})*({})/4 = {a2}.\n\\boxed{{{a2}}}",
+                            m2 + 2
+                        )),
+                    ];
+                    let specs = vec![
+                        spec_problem(),
+                        spec_solve(a1, None, false),
+                        spec_followup(),
+                        spec_solve(a2, None, false),
+                    ];
+                    Some(build_dialogue(
+                        id,
+                        level,
+                        is_replay,
+                        "math",
+                        "phd_diffgeom_lie",
+                        tier.clamp(6, 8),
+                        DialogueArc::WhatIfPerturbation,
+                        persona,
+                        tutor_style,
+                        "pure_cot",
+                        msgs,
+                        specs,
+                    ))
+                }
+                3 => {
                 // Laplace frequency-shift theorem: sin(w*t) -> exp(-a*t)*sin(w*t)
                 let w = rng.range_i64(2, 8);
                 let a = rng.range_i64(1, 5);
@@ -1635,7 +1769,8 @@ fn gen_stem_what_if(
                     msgs,
                     specs,
                 ))
-            } else {
+                }
+                _ => {
                 // Lagrange constraint scaling: min(x^2 + y^2) s.t. x + y = 2*c1 -> 2*c2
                 let c1 = rng.range_i64(2, 6);
                 let c2 = c1 + rng.range_i64(1, 4);
@@ -1687,6 +1822,7 @@ fn gen_stem_what_if(
                     msgs,
                     specs,
                 ))
+                }
             }
         }
     }
@@ -1721,7 +1857,7 @@ fn gen_student_mistake_socratic(
         },
         DialogueLevel::L4 => [4, 5, 6, 7][(rng.next_u64() as usize) % 4],
         DialogueLevel::L5 => [6, 7, 8, 12, 13, 14, 15][(rng.next_u64() as usize) % 7],
-        DialogueLevel::L6 => [8, 9][(rng.next_u64() as usize) % 2],
+        DialogueLevel::L6 => [8, 9, 16, 17, 18][(rng.next_u64() as usize) % 5],
     };
 
     let (domain, family, tier, u1, a1_hint, u2, a2_confirm, final_ans, unit_opt, tir_cmd_opt, tir_res_opt, leaks) =
@@ -2195,7 +2331,7 @@ fn gen_student_mistake_socratic(
                     vec![ans],
                 )
             }
-            _ => {
+            15 => {
                 // L5 chem_inorg_electro_stereo: subtracted E0_anode - E0_cathode backwards
                 let e_cat = rat_frac(34, 100, &mut budget)?;
                 let e_an = rat_frac(-76, 100, &mut budget)?;
@@ -2221,6 +2357,90 @@ fn gen_student_mistake_socratic(
                     Some(format!("cell_emf({e_cat}, {e_an})")),
                     Some(ans.clone()),
                     vec![ecell.to_string(), String::from("spontaneous")],
+                )
+            }
+            16 => {
+                // L6 phd_func_analysis_ito: omitted (1/2)*sigma^2*f_xx Ito correction term
+                let mut arena = ExprArena::new();
+                let st = arena.intern_sym("t");
+                let sx = arena.intern_sym("x");
+                let fe = parse_expr("x^2", ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let mue = parse_expr("mu", ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let sge = parse_expr("sigma", ParseMode::Lenient, &mut arena, &mut budget).ok()?;
+                let (dr, df) = ito_lemma_1d(&mut arena, fe, mue, sge, st, sx, &mut budget).ok()?;
+                let ans = format!(
+                    "drift={}; diff={}",
+                    format_expr(&arena, dr, FormatKind::Plain),
+                    format_expr(&arena, df, FormatKind::Plain)
+                );
+                let hint = String::from(
+                    "Remember quadratic variation (dW_t)^2 = dt in stochastic calculus: ordinary chain rule misses the second-derivative variance term inside the drift.",
+                );
+                let retry = format!(
+                    "Right! Adding (1/2)*sigma^2*f_xx = sigma^2 to the drift gives {ans}."
+                );
+                (
+                    "math",
+                    "phd_func_analysis_ito",
+                    7u8,
+                    String::from("Applying Ito's lemma to f(x) = x^2 with dX = mu dt + sigma dW, I wrote drift=2*mu*x; diff=2*sigma*x. Did I miss a term?"),
+                    hint,
+                    retry,
+                    String::from("Spot on: including the second-order quadratic variation term yields the exact Ito drift and diffusion."),
+                    ans.clone(),
+                    None,
+                    Some(String::from("ito_sde(x^2, mu, sigma, t, x)")),
+                    Some(ans.clone()),
+                    vec![ans, String::from("sigma^2")],
+                )
+            }
+            17 => {
+                // L6 phd_organomet_pericyclic: claimed thermal [2+2] cycloaddition is allowed
+                let ans = String::from(woodward_hoffmann_cycloaddition(2, 2, "thermal").ok()?);
+                let hint = String::from(
+                    "Count total participating pi electrons and check Woodward-Hoffmann symmetry for thermal suprafacial cycloadditions: only (4k+2) totals match bonding frontier phases without irradiation.",
+                );
+                let retry = format!(
+                    "Of course! With 4 total pi electrons under heat, [2+2] is {ans}."
+                );
+                (
+                    "chemistry",
+                    "phd_organomet_pericyclic",
+                    7u8,
+                    String::from("By Woodward-Hoffmann rules, I predicted that the thermal [2+2] cycloaddition is allowed_supra_supra. Is that correct?"),
+                    hint,
+                    retry,
+                    String::from("Exactly right: thermal [2+2] suprafacial cycloaddition is symmetry-forbidden."),
+                    ans.clone(),
+                    None,
+                    Some(String::from("wh_cyclo(2, 2, thermal)")),
+                    Some(ans.clone()),
+                    vec![ans, String::from("forbidden")],
+                )
+            }
+            _ => {
+                // L6 phd_gr_statmech_rg: wrote r_s/r instead of 1 - r_s/r for Schwarzschild redshift^2
+                let r_ratio = rat_frac(4, 1, &mut budget)?;
+                let ans = schwarzschild_redshift_sq(&r_ratio, &mut budget).ok()?.to_string();
+                let hint = String::from(
+                    "Think about the flat-space limit far from the black hole: as r grows very large, the frequency ratio should approach 1 rather than 0, so subtract the small potential term from unity.",
+                );
+                let retry = format!(
+                    "Good catch! Taking 1 - 1/4 gives exact squared redshift {ans}."
+                );
+                (
+                    "physics",
+                    "phd_gr_statmech_rg",
+                    7u8,
+                    String::from("At r/r_s = 4 outside a Schwarzschild black hole, I computed (nu_inf/nu_e)^2 = r_s/r = 1/4. Is that the right redshift formula?"),
+                    hint,
+                    retry,
+                    String::from("Spot on: subtracting r_s/r from 1 yields the exact Schwarzschild gravitational redshift factor."),
+                    ans.clone(),
+                    None,
+                    Some(String::from("schwarzschild_z2(4)")),
+                    Some(ans.clone()),
+                    vec![ans],
                 )
             }
         };

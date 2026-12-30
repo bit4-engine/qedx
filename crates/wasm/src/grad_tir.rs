@@ -1,12 +1,14 @@
 use qedx_core::{
-    BoundaryCond, Budget, ExactMatrix, ExprArena, MonomialOrder, MultiPoly, PdeKind, Point2Rat,
-    Point3Rat, UniPoly, asymptotic_inf, bayes_posterior, binomial_pmf, conic_eccentricity_sq,
-    contour_integral_real_axis, curl, eval_expr_ball, geometric_pmf, gram_schmidt_2d_orth,
-    groebner_basis, inv_laplace_transform, jordan_normal_form, lagrange_multipliers_2d,
-    lagrange_multipliers_2d_exact, laplace_transform, laplacian, law_of_cosines_c_sq,
-    linear_recurrence_nth, markov_steady_state_2x2, matrix_exp_2x2, point_to_line_dist_sq_2d,
-    point_to_plane_dist_sq_3d, residue_at_pole, series_convergence, solve_pde_mode, sylow_counts,
-    triangle_area_2d,
+    BoundaryCond, Budget, ExactMatrix, ExprArena, LieAlgebraKind, MonomialOrder, MultiPoly,
+    PdeKind, Point2Rat, Point3Rat, UniPoly, asymptotic_inf, bayes_posterior,
+    betti_number_from_boundaries, binomial_pmf, conic_eccentricity_sq, contour_integral_real_axis,
+    curl, eval_expr_ball, geometric_pmf, gram_schmidt_2d_orth, groebner_basis,
+    inv_laplace_transform, ito_lemma_1d, jordan_normal_form, l2_inner_product_poly,
+    lagrange_multipliers_2d, lagrange_multipliers_2d_exact, laplace_transform, laplacian,
+    law_of_cosines_c_sq, lie_bracket_basis, linear_recurrence_nth, markov_steady_state_2x2,
+    matrix_exp_2x2, point_to_line_dist_sq_2d, point_to_plane_dist_sq_3d, residue_at_pole,
+    ricci_scalar_2d_diagonal, series_convergence, solve_pde_mode, su2_casimir_eigenvalue,
+    sylow_counts, triangle_area_2d,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_tcb::{
@@ -26,15 +28,17 @@ use crate::tir::{
 
 #[cfg(feature = "chem")]
 use qedx_chem::{
-    classify_sub_elim, colligative_delta_t, eyring_rate_ball, huckel_mo, octahedral_cfse_dq,
-    point_group_reduce, standard_cell_potential, vsepr_geometry,
+    catalytic_step_delta, classify_sub_elim, colligative_delta_t, eyring_rate_ball, huckel_mo,
+    octahedral_cfse_dq, organometallic_electron_count, point_group_reduce,
+    secular_2orbital_energies, standard_cell_potential, vsepr_geometry,
+    woodward_hoffmann_cycloaddition, woodward_hoffmann_electrocyclic,
 };
 #[cfg(feature = "phys")]
 use qedx_phys::{
-    RigidBodyShape, canonical_partition_discrete, double_slit_fringe_spacing, euler_lagrange,
-    faraday_emf, kepler_period_ratio_sq, kirchhoff_two_loop, legendre_hamiltonian,
-    matrix_commutator, minkowski_dot, moment_of_inertia, poisson_bracket, radioactive_remaining,
-    rolling_incline_speed_sq,
+    RigidBodyShape, canonical_partition_discrete, dirac_trace_4, double_slit_fringe_spacing,
+    euler_lagrange, faraday_emf, fock_ladder_action, kepler_period_ratio_sq, kirchhoff_two_loop,
+    legendre_hamiltonian, matrix_commutator, minkowski_dot, moment_of_inertia, poisson_bracket,
+    radioactive_remaining, rolling_incline_speed_sq, schwarzschild_redshift_sq,
 };
 
 pub(crate) fn try_exec_grad(
@@ -116,6 +120,28 @@ pub(crate) fn try_exec_grad(
         "cell_emf" => exec_cell_emf(inner, bindings, budget),
         #[cfg(feature = "chem")]
         "cfse_oct" => exec_cfse_oct(inner, bindings, budget),
+        "ricci_2d" => exec_ricci_2d(inner, bindings, budget),
+        "lie_bracket" => exec_lie_bracket(inner, bindings, budget),
+        "su2_casimir" => exec_su2_casimir(inner, bindings, budget),
+        "betti_check" => exec_betti_check(inner, bindings, budget),
+        "l2_inner" => exec_l2_inner(inner, bindings, budget),
+        "ito_sde" => exec_ito_sde(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "dirac_tr4" => exec_dirac_tr4(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "fock_ladder" => exec_fock_ladder(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "schwarzschild_z2" => exec_schwarzschild_z2(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "ve_count" => exec_ve_count(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "cat_step" => exec_cat_step(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "wh_electro" => exec_wh_electro(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "wh_cyclo" => exec_wh_cyclo(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "secular2" => exec_secular2(inner, bindings, budget),
         _ => return None,
     };
     Some(res)
@@ -1459,6 +1485,315 @@ fn exec_cfse_oct(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budg
     };
     match octahedral_cfse_dq(d_e, strong, budget) {
         Ok((cfse, unpaired)) => ok_tag(&format!("{cfse} Dq; unpaired={unpaired}")),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+fn exec_ricci_2d(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag("InvalidArgs", "ricci_2d expects ricci_2d(g00, g11, u, v)");
+    }
+    let u_name = args[2].trim();
+    let v_name = args[3].trim();
+    let mut arena = ExprArena::new();
+    let g00 = match parse_with_bindings(args[0], bindings, &[u_name, v_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let g11 = match parse_with_bindings(args[1], bindings, &[u_name, v_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let su = arena.intern_sym(u_name);
+    let sv = arena.intern_sym(v_name);
+    match ricci_scalar_2d_diagonal(&mut arena, [su, sv], g00, g11, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_lie_bracket(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "lie_bracket expects lie_bracket(alg, a, b)");
+    }
+    let Some(alg) = LieAlgebraKind::parse_kind(args[0]) else {
+        return err_tag("InvalidArgs", "alg must be su2, so3, or sl2r");
+    };
+    let a = match resolve_usize(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let b = match resolve_usize(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match lie_bracket_basis(alg, a, b, budget) {
+        Ok([c0, c1, c2]) => ok_tag(&format!("[{c0}, {c1}, {c2}]")),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_su2_casimir(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 1 {
+        return err_tag("InvalidArgs", "su2_casimir expects su2_casimir(two_j)");
+    }
+    let two_j = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match su2_casimir_eigenvalue(two_j, budget) {
+        Ok(v) => ok_tag(&v.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_betti_check(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "betti_check expects betti_check(dk, dk1)");
+    }
+    let dk = match resolve_matrix(args[0], bindings, budget) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    let dk1 = match resolve_matrix(args[1], bindings, budget) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    match betti_number_from_boundaries(&dk, &dk1, budget) {
+        Ok(beta) => ok_tag(&beta.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_l2_inner(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 5 {
+        return err_tag("InvalidArgs", "l2_inner expects l2_inner(f, g, x, a, b)");
+    }
+    let x_name = args[2].trim();
+    let mut arena = ExprArena::new();
+    let f = match parse_with_bindings(args[0], bindings, &[x_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let g = match parse_with_bindings(args[1], bindings, &[x_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let a = match parse_with_bindings(args[3], bindings, &[], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let b = match parse_with_bindings(args[4], bindings, &[], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let sx = arena.intern_sym(x_name);
+    match l2_inner_product_poly(&mut arena, f, g, sx, a, b, budget) {
+        Ok(res) => ok_tag(&format_expr(&arena, res, FormatKind::Plain)),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_ito_sde(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 5 {
+        return err_tag("InvalidArgs", "ito_sde expects ito_sde(f, mu, sigma, t, x)");
+    }
+    let t_name = args[3].trim();
+    let x_name = args[4].trim();
+    let mut arena = ExprArena::new();
+    let f = match parse_with_bindings(args[0], bindings, &[t_name, x_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let mu = match parse_with_bindings(args[1], bindings, &[t_name, x_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let sigma = match parse_with_bindings(args[2], bindings, &[t_name, x_name], &mut arena, budget) {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let st = arena.intern_sym(t_name);
+    let sx = arena.intern_sym(x_name);
+    match ito_lemma_1d(&mut arena, f, mu, sigma, st, sx, budget) {
+        Ok((dr, df)) => ok_tag(&format!(
+            "drift={}; diff={}",
+            format_expr(&arena, dr, FormatKind::Plain),
+            format_expr(&arena, df, FormatKind::Plain)
+        )),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_dirac_tr4(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 4 {
+        return err_tag("InvalidArgs", "dirac_tr4 expects dirac_tr4(mu, nu, rho, sigma)");
+    }
+    let mut idx = [0usize; 4];
+    for (slot, raw) in idx.iter_mut().zip(args.iter()) {
+        match resolve_usize(raw, bindings, budget) {
+            Ok(v) => *slot = v,
+            Err(e) => return e,
+        }
+    }
+    match dirac_trace_4(idx[0], idx[1], idx[2], idx[3], budget) {
+        Ok(v) => ok_tag(&v.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_fock_ladder(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "fock_ladder expects fock_ladder(op, n)");
+    }
+    let n = match resolve_u32(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match fock_ladder_action(args[0], n) {
+        Ok(s) => ok_tag(&s),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_schwarzschild_z2(
+    inner: &str,
+    bindings: &[(String, TirValue)],
+    budget: &mut Budget,
+) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 1 {
+        return err_tag("InvalidArgs", "schwarzschild_z2 expects schwarzschild_z2(r_over_rs)");
+    }
+    let r = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match schwarzschild_redshift_sq(&r, budget) {
+        Ok(v) => ok_tag(&v.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_ve_count(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 5 {
+        return err_tag("InvalidArgs", "ve_count expects ve_count(group, charge, x_lig, l_lig, cp)");
+    }
+    let grp = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) if v <= 20 => v as u8,
+        Ok(_) => return err_tag("InvalidArgs", "metal group out of range"),
+        Err(e) => return e,
+    };
+    let q = match resolve_i64(args[1], bindings, budget) {
+        Ok(v) if (-8..=8).contains(&v) => v as i8,
+        Ok(_) => return err_tag("InvalidArgs", "charge out of range"),
+        Err(e) => return e,
+    };
+    let xl = match resolve_u32(args[2], bindings, budget) {
+        Ok(v) if v <= 12 => v as u8,
+        Ok(_) => return err_tag("InvalidArgs", "x_lig out of range"),
+        Err(e) => return e,
+    };
+    let ll = match resolve_u32(args[3], bindings, budget) {
+        Ok(v) if v <= 12 => v as u8,
+        Ok(_) => return err_tag("InvalidArgs", "l_lig out of range"),
+        Err(e) => return e,
+    };
+    let cp = match resolve_u32(args[4], bindings, budget) {
+        Ok(v) if v <= 4 => v as u8,
+        Ok(_) => return err_tag("InvalidArgs", "cp out of range"),
+        Err(e) => return e,
+    };
+    match organometallic_electron_count(grp, q, xl, ll, cp) {
+        Ok(rep) => ok_tag(&format!(
+            "VE={}; OS={}; d{} ({})",
+            rep.valence_electrons, rep.oxidation_state, rep.d_electrons, rep.status
+        )),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_cat_step(inner: &str, _bindings: &[(String, TirValue)], _budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 1 {
+        return err_tag("InvalidArgs", "cat_step expects cat_step(step_kind)");
+    }
+    match catalytic_step_delta(args[0]) {
+        Ok((dv, do_, dc)) => ok_tag(&format!("dVE={dv}, dOS={do_}, dCN={dc}")),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_wh_electro(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "wh_electro expects wh_electro(pi_e, cond)");
+    }
+    let pi_e = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match woodward_hoffmann_electrocyclic(pi_e, args[1]) {
+        Ok(s) => ok_tag(s),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_wh_cyclo(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "wh_cyclo expects wh_cyclo(m_pi, n_pi, cond)");
+    }
+    let m_pi = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let n_pi = match resolve_u32(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match woodward_hoffmann_cycloaddition(m_pi, n_pi, args[2]) {
+        Ok(s) => ok_tag(s),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_secular2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "secular2 expects secular2(alpha, beta, s)");
+    }
+    let alpha = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let beta = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let s = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match secular_2orbital_energies(&alpha, &beta, &s, budget) {
+        Ok((eb, eab)) => ok_tag(&format!("[{eb}, {eab}]")),
         Err(e) => err_from_chem(&e),
     }
 }

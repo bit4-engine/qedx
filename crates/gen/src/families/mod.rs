@@ -8,6 +8,7 @@ pub mod math_competition;
 pub mod math_equiv_arith;
 pub mod math_linalg_nt;
 pub mod math_v07;
+pub mod phd_research;
 pub mod physics;
 pub mod stem_expanded;
 pub mod stem_expanded_v2;
@@ -384,6 +385,24 @@ pub fn generate_for_tag_v2(
         "grad_chem_quantum" | "huckel_mo" | "point_group" | "eyring_equation" => {
             grad::gen_grad_chem_quantum(id, grad_tier, trace_mode, rng)
         }
+        "phd_diffgeom_lie" | "ricci" | "lie_algebra" | "casimir" | "betti" => {
+            phd_research::gen_phd_diffgeom_lie(id, grad_tier, trace_mode, rng)
+        }
+        "phd_func_analysis_ito" | "l2_inner" | "ito_sde" | "hilbert" => {
+            phd_research::gen_phd_func_analysis_ito(id, grad_tier, trace_mode, rng)
+        }
+        "phd_qft_second_quant" | "dirac_trace" | "fock_ladder" | "mandelstam" => {
+            phd_research::gen_phd_qft_second_quant(id, grad_tier, trace_mode, rng)
+        }
+        "phd_gr_statmech_rg" | "schwarzschild" | "curvature" => {
+            phd_research::gen_phd_gr_statmech_rg(id, grad_tier, trace_mode, rng)
+        }
+        "phd_organomet_pericyclic" | "organometallic" | "pericyclic" | "woodward_hoffmann" => {
+            phd_research::gen_phd_organomet_pericyclic(id, grad_tier, trace_mode, rng)
+        }
+        "phd_retrosynth_quantchem" | "secular" | "eas" | "retrosynthesis" | "nmr_2d" => {
+            phd_research::gen_phd_retrosynth_quantchem(id, grad_tier, trace_mode, rng)
+        }
         "grad" => grad::generate_one_grad(id, Domain::Mixed, grad_tier, trace_mode, rng),
         "equiv" | "simplify" | "fraction" | "prime_cancel" => {
             math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng)
@@ -612,6 +631,12 @@ pub fn generate_for_family_exact(
         "grad_pure_math" => grad::gen_grad_pure_math(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
         "grad_phys_theoretical" => grad::gen_grad_phys_theoretical(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
         "grad_chem_quantum" => grad::gen_grad_chem_quantum(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "phd_diffgeom_lie" => phd_research::gen_phd_diffgeom_lie(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "phd_func_analysis_ito" => phd_research::gen_phd_func_analysis_ito(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "phd_qft_second_quant" => phd_research::gen_phd_qft_second_quant(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "phd_gr_statmech_rg" => phd_research::gen_phd_gr_statmech_rg(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "phd_organomet_pericyclic" => phd_research::gen_phd_organomet_pericyclic(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
+        "phd_retrosynth_quantchem" => phd_research::gen_phd_retrosynth_quantchem(id, difficulty_tier.clamp(6, 8), trace_mode, rng),
 
         // General rule tags fallback
         other => {

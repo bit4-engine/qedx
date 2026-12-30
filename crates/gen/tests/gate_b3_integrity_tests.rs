@@ -168,8 +168,8 @@ fn gate_b3_socratic_no_truncation_l5_l6_arcs_stateful_tir_and_61_families() {
         }
     }
     assert!(
-        wired.len() >= 70,
-        "expected >= 70 distinct wired families across L0..L6, got {}",
+        wired.len() >= 76,
+        "expected >= 76 distinct wired families across L0..L6, got {}",
         wired.len()
     );
     assert!(wired.contains("cross_unit_phys_calc"));
@@ -183,6 +183,12 @@ fn gate_b3_socratic_no_truncation_l5_l6_arcs_stateful_tir_and_61_families() {
     assert!(wired.contains("math_distributions_stats"));
     assert!(wired.contains("phys_circuits_orbit_nuclear"));
     assert!(wired.contains("chem_inorg_electro_stereo"));
+    assert!(wired.contains("phd_diffgeom_lie"));
+    assert!(wired.contains("phd_func_analysis_ito"));
+    assert!(wired.contains("phd_qft_second_quant"));
+    assert!(wired.contains("phd_gr_statmech_rg"));
+    assert!(wired.contains("phd_organomet_pericyclic"));
+    assert!(wired.contains("phd_retrosynth_quantchem"));
 
     let mut diff_p = DifficultyVec::default();
     for &fam in &["cross_unit_phys_calc", "adv_tir_recovery"] {

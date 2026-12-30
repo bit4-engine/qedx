@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod abstract_alg;
+pub mod analysis_ito;
 pub mod ast;
 pub mod asymptotics;
 pub mod budget;
@@ -34,9 +35,13 @@ pub mod solve;
 pub mod stats;
 pub mod step;
 pub mod stochastic;
+pub mod tensor_gr;
 pub mod transforms;
 
 pub use abstract_alg::{FpPoly, JordanBlock, JordanResult, Permutation, jordan_normal_form, sylow_counts};
+pub use analysis_ito::{
+    betti_number_from_boundaries, ito_lemma_1d, l2_inner_product_poly, l2_proj_coeff,
+};
 pub use ast::{ConstKind, ExprArena, ExprId, ExprNode, RelOp, SymId, UnaryOp};
 pub use asymptotics::{
     AsymptoticClass, AsymptoticResult, ConvergenceReport, ConvergenceVerdict, asymptotic_inf,
@@ -107,5 +112,9 @@ pub use step::{RuleId, Step, StepGraph, StepId, StepRelation, Verbosity};
 pub use stochastic::{
     bayes_posterior, binomial_pmf, discrete_moments, geometric_pmf, hypergeometric_pmf,
     markov_steady_state_2x2, uniform_moments, z_score_exact,
+};
+pub use tensor_gr::{
+    DiagonalMetric, LieAlgebraKind, christoffel_diagonal, lie_bracket_basis, lie_killing_form,
+    ricci_scalar_2d_diagonal, su2_casimir_eigenvalue,
 };
 pub use transforms::{inv_laplace_transform, laplace_transform, matrix_exp_2x2, solve_ode_system_2x2};

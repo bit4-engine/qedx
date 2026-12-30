@@ -2122,6 +2122,20 @@ fn is_reserved_ident(s: &str) -> bool {
             | "half_life"
             | "cell_emf"
             | "cfse_oct"
+            | "ricci_2d"
+            | "lie_bracket"
+            | "su2_casimir"
+            | "betti_check"
+            | "l2_inner"
+            | "ito_sde"
+            | "dirac_tr4"
+            | "fock_ladder"
+            | "schwarzschild_z2"
+            | "ve_count"
+            | "cat_step"
+            | "wh_electro"
+            | "wh_cyclo"
+            | "secular2"
     )
 }
 
@@ -3407,6 +3421,20 @@ mod grad_tests {
             "half_life(100, 3)",
             "cell_emf(34/100, -76/100)",
             "cfse_oct(6, strong)",
+            "ricci_2d(1, r^2, r, theta)",
+            "lie_bracket(sl2r, 0, 1)",
+            "su2_casimir(3)",
+            "betti_check([[-1, 0, 1], [1, -1, 0], [0, 1, -1]], [[1], [1], [1]])",
+            "l2_inner(x, x, x, -1, 1)",
+            "ito_sde(x^2, mu, sigma, t, x)",
+            "dirac_tr4(0, 1, 0, 1)",
+            "fock_ladder(adag, 2)",
+            "schwarzschild_z2(4)",
+            "ve_count(8, 0, 0, 0, 2)",
+            "cat_step(oxidative_addition)",
+            "wh_electro(6, thermal)",
+            "wh_cyclo(4, 2, thermal)",
+            "secular2(-10, -2, 1/5)",
         ];
         for cmd in cases {
             let out = sess.exec(cmd);

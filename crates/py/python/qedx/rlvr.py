@@ -8,6 +8,7 @@ from typing import Any
 
 import qedx
 
+from .lean_bridge import LeanVerifier
 from .mastery import extract_answer
 
 
@@ -20,17 +21,19 @@ class RolloutItem:
     steps: list[str] | None = None
     is_quantity: bool = False
     problem: str | None = None
+    lean_theorem_header: str | None = None
 
 
 @dataclass
 class RLVRCurriculumLoop:
-    """Grades model rollouts via `qedx` RLVR/PRM and mines targeted hard examples."""
+    """Grades model rollouts via `qedx` RLVR/PRM (and optional Lean 4 proofs) and mines hard examples."""
 
     failed_rules: Counter[str] = field(default_factory=Counter)
     failed_domains: Counter[str] = field(default_factory=Counter)
     total_graded: int = 0
     total_passed: int = 0
     window_size: int = 500
+    lean_verifier: LeanVerifier | None = None
     _window: deque[tuple[list[str], str | None]] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -56,6 +59,26 @@ class RLVRCurriculumLoop:
 
     def grade_rollout(self, item: RolloutItem) -> dict[str, Any]:
         self.total_graded += 1
+        if item.lean_theorem_header is not None:
+            verifier = self.lean_verifier if self.lean_verifier is not None else LeanVerifier()
+            lean_rep = verifier.verify(item.lean_theorem_header, item.model_output)
+            if lean_rep.verified:
+                self._record_window([], None)
+                self.total_passed += 1
+            else:
+                self._record_window(list(item.rule_tags), item.domain)
+            return {
+                "reward": lean_rep.reward,
+                "outcome_ok": lean_rep.verified,
+                "prm_ok": lean_rep.verified,
+                "prm_report": None,
+                "lean_report": {
+                    "verified": lean_rep.verified,
+                    "backend": lean_rep.backend,
+                    "error_kind": lean_rep.error_kind,
+                    "message": lean_rep.message,
+                },
+            }
         cand = extract_answer(item.model_output) or item.model_output.strip()
         if not cand:
             outcome_ok = False

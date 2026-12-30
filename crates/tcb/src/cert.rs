@@ -56,6 +56,15 @@ pub enum ProofCert {
     EquationalChain {
         steps: Vec<(TcbTerm, TcbTerm, AxiomRule)>,
     },
+    /// Independent check that `d_k * d_{k+1} == 0` over `TcbRat` (chain-complex axiom).
+    ChainComplexExactness {
+        d_k: Vec<Vec<TcbRat>>,
+        d_k_plus_1: Vec<Vec<TcbRat>>,
+    },
+    /// Independent check of antisymmetry and Jacobi identity on structure constants `f[a][b][c]`.
+    LieJacobiCheck {
+        structure: Vec<Vec<Vec<TcbRat>>>,
+    },
 }
 
 /// Proof receipt emitted only after every axiom check inside `check_certificate` succeeds.
@@ -315,6 +324,118 @@ pub fn check_certificate(cert: &ProofCert) -> Result<ProofReceipt, TcbError> {
             Ok(ProofReceipt {
                 kind: "EquationalChain",
                 steps_checked: steps.len(),
+            })
+        }
+        ProofCert::ChainComplexExactness { d_k, d_k_plus_1 } => {
+            if d_k.is_empty() || d_k_plus_1.is_empty() {
+                return Err(TcbError::EmptyChain);
+            }
+            let mid = d_k[0].len();
+            if mid == 0 || d_k_plus_1.len() != mid {
+                return Err(TcbError::ArityMismatch {
+                    expected: mid,
+                    got: d_k_plus_1.len(),
+                });
+            }
+            let cols = d_k_plus_1[0].len();
+            if cols == 0 {
+                return Err(TcbError::EmptyChain);
+            }
+            for row in d_k {
+                if row.len() != mid {
+                    return Err(TcbError::ArityMismatch {
+                        expected: mid,
+                        got: row.len(),
+                    });
+                }
+            }
+            for row in d_k_plus_1 {
+                if row.len() != cols {
+                    return Err(TcbError::ArityMismatch {
+                        expected: cols,
+                        got: row.len(),
+                    });
+                }
+            }
+            let mut checks = 0usize;
+            for row in d_k {
+                for c in 0..cols {
+                    let mut sum = TcbRat::zero();
+                    for (entry, drow) in row.iter().zip(d_k_plus_1.iter()) {
+                        sum = sum.add(&entry.mul(&drow[c]));
+                    }
+                    if !sum.is_zero() {
+                        return Err(TcbError::IdentityMismatch {
+                            context: "chain complex boundary composition d_k * d_{k+1} = 0",
+                        });
+                    }
+                    checks += 1;
+                }
+            }
+            Ok(ProofReceipt {
+                kind: "ChainComplexExactness",
+                steps_checked: checks,
+            })
+        }
+        ProofCert::LieJacobiCheck { structure } => {
+            let n = structure.len();
+            if n == 0 {
+                return Err(TcbError::EmptyChain);
+            }
+            for plane in structure {
+                if plane.len() != n {
+                    return Err(TcbError::ArityMismatch {
+                        expected: n,
+                        got: plane.len(),
+                    });
+                }
+                for row in plane {
+                    if row.len() != n {
+                        return Err(TcbError::ArityMismatch {
+                            expected: n,
+                            got: row.len(),
+                        });
+                    }
+                }
+            }
+            // Antisymmetry: f^c_{ab} + f^c_{ba} == 0
+            for (a, plane_a) in structure.iter().enumerate() {
+                for (b, row_ab) in plane_a.iter().enumerate() {
+                    for (c, fab) in row_ab.iter().enumerate() {
+                        if !fab.add(&structure[b][a][c]).is_zero() {
+                            return Err(TcbError::IdentityMismatch {
+                                context: "Lie bracket antisymmetry",
+                            });
+                        }
+                    }
+                }
+            }
+            // Jacobi: sum_d (f^d_{ab} f^e_{dc} + f^d_{bc} f^e_{da} + f^d_{ca} f^e_{db}) == 0
+            let mut checks = 0usize;
+            for (a, plane_a) in structure.iter().enumerate() {
+                for (b, row_ab) in plane_a.iter().enumerate() {
+                    for (c, plane_c) in structure.iter().enumerate() {
+                        for e in 0..n {
+                            let mut acc = TcbRat::zero();
+                            for (d, plane_d) in structure.iter().enumerate() {
+                                let t1 = row_ab[d].mul(&plane_d[c][e]);
+                                let t2 = structure[b][c][d].mul(&plane_d[a][e]);
+                                let t3 = plane_c[a][d].mul(&plane_d[b][e]);
+                                acc = acc.add(&t1).add(&t2).add(&t3);
+                            }
+                            if !acc.is_zero() {
+                                return Err(TcbError::IdentityMismatch {
+                                    context: "Lie algebra Jacobi identity",
+                                });
+                            }
+                            checks += 1;
+                        }
+                    }
+                }
+            }
+            Ok(ProofReceipt {
+                kind: "LieJacobiCheck",
+                steps_checked: checks,
             })
         }
     }

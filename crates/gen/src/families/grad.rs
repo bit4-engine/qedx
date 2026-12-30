@@ -72,19 +72,35 @@ pub fn generate_one_grad(
 ) -> Option<SyntheticSample> {
     let t = tier.clamp(6, 8);
     match domain {
-        Domain::Math => match rng.next_u64() % 3 {
+        Domain::Math => match rng.next_u64() % 5 {
             0 => gen_grad_multivar_vec(id, t, trace_mode, rng),
             1 => gen_grad_transforms_pde(id, t, trace_mode, rng),
-            _ => gen_grad_pure_math(id, t, trace_mode, rng),
+            2 => gen_grad_pure_math(id, t, trace_mode, rng),
+            3 => super::phd_research::gen_phd_diffgeom_lie(id, t, trace_mode, rng),
+            _ => super::phd_research::gen_phd_func_analysis_ito(id, t, trace_mode, rng),
         },
-        Domain::Physics => gen_grad_phys_theoretical(id, t, trace_mode, rng),
-        Domain::Chemistry => gen_grad_chem_quantum(id, t, trace_mode, rng),
-        Domain::Mixed => match rng.next_u64() % 5 {
+        Domain::Physics => match rng.next_u64() % 3 {
+            0 => gen_grad_phys_theoretical(id, t, trace_mode, rng),
+            1 => super::phd_research::gen_phd_qft_second_quant(id, t, trace_mode, rng),
+            _ => super::phd_research::gen_phd_gr_statmech_rg(id, t, trace_mode, rng),
+        },
+        Domain::Chemistry => match rng.next_u64() % 3 {
+            0 => gen_grad_chem_quantum(id, t, trace_mode, rng),
+            1 => super::phd_research::gen_phd_organomet_pericyclic(id, t, trace_mode, rng),
+            _ => super::phd_research::gen_phd_retrosynth_quantchem(id, t, trace_mode, rng),
+        },
+        Domain::Mixed => match rng.next_u64() % 11 {
             0 => gen_grad_multivar_vec(id, t, trace_mode, rng),
             1 => gen_grad_transforms_pde(id, t, trace_mode, rng),
             2 => gen_grad_pure_math(id, t, trace_mode, rng),
             3 => gen_grad_phys_theoretical(id, t, trace_mode, rng),
-            _ => gen_grad_chem_quantum(id, t, trace_mode, rng),
+            4 => gen_grad_chem_quantum(id, t, trace_mode, rng),
+            5 => super::phd_research::gen_phd_diffgeom_lie(id, t, trace_mode, rng),
+            6 => super::phd_research::gen_phd_func_analysis_ito(id, t, trace_mode, rng),
+            7 => super::phd_research::gen_phd_qft_second_quant(id, t, trace_mode, rng),
+            8 => super::phd_research::gen_phd_gr_statmech_rg(id, t, trace_mode, rng),
+            9 => super::phd_research::gen_phd_organomet_pericyclic(id, t, trace_mode, rng),
+            _ => super::phd_research::gen_phd_retrosynth_quantchem(id, t, trace_mode, rng),
         },
     }
 }

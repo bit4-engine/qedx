@@ -18,6 +18,7 @@ pub mod grad;
 pub mod inorg_electro_stereo;
 pub mod organic_mech;
 pub mod periodic;
+pub mod research_chem;
 pub mod stoich;
 pub mod thermochem;
 pub mod v06;
@@ -44,6 +45,11 @@ pub use organic_mech::{
     nmr_multiplicity, vsepr_geometry,
 };
 pub use periodic::{ELEMENTS, Element, element_by_symbol, element_by_z};
+pub use research_chem::{
+    EasEffect, OrganometReport, catalytic_step_delta, eas_directing_effect, nmr_2d_counts,
+    organometallic_electron_count, secular_2orbital_energies, synthesis_chain_product,
+    woodward_hoffmann_cycloaddition, woodward_hoffmann_electrocyclic,
+};
 pub use stoich::{AmountInput, StoichReport, solve_stoichiometry};
 pub use thermochem::{
     GibbsResult, HessResult, HessStep, Spontaneity, gibbs_free_energy, kinetics_conc,

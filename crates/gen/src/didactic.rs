@@ -17,8 +17,8 @@ use crate::families::generate_for_family_exact;
 use crate::quota::prompt_fingerprint;
 use crate::rng::SplitMix64;
 
-/// Complete 70 active families spanning L0..L6 in the curriculum ladder.
-pub const ALL_ACTIVE_FAMILIES: [&str; 70] = [
+/// Complete 76 active families spanning L0..L6 in the curriculum ladder.
+pub const ALL_ACTIVE_FAMILIES: [&str; 76] = [
     "equiv_frac_decimal",
     "prime_cancel_ratio",
     "distributive_mental",
@@ -89,6 +89,12 @@ pub const ALL_ACTIVE_FAMILIES: [&str; 70] = [
     "math_distributions_stats",
     "phys_circuits_orbit_nuclear",
     "chem_inorg_electro_stereo",
+    "phd_diffgeom_lie",
+    "phd_func_analysis_ito",
+    "phd_qft_second_quant",
+    "phd_gr_statmech_rg",
+    "phd_organomet_pericyclic",
+    "phd_retrosynth_quantchem",
 ];
 
 /// Progressive Stage 1A Pure-CoT curriculum buckets (25 / 25 / 20 / 15 / 15 split).
@@ -161,6 +167,12 @@ impl DidacticCategory {
                 "grad_pure_math",
                 "grad_phys_theoretical",
                 "grad_chem_quantum",
+                "phd_diffgeom_lie",
+                "phd_func_analysis_ito",
+                "phd_qft_second_quant",
+                "phd_gr_statmech_rg",
+                "phd_organomet_pericyclic",
+                "phd_retrosynth_quantchem",
             ],
             Self::PhysicsUnits => &[
                 "phys_units_dense",
@@ -191,7 +203,7 @@ impl DidacticCategory {
     }
 }
 
-/// Dedicated English-first textbook Concept Card for each of the 70 active families.
+/// Dedicated English-first textbook Concept Card for each of the 76 active families.
 pub fn concept_card_for_family(family: &str) -> &'static str {
     match family {
         "phys_kinematics_energy" => "Constant-acceleration kinematics (v = v0 + a*t, dx = v0*t + 0.5*a*t^2, v^2 = v0^2 + 2*a*dx) holds only for constant net acceleration along one axis. Work-energy theorem (W_net = F*dx = 0.5*m*(v^2 - v0^2)) relates force and displacement without intermediate time; Ohm's law + Joule heating gives I = V/R and P = V*I = V^2/R for linear ohmic resistors.",
@@ -264,6 +276,12 @@ pub fn concept_card_for_family(family: &str) -> &'static str {
         "math_distributions_stats" => "Binomial PMF uses C(n,k)*p^k*(1-p)^(n-k) over fixed independent trials; Geometric PMF gives (1-p)^(k-1)*p for first success on trial k; Hypergeometric PMF samples without replacement via C(K,k)*C(N-K,n-k)/C(N,n); z-scores standardize (x-mu)/sigma.",
         "phys_circuits_orbit_nuclear" => "Two-loop Kirchhoff mesh equations enforce KVL across shared resistors via exact linear systems; Kepler's 3rd law scales (T2/T1)^2 = (a2/a1)^3; radioactive half-life decays as N0/2^k; parallel capacitors conserve charge; Doppler shifts scale f0*(v+v_obs)/(v-v_src).",
         "chem_inorg_electro_stereo" => "Standard cell potential E0_cell = E0_cathode - E0_anode is spontaneous iff > 0; octahedral crystal-field theory assigns -4 Dq per t2g electron and +6 Dq per eg electron; Huckel aromaticity requires cyclic planar conjugated 4n+2 pi electrons; formal charge is V - N - B/2.",
+        "phd_diffgeom_lie" => "2D diagonal metric curvature obeys the exact Ricci scalar identity (R=2/r^2 for 2-sphere, R=-2 for hyperbolic plane, R=0 flat); Lie algebras satisfy antisymmetry and Jacobi identity with su(2) Casimir C_2=j(j+1); simplicial homology yields beta_k=dim(ker d_k)-rank(d_{k+1}) when d_k*d_{k+1}=0.",
+        "phd_func_analysis_ito" => "Hilbert L^2[a,b] inner product integrates <f,g>=int_a^b f(x)g(x) dx and orthogonal projection divides <f,e>/<e,e>; 1D Ito lemma adds the quadratic variation term (1/2)*sigma^2*f_xx to the drift f_t + mu*f_x while preserving diffusion sigma*f_x.",
+        "phd_qft_second_quant" => "In Minkowski signature (+,-,-,-), Tr(gamma^mu gamma^nu gamma^rho gamma^sigma) = 4*(eta^{mn}eta^{rs} - eta^{mr}eta^{ns} + eta^{ms}eta^{nr}); bosonic ladder operators scale by sqrt(n)/sqrt(n+1) while fermionic creation obeys Pauli exclusion c_dag|1>=0; Mandelstam variables satisfy s+t+u=sum(m_i^2).",
+        "phd_gr_statmech_rg" => "Outside a Schwarzschild event horizon (r/r_s > 1), gravitational redshift squared satisfies (nu_inf/nu_e)^2 = 1 - r_s/r; 2-sphere curvature gives R = 2/r^2; 1D Ising transfer-matrix eigenvalues yield exact thermodynamic free energy bounds.",
+        "phd_organomet_pericyclic" => "Neutral-ligand 18-electron counting sums group - charge + X + 2L + 5*Cp; oxidative addition adds (+2,+2,+2) to (VE,OS,CN); Woodward-Hoffmann rules enforce disrotatory thermal 4n+2 / conrotatory thermal 4n electrocyclization and [4+2] thermal / [2+2] photochemical allowed cycloadditions.",
+        "phd_retrosynth_quantchem" => "Two-orbital variational secular energies with overlap S satisfy E=(alpha +/- beta)/(1 +/- S); aromatic EAS substituents are activating ortho/para (OH,NH2,OCH3,CH3), deactivating ortho/para (halogens), or deactivating meta (NO2,CN,COOH,CHO); 2D COSY produces symmetric cross-peaks while HSQC counts protonated carbons.",
         _ => "Work strictly in exact rationals/symbols without premature decimal rounding; preserve domain restrictions, conservation laws, and physical dimensions at every transition.",
     }
 }
@@ -511,6 +529,12 @@ fn compact_example_text(raw: &str, rng: &mut SplitMix64) -> String {
         ("(assuming generic domain where denominator != 0).", &["(where denominator != 0).", "(nonzero denominator).", "(domain: den != 0)."]),
         ("Factor largest square out", &["Pull max square from", "Extract perfect square in", "Split square factor of"]),
         ("Base case (n=1): Base case n=1 holds:", &["n=1 base:", "Anchor n=1:", "Base n=1 OK:"]),
+        ("Each vicinal coupled proton pair gives 2 symmetric off-diagonal COSY cross-peaks", &["2D COSY pairs yield 2 cross-peaks each", "Vicinal couplings produce symmetric COSY peaks", "Each H-H pair maps to 2 COSY cross-peaks", "Off-diagonal COSY count = 2*pairs"]),
+        ("and each protonated carbon gives 1 HSQC correlation", &["plus 1 HSQC peak per C-H carbon", "and HSQC counts protonated carbons", "with 1 HSQC signal per C-H"]),
+        ("Using 4D Minkowski signature (+,-,-,-) and Tr(g^a g^b g^c g^d) = 4*(eta^{ab} eta^{cd} - eta^{ac} eta^{bd} + eta^{ad} eta^{bc}):", &["Dirac 4-gamma trace (+,-,-,-):", "Minkowski gamma trace identity:", "QFT Tr(4 gammas) with (+,-,-,-):", "Wick contraction for 4 gammas:"]),
+        ("R = (A_v*B_v*A + A_u*B_u*B + A_v^2*B + B_u^2*A - 2*A*B*(A_vv + B_uu)) / (2*A^2*B^2) =", &["Diagonal 2D Ricci formula ->", "Exact 2D curvature R =", "Gaussian/Ricci contraction R ="]),
+        ("drift = f_t + mu*f_x + (1/2)*sigma^2*f_xx, diffusion = sigma*f_x ->", &["Ito terms (drift, diff):", "Stochastic differential ->", "By Ito lemma:"]),
+        ("Apply Woodward-Hoffmann electrocyclic selection rule for", &["Electrocyclic symmetry check for", "WH rule on", "Frontier-orbital test for"]),
     ];
     for &(pat, alts) in pairs {
         if s.contains(pat) {

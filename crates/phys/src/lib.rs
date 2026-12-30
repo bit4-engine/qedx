@@ -16,6 +16,7 @@ pub mod dim_proof;
 pub mod formula_graph;
 pub mod grad;
 pub mod ode;
+pub mod qft_gr;
 pub mod rotational_maxwell;
 pub mod v02;
 pub mod v06;
@@ -38,6 +39,10 @@ pub use grad::{
 pub use ode::{
     RcCircuitSolution, RlcAnalysis, RlcDamping, ShoSolution, classify_rlc,
     solve_harmonic_oscillator, solve_rc_charging, solve_rc_discharging,
+};
+pub use qft_gr::{
+    dirac_trace_2, dirac_trace_4, fock_ladder_action, ising_1d_transfer_eigenvalues,
+    mandelstam_missing_var, minkowski_eta, schwarzschild_redshift_sq,
 };
 pub use rotational_maxwell::{
     RigidBodyShape, angular_momentum_omega2, double_slit_fringe_spacing, faraday_emf,

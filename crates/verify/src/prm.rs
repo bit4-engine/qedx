@@ -1528,6 +1528,21 @@ const KNOWN_TIR_FUNCS: &[&str] = &[
     "half_life",
     "cell_emf",
     "cfse_oct",
+    // PhD Qualifying / Research verbs (70 -> 76)
+    "ricci_2d",
+    "lie_bracket",
+    "su2_casimir",
+    "betti_check",
+    "l2_inner",
+    "ito_sde",
+    "dirac_tr4",
+    "fock_ladder",
+    "schwarzschild_z2",
+    "ve_count",
+    "cat_step",
+    "wh_electro",
+    "wh_cyclo",
+    "secular2",
 ];
 
 fn score_tir_steps(
@@ -2308,7 +2323,21 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         || (cmd_lower.contains("half_life(") && (prob_lower.contains("half-life") || prob_lower.contains("half-lives") || prob_lower.contains("decay") || prob_lower.contains("radioactive")))
         || (cmd_lower.contains("cell_emf(") && (prob_lower.contains("cell") || prob_lower.contains("cathode") || prob_lower.contains("anode") || prob_lower.contains("electrochem")))
         || (cmd_lower.contains("cfse_oct(") && (prob_lower.contains("cfse") || prob_lower.contains("octahedral") || prob_lower.contains("crystal")))
-        || (cmd_lower.contains("det(") && (prob_lower.contains("determinant") || prob_lower.contains("det(") || prob_lower.contains("matrix")));
+        || (cmd_lower.contains("det(") && (prob_lower.contains("determinant") || prob_lower.contains("det(") || prob_lower.contains("matrix")))
+        || (cmd_lower.contains("ricci_2d(") && (prob_lower.contains("ricci") || prob_lower.contains("metric") || prob_lower.contains("curvature")))
+        || (cmd_lower.contains("lie_bracket(") && (prob_lower.contains("lie") || prob_lower.contains("bracket") || prob_lower.contains("commutator") || prob_lower.contains("sl2") || prob_lower.contains("so3")))
+        || (cmd_lower.contains("su2_casimir(") && (prob_lower.contains("casimir") || prob_lower.contains("su(2)") || prob_lower.contains("su2") || prob_lower.contains("spin")))
+        || (cmd_lower.contains("betti_check(") && (prob_lower.contains("betti") || prob_lower.contains("homology") || prob_lower.contains("boundary")))
+        || (cmd_lower.contains("l2_inner(") && (prob_lower.contains("l^2") || prob_lower.contains("l2") || prob_lower.contains("inner product") || prob_lower.contains("hilbert")))
+        || (cmd_lower.contains("ito_sde(") && (prob_lower.contains("ito") || prob_lower.contains("sde") || prob_lower.contains("stochastic") || prob_lower.contains("drift")))
+        || (cmd_lower.contains("dirac_tr4(") && (prob_lower.contains("dirac") || prob_lower.contains("gamma") || prob_lower.contains("trace")))
+        || (cmd_lower.contains("fock_ladder(") && (prob_lower.contains("fock") || prob_lower.contains("boson") || prob_lower.contains("fermion") || prob_lower.contains("ladder") || prob_lower.contains("pauli")))
+        || (cmd_lower.contains("schwarzschild_z2(") && (prob_lower.contains("schwarzschild") || prob_lower.contains("redshift") || prob_lower.contains("horizon")))
+        || (cmd_lower.contains("ve_count(") && (prob_lower.contains("18-electron") || prob_lower.contains("valence electron") || prob_lower.contains("organometallic") || prob_lower.contains("complex")))
+        || (cmd_lower.contains("cat_step(") && (prob_lower.contains("catalytic") || prob_lower.contains("oxidative") || prob_lower.contains("reductive") || prob_lower.contains("migratory") || prob_lower.contains("hydride") || prob_lower.contains("dissociation") || prob_lower.contains("association")))
+        || (cmd_lower.contains("wh_electro(") && (prob_lower.contains("electrocyclic") || prob_lower.contains("woodward") || prob_lower.contains("conrotatory") || prob_lower.contains("disrotatory")))
+        || (cmd_lower.contains("wh_cyclo(") && (prob_lower.contains("cycloaddition") || prob_lower.contains("woodward") || prob_lower.contains("diels") || prob_lower.contains("pericyclic")))
+        || (cmd_lower.contains("secular2(") && (prob_lower.contains("secular") || prob_lower.contains("overlap") || prob_lower.contains("orbital")));
 
     if prob_has_chem && !shared_chem_or_kw && !domain_kw_overlap && !big_nums_overlap {
         return true;
