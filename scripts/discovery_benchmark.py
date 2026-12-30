@@ -153,12 +153,14 @@ def main() -> int:
         f"relabel_failures=`{wl_audit['relabeling_invariance_failures']}/{wl_audit['relabeling_invariance_checked']}`"
     )
     print(
-        f"- **Causal Twins (identical passive cov, distinct `do()`):** "
-        f"**`{twins['pairs_passed']}/{twins['pairs_total']}` passed**"
+        f"- **Causal Twins (identical full joint dist, distinct `do()`):** "
+        f"**`{twins['pairs_passed']}/{twins['pairs_total']}` passed** "
+        f"(non-Gaussian canary detected=`{twins['non_gaussian_canary']['detected']}`, "
+        f"KS=`{twins['non_gaussian_canary']['sliced_ks_max']}`)"
     )
     print(
         f"- **Cross-Context Matrix (`Units x Domains x Observability`):** "
-        f"`{cc_matrix['total_context_cells']}` cells (`{cc_matrix['mechanisms']}` mechanisms x `{cc_matrix['unit_systems']}` units x `{cc_matrix['observability_regimes']}` obs)"
+        f"`{cc_matrix['total_context_cells']}` cells (`{cc_matrix['mechanism_domain_pairs']}` mechanism-domain pairs x `{cc_matrix['unit_systems']}` units x `{cc_matrix['observability_regimes']}` obs)"
     )
     print(
         f"- **3 Orthogonal OOD Axes:** `{ood_axes['orthogonal_cells']}` cells "
@@ -231,6 +233,7 @@ def main() -> int:
             and dp_gap["dp_bits"] > dp_gap["myopic_bits"]
             and novelty_curve["curve"][-1]["unique_composite_topologies"] > novelty_curve["curve"][0]["unique_composite_topologies"]
             and curve_5d["curve"][-1]["unique_admg_canonical"] > 2_000
+            and curve_5d["curve"][-1]["unique_strategies"] >= 50
             and bayes["mean_discovery_score"] > rand["mean_discovery_score"]
             and bayes["mean_eig_efficiency"] > rand["mean_eig_efficiency"]
             and bayes["correct_abstentions"] == suite_audit["underdetermined_episodes"]

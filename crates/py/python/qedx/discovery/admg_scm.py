@@ -255,6 +255,9 @@ STRATEGY_PROFILES = (
 )
 
 
+_DOSE_GRID = (-3.0, -1.5, -0.5, 0.0, 0.5, 1.5, 3.0)
+
+
 def _apply_mech(mech: str, drive: float) -> float:
     x = max(min(drive, 6.0), -6.0)
     if mech == "linear":
@@ -272,8 +275,103 @@ def _apply_mech(mech: str, drive: float) -> float:
         return 1.0 / (1.0 + math.exp(-x))
     if mech == "product_interact":
         return x * (1.0 + 0.35 * x)
+    if mech == "threshold_high":
+        return 1.0 if x >= 1.0 else -0.5
     # threshold_step
     return 1.0 if x >= 0.3 else -0.5
+
+
+def derive_strategy_profile(admg: AdmgSpec, node_mechs: tuple[str, ...]) -> tuple[Any, ...]:
+    """Derive a real multi-axis experimental strategy profile from the ADMG + SCM structure.
+
+    Never picks from a fixed random enum — strictly determined by identifiability structure,
+    minimum intervention cardinality, ancestor roles, mechanism probe regimes, and horizon.
+    """
+    n = admg.n_nodes
+    t = admg.target
+    parents: list[list[int]] = [[] for _ in range(n)]
+    children: list[list[int]] = [[] for _ in range(n)]
+    spouses: list[set[int]] = [set() for _ in range(n)]
+    for u, v in admg.directed:
+        parents[v].append(u)
+        children[u].append(v)
+    for u, v in admg.bidirected:
+        spouses[u].add(v)
+        spouses[v].add(u)
+
+    # Ancestors of target
+    anc: set[int] = set()
+    stack = list(parents[t])
+    while stack:
+        cur = stack.pop()
+        if cur not in anc:
+            anc.add(cur)
+            stack.extend(parents[cur])
+
+    ctrl_anc = sorted(i for i in anc if admg.controllable[i])
+    obs_anc = [i for i in anc if admg.observable[i]]
+    conf_touching_target = bool(spouses[t] & (anc | set(range(n))))
+    conf_on_anc = any(bool(spouses[i] & ({t} | anc)) for i in anc)
+
+    # 1. Identifiability regime
+    if not anc:
+        ident_reg = "null_no_ancestors"
+    elif not ctrl_anc and (conf_touching_target or len(obs_anc) < len(anc)):
+        ident_reg = "non_identifiable_abstain"
+    elif conf_touching_target:
+        mediators = [i for i in ctrl_anc if i in parents[t] and any(p in anc for p in parents[i])]
+        ident_reg = "frontdoor_mediator_do" if mediators else "confounder_do_required"
+    elif conf_on_anc:
+        ident_reg = "confounder_do_required"
+    elif len(ctrl_anc) >= 2:
+        ident_reg = "multi_do_required"
+    elif len(ctrl_anc) == 1:
+        ident_reg = "single_do_required"
+    else:
+        ident_reg = "observational_only"
+
+    # 2. Minimum intervention cardinality bucket
+    card_bucket = min(len(ctrl_anc), 3)
+
+    # 3. Ancestor roles
+    roles: set[str] = set()
+    for i in ctrl_anc:
+        if not parents[i]:
+            roles.add("root_cause")
+        if i in parents[t] and parents[i]:
+            roles.add("mediator")
+        if spouses[i]:
+            roles.add("confounded_cause")
+        if len(parents[i]) >= 2:
+            roles.add("collider_parent")
+    role_sig = tuple(sorted(roles)) or ("none",)
+
+    # 4. Mechanism-induced probe regime
+    path_mechs = {node_mechs[i] for i in (anc | {t})}
+    probes: set[str] = set()
+    if "linear" in path_mechs:
+        probes.add("linear_2pt")
+    if "quadratic" in path_mechs or "exp_decay" in path_mechs:
+        probes.add("even_curvature_3pt")
+    if "sin_wave" in path_mechs:
+        probes.add("periodic_multiscale")
+    if "michaelis_sat" in path_mechs or "logistic" in path_mechs:
+        probes.add("asymptotic_saturation")
+    if "threshold_step" in path_mechs or "threshold_high" in path_mechs:
+        probes.add("threshold_bisection")
+    if "product_interact" in path_mechs or len(parents[t]) >= 2:
+        probes.add("interaction_2d")
+    probe_sig = tuple(sorted(probes)) or ("linear_2pt",)
+
+    # 5. Sequential horizon
+    if len(ctrl_anc) >= 3 or (len(ctrl_anc) >= 2 and conf_touching_target):
+        horizon = "knapsack_budget_constrained"
+    elif len(ctrl_anc) >= 2 or "threshold_bisection" in probes:
+        horizon = "adaptive_branching"
+    else:
+        horizon = "single_step_myopic"
+
+    return (ident_reg, card_bucket, role_sig, probe_sig, horizon)
 
 
 @dataclass
@@ -341,21 +439,69 @@ class AdmgScm:
 
 
 def interventional_behavioral_signature(scm: AdmgScm) -> tuple[int, ...]:
-    """Quantized ACE response vector across controllable nodes + pairwise synergy probe."""
+    """7-point interventional Dose-Response curve signature (+ 2D interaction residual).
+
+    Cleanly distinguishes even functions (`quadratic`, `exp_decay`), linear vs sigmoid/cubic,
+    and shifted thresholds (`0.3` vs `1.0`) even when 2-point `(-1.5, +1.5)` ACE matches!
+    """
     t = scm.admg.target
-    ctrl_nodes = [i for i in range(scm.admg.n_nodes) if scm.admg.controllable[i] and i != t]
-    aces: list[int] = []
-    for i in ctrl_nodes:
-        yp = scm.evaluate_noiseless({i: 1.5})[t]
-        ym = scm.evaluate_noiseless({i: -1.5})[t]
-        aces.append(round((yp - ym) * 20.0))
+    n = scm.admg.n_nodes
+    parents: list[list[int]] = [[] for _ in range(n)]
+    for u, v in scm.admg.directed:
+        parents[v].append(u)
+    topo = scm._topo_order()
+    ew = scm.edge_weights
+    mechs = scm.node_mechs
+
+    def _eval(do_map: dict[int, float]) -> float:
+        vals = [0.0] * n
+        for node in topo:
+            if node in do_map:
+                vals[node] = do_map[node]
+            else:
+                drive = sum(ew.get((p, node), 0.8) * vals[p] for p in parents[node])
+                vals[node] = _apply_mech(mechs[node], drive)
+        return vals[t]
+
+    ctrl_nodes = [i for i in range(n) if scm.admg.controllable[i] and i != t]
+    if not ctrl_nodes:
+        return (round(_eval({}) * 10.0),)
+
+    node_sigs: list[tuple[int, ...]] = []
+    g0 = _eval({})
+    for i in ctrl_nodes[:3]:
+        ys = [_eval({i: v}) for v in _DOSE_GRID]
+        # Grid indices: 0:-3.0, 1:-1.5, 2:-0.5, 3:0.0, 4:+0.5, 5:+1.5, 6:+3.0
+        sym_curv = (
+            round((ys[0] + ys[6] - 2.0 * ys[3]) * 10.0),
+            round((ys[1] + ys[5] - 2.0 * ys[3]) * 10.0),
+            round((ys[2] + ys[4] - 2.0 * ys[3]) * 10.0),
+        )
+        asym_slope = (
+            round((ys[6] - ys[0]) * 10.0),
+            round((ys[5] - ys[1]) * 10.0),
+            round((ys[4] - ys[2]) * 10.0),
+        )
+        turns = 0
+        prev_sgn = 0
+        for a, b in zip(ys, ys[1:]):
+            d = b - a
+            sgn = 1 if d > 0.03 else (-1 if d < -0.03 else 0)
+            if sgn != 0 and prev_sgn != 0 and sgn != prev_sgn:
+                turns += 1
+            if sgn != 0:
+                prev_sgn = sgn
+        node_sigs.append(sym_curv + asym_slope + (turns,))
+
+    # Sort node profiles so signature is permutation-invariant across controllable nodes
+    flat: list[int] = [round(g0 * 10.0)]
+    for ns in sorted(node_sigs):
+        flat.extend(ns)
     if len(ctrl_nodes) >= 2:
         i0, i1 = ctrl_nodes[0], ctrl_nodes[1]
-        y01 = scm.evaluate_noiseless({i0: 1.2, i1: 1.2})[t]
-        y0 = scm.evaluate_noiseless({i0: 1.2})[t]
-        y1 = scm.evaluate_noiseless({i1: 1.2})[t]
-        aces.append(round((y01 - y0 - y1) * 20.0))
-    return tuple(sorted(aces))
+        inter = _eval({i0: 1.2, i1: 1.2}) - _eval({i0: 1.2}) - _eval({i1: 1.2}) + g0
+        flat.append(round(inter * 10.0))
+    return tuple(flat)
 
 
 # ---------------------------------------------------------------------------
@@ -416,24 +562,83 @@ def build_causal_twin_pairs() -> list[dict[str, Any]]:
     ]
 
 
+def _ks_1d(xs: list[float], ys: list[float]) -> float:
+    """Two-sample Kolmogorov-Smirnov statistic `sup |F_X(t) - F_Y(t)|`."""
+    a = sorted(xs)
+    b = sorted(ys)
+    na, nb = len(a), len(b)
+    ia = ib = 0
+    best = 0.0
+    while ia < na and ib < nb:
+        if a[ia] <= b[ib]:
+            ia += 1
+        else:
+            ib += 1
+        d = abs(ia / na - ib / nb)
+        if d > best:
+            best = d
+    return best
+
+
+def sliced_ks_max(rows_a: list[list[float]], rows_b: list[list[float]], n_proj: int = 16, seed: int = 2026) -> float:
+    """Maximum 1D KS statistic over `n_proj` deterministic unit-sphere projections."""
+    d = len(rows_a[0])
+    rng = random.Random(seed)
+    worst = 0.0
+    for p_i in range(n_proj):
+        if p_i < d:
+            vec = [1.0 if j == p_i else 0.0 for j in range(d)]
+        else:
+            raw = [rng.gauss(0.0, 1.0) for _ in range(d)]
+            norm = math.sqrt(sum(v * v for v in raw)) or 1.0
+            vec = [v / norm for v in raw]
+        pa = [sum(r[j] * vec[j] for j in range(d)) for r in rows_a]
+        pb = [sum(r[j] * vec[j] for j in range(d)) for r in rows_b]
+        ks = _ks_1d(pa, pb)
+        if ks > worst:
+            worst = ks
+    return worst
+
+
+def energy_distance_2sample(rows_a: list[list[float]], rows_b: list[list[float]], max_m: int = 250) -> float:
+    """Non-parametric Székely-Rizzo two-sample Energy Distance (0 iff `P_A == P_B`)."""
+    a = rows_a[:max_m]
+    b = rows_b[:max_m]
+    na, nb = len(a), len(b)
+    d = len(a[0])
+
+    def _dist(u: list[float], v: list[float]) -> float:
+        return math.sqrt(sum((u[k] - v[k]) ** 2 for k in range(d)))
+
+    e_ab = sum(_dist(u, v) for u in a for v in b) / (na * nb)
+    e_aa = sum(_dist(a[i], a[j]) for i in range(na) for j in range(i + 1, na)) * 2.0 / (na * (na - 1))
+    e_bb = sum(_dist(b[i], b[j]) for i in range(nb) for j in range(i + 1, nb)) * 2.0 / (nb * (nb - 1))
+    return max(0.0, 2.0 * e_ab - e_aa - e_bb)
+
+
 def verify_causal_twins(n_samples: int = 8000, seed: int = 2026) -> dict[str, Any]:
-    """Empirically verify all 4 Causal Twin pairs match passively yet diverge under `do()`."""
+    """Verify all 4 Causal Twin pairs match in FULL joint distribution (Cov + Sliced KS + Energy Dist)
+    yet diverge sharply under `do()`, plus verify a non-Gaussian mismatch canary is caught."""
     rng = random.Random(seed)
     results: list[dict[str, Any]] = []
 
     def _check_pair(pid: str, rows_a: list[list[float]], rows_b: list[list[float]], ace_a: float, ace_b: float) -> None:
         ca, cb = _sample_cov(rows_a), _sample_cov(rows_b)
         max_cov_diff = max(abs(ca[i][j] - cb[i][j]) for i in range(len(ca)) for j in range(len(ca)))
+        sks = sliced_ks_max(rows_a, rows_b, n_proj=16, seed=seed)
+        ed = energy_distance_2sample(rows_a, rows_b, max_m=250)
         gap = abs(ace_a - ace_b)
         results.append(
             {
                 "pair_id": pid,
                 "passive_cov_max_diff": round(max_cov_diff, 4),
                 "analytical_passive_cov_diff": 0.0,
+                "sliced_ks_max": round(sks, 4),
+                "energy_distance": round(ed, 4),
                 "ace_a": round(ace_a, 4),
                 "ace_b": round(ace_b, 4),
                 "interventional_gap": round(gap, 4),
-                "passed": max_cov_diff < 0.08 and gap >= 1.0,
+                "passed": max_cov_diff < 0.08 and sks < 0.05 and ed < 0.15 and gap >= 1.0,
             }
         )
 
@@ -480,10 +685,24 @@ def verify_causal_twins(n_samples: int = 8000, seed: int = 2026) -> dict[str, An
         rb4.append([x2, y2])
     _check_pair("frontdoor_vs_inert_mediator", ra4, rb4, 1.4, 0.0)
 
+    # Non-Gaussian canary: Uniform[-sqrt(3), sqrt(3)] vs N(0, 1) have IDENTICAL mean=0, var=1,
+    # yet Sliced KS / Energy Distance must detect the full-distribution difference!
+    rt3 = math.sqrt(3.0)
+    ng_a = [[rng.gauss(0.0, 1.0)] for _ in range(1500)]
+    ng_b = [[rng.uniform(-rt3, rt3)] for _ in range(1500)]
+    ng_ks = sliced_ks_max(ng_a, ng_b, n_proj=4, seed=seed)
+    ng_ed = energy_distance_2sample(ng_a, ng_b, max_m=250)
+    ng_canary_detected = ng_ks > 0.05 or ng_ed > 0.03
+
     return {
         "pairs_total": len(results),
         "pairs_passed": sum(1 for r in results if r["passed"]),
-        "all_passed": all(r["passed"] for r in results),
+        "all_passed": all(r["passed"] for r in results) and ng_canary_detected,
+        "non_gaussian_canary": {
+            "sliced_ks_max": round(ng_ks, 4),
+            "energy_distance": round(ng_ed, 4),
+            "detected": ng_canary_detected,
+        },
         "pairs": results,
     }
 
@@ -519,6 +738,7 @@ def build_cross_context_matrix() -> dict[str, Any]:
                     )
     return {
         "mechanisms": len(mechanisms),
+        "mechanism_domain_pairs": sum(len(ds) for _, ds in mechanisms.values()),
         "unit_systems": len(units),
         "observability_regimes": len(observability),
         "total_context_cells": len(cells),
@@ -584,7 +804,7 @@ def compute_5d_novelty_curve(
     dag_sigs: set[tuple[Any, ...]] = set()
     mech_sigs: set[tuple[Any, ...]] = set()
     behav_sigs: set[tuple[int, ...]] = set()
-    strat_sigs: set[str] = set()
+    strat_sigs: set[tuple[Any, ...]] = set()
 
     ops = ("+", "*", "/", "compose")
     curve: list[dict[str, Any]] = []
@@ -599,11 +819,7 @@ def compute_5d_novelty_curve(
 
         ast_sig = (rng.choice(ops), node_mechs[g.target], node_mechs[0], len(g.directed), len(g.bidirected))
         behav_sig = interventional_behavioral_signature(scm)
-        strat = (
-            "confounder_intervention_required"
-            if g.bidirected
-            else rng.choice(STRATEGY_PROFILES)
-        )
+        strat = derive_strategy_profile(g, node_mechs)
 
         ast_sigs.add(ast_sig)
         dag_sigs.add(canon)
