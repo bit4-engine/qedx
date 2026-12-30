@@ -129,6 +129,31 @@ const TIR_PRESETS: { category: string; label: string; cmd: string }[] = [
     label: 'WH Electrocyclic',
     cmd: 'wh_electro(6, thermal)',
   },
+  {
+    category: 'PhD/GR',
+    label: 'Off-Diag Ricci R',
+    cmd: 'ricci_metric([[1, 0], [0, sinh(u)^2]], [u, v])',
+  },
+  {
+    category: 'PhD/QFT',
+    label: 'Slashed 4-γ Trace',
+    cmd: 'dirac_slash4([1,0,0,0], [1,0,0,0], [0,1,0,0], [0,1,0,0])',
+  },
+  {
+    category: 'PhD/QFT',
+    label: 'Bosonic Wick VEV',
+    cmd: 'wick_boson(a0, a0, a0+, a0+)',
+  },
+  {
+    category: 'PhD/Chem',
+    label: 'SMILES Markovnikov',
+    cmd: 'smiles_react(CC=C, HBr)',
+  },
+  {
+    category: 'PhD/Stereo',
+    label: 'CIP R/S Center',
+    cmd: 'cip_stereo(N[C@@H](C)C(=O)O)',
+  },
 ];
 
 const STEPGRAPH_PRESETS = [
