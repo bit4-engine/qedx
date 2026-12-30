@@ -164,9 +164,11 @@ def _bucket_stats(eps: list[ScientificEpisode]) -> dict[str, Any]:
     frr = (fr / n_val) if n_val > 0 else 0.0
     n_scored = n_inv + n_val
     ir = (ind / n_scored) if n_scored > 0 else 0.0
+    unique_structs = len({ep.structural_signature for ep in eps if ep.structural_signature})
 
     return {
         "n_total": len(eps),
+        "unique_structures": unique_structs,
         "n_valid_expected": n_val,
         "n_invalid_expected": n_inv,
         "true_accept": ta,
@@ -190,31 +192,50 @@ def _bucket_stats(eps: list[ScientificEpisode]) -> dict[str, Any]:
 
 
 def summarize_episodes(episodes: list[ScientificEpisode]) -> dict[str, Any]:
-    """Compute per-(domain, tool) and overall FAR/FRR/IR stats with Clopper-Pearson bounds."""
+    """Compute overall, per-(domain, tool), and per-mutation_class FAR/FRR/IR stats with CP bounds."""
     groups: dict[str, list[ScientificEpisode]] = defaultdict(list)
+    mut_groups: dict[str, list[ScientificEpisode]] = defaultdict(list)
     for ep in episodes:
         groups[f"{ep.domain}/{ep.tool}"].append(ep)
+        mut_groups[ep.mutation_class].append(ep)
     by_tool = {key: _bucket_stats(groups[key]) for key in sorted(groups)}
+    by_mutation_class = {key: _bucket_stats(mut_groups[key]) for key in sorted(mut_groups)}
     return {
         "overall": _bucket_stats(episodes),
         "by_tool": by_tool,
+        "by_mutation_class": by_mutation_class,
     }
 
 
-def format_scorecard_markdown(summary: dict[str, Any]) -> str:
-    """Format `summarize_episodes(...)` output as a concise Markdown scorecard."""
+def _render_table(header_label: str, rows: list[tuple[str, dict[str, Any]]]) -> list[str]:
     lines = [
-        "| Domain / Tool | N_inv | N_val | FA | FAR | CP95 Upper (FAR) | CP99 Upper (FAR) | FR | FRR | Indet | OracleDis | MutInv | Tmo/Uns/Instab |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        f"| {header_label} | Uniq | N_inv | N_val | FA | FAR | CP95 Upper (FAR) | CP99 Upper (FAR) | FR | FRR | FRR CP95 | Indet | OracleDis | MutInv | Tmo/Uns/Instab |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
-    rows = [("OVERALL", summary["overall"])] + list(summary["by_tool"].items())
     for name, s in rows:
+        fl, fh = s["frr_cp95"]
         lines.append(
-            f"| `{name}` | {s['n_invalid_expected']} | {s['n_valid_expected']} "
+            f"| `{name}` | {s['unique_structures']} | {s['n_invalid_expected']} | {s['n_valid_expected']} "
             f"| {s['false_accept']} | {s['far']*100:.2f}% "
             f"| {s['far_cp95_upper']*100:.2f}% | {s['far_cp99_upper']*100:.2f}% "
-            f"| {s['false_reject']} | {s['frr']*100:.2f}% "
+            f"| {s['false_reject']} | {s['frr']*100:.2f}% | [{fl*100:.1f}%, {fh*100:.1f}%] "
             f"| {s['indeterminate']} | {s['oracle_disagreement']} | {s['mutation_invalid']} "
             f"| {s['timeout']}/{s['unsupported']}/{s['numerical_instability']} |"
         )
-    return "\n".join(lines)
+    return lines
+
+
+def format_scorecard_markdown(summary: dict[str, Any]) -> str:
+    """Format `summarize_episodes(...)` output as Markdown tables (By Tool & By Mutation Class)."""
+    tool_rows = [("OVERALL", summary["overall"])] + list(summary["by_tool"].items())
+    mut_rows = [("OVERALL", summary["overall"])] + list(summary.get("by_mutation_class", {}).items())
+    parts = [
+        "### Scorecard — By Tool",
+        "",
+        *_render_table("Domain / Tool", tool_rows),
+        "",
+        "### Scorecard — By Mutation Class",
+        "",
+        *_render_table("Mutation Class", mut_rows),
+    ]
+    return "\n".join(parts)

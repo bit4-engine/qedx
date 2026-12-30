@@ -941,7 +941,13 @@ fn exec_eyring(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget
         Err(e) => return e,
     };
     match eyring_rate_ball(t_k, dg) {
-        Ok(k) => ok_tag(&format!("{:.6} s^-1", k.mid)),
+        Ok(k) => {
+            if k.mid.abs() > 0.0 && k.mid.abs() < 1e-3 {
+                ok_tag(&format!("{:.6e} s^-1", k.mid))
+            } else {
+                ok_tag(&format!("{:.6} s^-1", k.mid))
+            }
+        }
         Err(e) => err_from_chem(&e),
     }
 }

@@ -109,6 +109,11 @@ class ScientificEpisode:
     final_verdict: str = VerdictKind.INDETERMINATE.value
     shrunk_from: str | None = None
     notes: str = ""
+    proof_strategy: str = ""
+    physical_regime: str = ""
+    structural_signature: str = ""
+    reference_anchor: dict[str, Any] = field(default_factory=dict)
+    tir_verbs_exercised: list[str] = field(default_factory=list)
     schema_version: str = "scientific_episode.v1"
 
     def to_dict(self) -> dict[str, Any]:
@@ -128,6 +133,11 @@ class ScientificEpisode:
             "final_verdict": self.final_verdict,
             "shrunk_from": self.shrunk_from,
             "notes": self.notes,
+            "proof_strategy": self.proof_strategy,
+            "physical_regime": self.physical_regime,
+            "structural_signature": self.structural_signature,
+            "reference_anchor": self.reference_anchor,
+            "tir_verbs_exercised": list(self.tir_verbs_exercised),
         }
 
     @classmethod
@@ -148,4 +158,9 @@ class ScientificEpisode:
             final_verdict=str(data.get("final_verdict", VerdictKind.INDETERMINATE.value)),
             shrunk_from=data.get("shrunk_from"),
             notes=str(data.get("notes", "")),
+            proof_strategy=str(data.get("proof_strategy", "")),
+            physical_regime=str(data.get("physical_regime", "")),
+            structural_signature=str(data.get("structural_signature", "")),
+            reference_anchor=dict(data.get("reference_anchor", {})),
+            tir_verbs_exercised=[str(v) for v in data.get("tir_verbs_exercised", [])],
         )

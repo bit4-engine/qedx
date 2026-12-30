@@ -45,8 +45,15 @@ fn round_err_bound(val: f64) -> f64 {
 #[inline]
 fn trans_err_bound(val: f64) -> f64 {
     let mag = val.abs();
-    // Conservative truncation + range-reduction guard for pure no_std elementary functions
+    // Conservative truncation + range-reduction guard for functions with near-zero cancellation
     mag * 1e-12 + 1e-15
+}
+
+#[inline]
+fn trans_rel_err_bound(val: f64) -> f64 {
+    let mag = val.abs();
+    // Strictly relative bound + subnormal floor for non-cancelling exp/sqrt
+    mag * 1e-12 + 1e-300
 }
 
 impl Ball64 {
@@ -213,8 +220,8 @@ impl Ball64 {
         if !slo.is_finite() || !shi.is_finite() {
             return Err(QedxError::DomainError("Ball64::sqrt failed"));
         }
-        let pad_lo = (slo - trans_err_bound(slo)).max(0.0);
-        let pad_hi = shi + trans_err_bound(shi);
+        let pad_lo = (slo - trans_rel_err_bound(slo)).max(0.0);
+        let pad_hi = shi + trans_rel_err_bound(shi);
         Self::from_interval(next_down(pad_lo), next_up(pad_hi))
     }
 
@@ -224,8 +231,8 @@ impl Ball64 {
         let elo = exp_f64(lo).ok_or(QedxError::DomainError("Ball64::exp overflow"))?;
         let ehi = exp_f64(hi).ok_or(QedxError::DomainError("Ball64::exp overflow"))?;
         Self::from_interval(
-            next_down((elo - trans_err_bound(elo)).max(0.0)),
-            next_up(ehi + trans_err_bound(ehi)),
+            next_down((elo - trans_rel_err_bound(elo)).max(0.0)),
+            next_up(ehi + trans_rel_err_bound(ehi)),
         )
     }
 

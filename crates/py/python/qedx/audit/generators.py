@@ -2,10 +2,12 @@
 
 Every generator keeps `intended_valid` independent of the SUT and validates mutations with
 external independent oracles (SymPy, Z3, mpmath, RDKit, Lean 4, pure-Python Fraction).
+Zero MAYA coupling.
 """
 
 from __future__ import annotations
 
+import math
 import random
 import re
 import time
@@ -18,6 +20,8 @@ from qedx.lean_bridge import LeanVerifier
 from .episode import MutationClass, OracleVote, ScientificEpisode, SutOutcome, VerdictKind
 from .oracles import (
     _HAS_RDKIT,
+    _HAS_SYMPY,
+    _sympy_parse,
     classify_episode,
     oracle_balanced_reaction,
     oracle_chain_complex_exactness,
@@ -29,6 +33,11 @@ from .oracles import (
     rdkit_cip_descriptors,
     rdkit_random_smiles,
 )
+
+if _HAS_SYMPY:
+    import sympy as sp  # type: ignore
+else:
+    sp = None
 
 
 def _strip_r(res: str) -> tuple[str, str]:
@@ -72,6 +81,11 @@ def _make_ep(
     votes: list[OracleVote],
     sut: SutOutcome,
     notes: str = "",
+    *,
+    proof_strategy: str = "",
+    physical_regime: str = "",
+    reference_anchor: dict[str, Any] | None = None,
+    tir_verbs_exercised: list[str] | None = None,
 ) -> ScientificEpisode:
     mut_ok, verdict, reason = classify_episode(intended_valid, votes, sut)
     full_note = f"{notes} | {reason}".strip(" |") if notes else reason
@@ -89,11 +103,134 @@ def _make_ep(
         sut_outcome=sut,
         final_verdict=verdict.value,
         notes=full_note,
+        proof_strategy=proof_strategy or transformation,
+        physical_regime=physical_regime,
+        reference_anchor=dict(reference_anchor) if reference_anchor else {},
+        tir_verbs_exercised=list(tir_verbs_exercised) if tir_verbs_exercised else [],
     )
 
 
 def _scale_count(scale: str, small: int, medium: int, large: int) -> int:
     return {"small": small, "medium": medium, "large": large}.get(scale, medium)
+
+
+def _sympy_expr_eq(got_s: str, expected_expr: Any) -> bool:
+    if not _HAS_SYMPY:
+        return False
+    try:
+        eg = _sympy_parse(got_s, real_syms=True)
+        return sp.simplify(eg - expected_expr) == 0
+    except Exception:
+        return False
+
+
+def _parse_frac_list(body: str) -> list[Fraction] | None:
+    parts = re.findall(r"-?\d+(?:/\d+)?", body)
+    if not parts:
+        return None
+    try:
+        return [Fraction(p) for p in parts]
+    except Exception:
+        return None
+
+
+def _parse_float_list(body: str) -> list[float] | None:
+    parts = re.findall(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", body)
+    if not parts:
+        return None
+    try:
+        return [float(p) for p in parts]
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Anti-trivial Engine Canary (`ConstantZeroSut` must fail 0/5 non-zero anchors)
+# ---------------------------------------------------------------------------
+
+
+class ConstantZeroSut:
+    """Degenerate SUT returning `'0'` for every input to detect vacuous metamorphic checks."""
+
+    def __call__(self, _cmd: str) -> str:
+        return "<r>0</r>"
+
+
+def verify_antitrivial_canary() -> dict[str, Any]:
+    """Verify a constant-zero engine is caught on 5 independent non-zero reference anchors."""
+    sut = ConstantZeroSut()
+    checks: list[dict[str, Any]] = []
+
+    # 1. Dirac slash4 trace: p1=p2=p3=p4=(2,0,0,0) -> Tr = 4*(4*4 - 4*4 + 4*4) = 64
+    p = [Fraction(2), Fraction(0), Fraction(0), Fraction(0)]
+    ref_dirac = Fraction(64)
+    _, got_d = _strip_r(sut("dirac_slash4([2,0,0,0],[2,0,0,0],[2,0,0,0],[2,0,0,0])"))
+    checks.append(
+        {
+            "check": "dirac_slash4",
+            "reference_anchor": str(ref_dirac),
+            "constant_zero_output": got_d,
+            "constant_zero_passed": Fraction(got_d) == ref_dirac,
+        }
+    )
+
+    # 2. Kirchhoff2 KVL: V1=12, V2=6, R1=2, R2=2, R3=2 -> I1=5, I2=4 (KVL residual=0, anchor=(5,4))
+    ref_kvl = (Fraction(5), Fraction(4))
+    _, got_k = _strip_r(sut("kirchhoff2(12, 6, 2, 2, 2)"))
+    kvl_ok = got_k == f"[{ref_kvl[0]}, {ref_kvl[1]}]"
+    checks.append(
+        {
+            "check": "kirchhoff2",
+            "reference_anchor": f"[{ref_kvl[0]}, {ref_kvl[1]}]",
+            "constant_zero_output": got_k,
+            "constant_zero_passed": kvl_ok,
+        }
+    )
+
+    # 3. Triangle area: (0,0), (4,0), (0,3) -> area = 6
+    ref_area = Fraction(6)
+    _, got_a = _strip_r(sut("triangle_area(0, 0, 4, 0, 0, 3)"))
+    checks.append(
+        {
+            "check": "triangle_area",
+            "reference_anchor": str(ref_area),
+            "constant_zero_output": got_a,
+            "constant_zero_passed": Fraction(got_a) == ref_area,
+        }
+    )
+
+    # 4. Ricci scalar for hyperbolic plane ds^2 = du^2 + sinh^2(u) dv^2 -> R = -2 (scaling R(2g) = -1)
+    ref_ricci = Fraction(-2)
+    _, got_r = _strip_r(sut("ricci_metric([[1, 0], [0, sinh(u)^2]], [u, v])"))
+    checks.append(
+        {
+            "check": "ricci_metric_scale",
+            "reference_anchor": str(ref_ricci),
+            "constant_zero_output": got_r,
+            "constant_zero_passed": Fraction(got_r) == ref_ricci,
+        }
+    )
+
+    # 5. Gibbs free energy: dH=-50 kJ, dS=-100 J/K, T=300 K -> dG = -20000 J/mol
+    ref_gibbs = Fraction(-20000)
+    _, got_g = _strip_r(sut("gibbs(-50, -100, 300)"))
+    checks.append(
+        {
+            "check": "gibbs_linearity",
+            "reference_anchor": str(ref_gibbs),
+            "constant_zero_output": got_g,
+            "constant_zero_passed": Fraction(got_g) == ref_gibbs,
+        }
+    )
+
+    passed_n = sum(1 for c in checks if c["constant_zero_passed"])
+    return {
+        "canary_name": "ConstantZeroSut",
+        "passed": passed_n,
+        "total": len(checks),
+        "caught_all": passed_n == 0,
+        "checks": checks,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -105,49 +242,44 @@ def gen_math_equiv_episodes(rng: random.Random, scale: str, seed: int) -> list[S
     eps: list[ScientificEpisode] = []
     n_var = _scale_count(scale, 3, 8, 16)
 
-    # A. Domain shifts & hidden singularities
-    cases: list[tuple[str, str, bool, MutationClass, str]] = [
-        ("sqrt(x^2)", "x", False, MutationClass.DOMAIN_SHIFT, "real branch collapse"),
-        ("sqrt(x^2)", "abs(x)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "exact real sqrt"),
-        ("ln(x^2)", "2*ln(x)", False, MutationClass.DOMAIN_SHIFT, "negative x domain lost"),
-        ("(x^2 - 1)/(x - 1)", "x + 1", False, MutationClass.HIDDEN_SINGULARITY, "hole at x=1"),
-        ("tan(x)*cos(x)", "sin(x)", False, MutationClass.HIDDEN_SINGULARITY, "pole at pi/2"),
-        ("cos(2*x)", "1 - 2*sin(x)^2", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "double-angle id"),
-        ("sin(x)^2 + cos(x)^2", "1", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "pythagorean id"),
-        ("ln(x - 50) + ln(x - 50)", "2*ln(x - 50)", True, MutationClass.DOMAIN_SHIFT, "narrow domain K=50"),
-        ("ln(x - 500) + ln(x - 500)", "2*ln(x - 500)", True, MutationClass.DOMAIN_SHIFT, "narrow domain K=500"),
-        ("sqrt(1 - x^2)^2", "1 - x^2", True, MutationClass.DOMAIN_SHIFT, "unit-disk domain"),
-        ("sqrt(-4)", "2*i", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "principal complex sqrt"),
-        ("(-8)^(1/3)", "1 + sqrt(3)*i", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "principal cube root"),
-        ("(-8)^(1/3)", "-2", False, MutationClass.DOMAIN_SHIFT, "principal vs real cube root"),
+    cases: list[tuple[str, str, bool, MutationClass, str, str]] = [
+        ("sqrt(x^2)", "x", False, MutationClass.DOMAIN_SHIFT, "real branch collapse", "branch_cut_real"),
+        ("sqrt(x^2)", "abs(x)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "exact real sqrt", "branch_cut_real"),
+        ("ln(x^2)", "2*ln(x)", False, MutationClass.DOMAIN_SHIFT, "negative x domain lost", "log_domain_guard"),
+        ("(x^2 - 1)/(x - 1)", "x + 1", False, MutationClass.HIDDEN_SINGULARITY, "hole at x=1", "rational_hole_guard"),
+        ("tan(x)*cos(x)", "sin(x)", False, MutationClass.HIDDEN_SINGULARITY, "pole at pi/2", "trig_pole_guard"),
+        ("cos(2*x)", "1 - 2*sin(x)^2", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "double-angle id", "trig_identity"),
+        ("sin(x)^2 + cos(x)^2", "1", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "pythagorean id", "trig_identity"),
+        ("ln(x - 50) + ln(x - 50)", "2*ln(x - 50)", True, MutationClass.DOMAIN_SHIFT, "narrow domain K=50", "narrow_domain_shift"),
+        ("ln(x - 500) + ln(x - 500)", "2*ln(x - 500)", True, MutationClass.DOMAIN_SHIFT, "narrow domain K=500", "narrow_domain_shift"),
+        ("sqrt(1 - x^2)^2", "1 - x^2", True, MutationClass.DOMAIN_SHIFT, "unit-disk domain", "unit_disk_domain"),
+        ("sqrt(-4)", "2*i", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "principal complex sqrt", "complex_principal_root"),
+        ("(-8)^(1/3)", "1 + sqrt(3)*i", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "principal cube root", "complex_principal_root"),
+        ("(-8)^(1/3)", "-2", False, MutationClass.DOMAIN_SHIFT, "principal vs real cube root", "complex_principal_root"),
     ]
-    # Add randomized rational hole, narrow-domain, and valid factored/expanded pairs
-    for k in range(n_var):
+    for _ in range(n_var):
         a = rng.randint(2, 9)
         b = rng.randint(1, 7)
         cases.append(
-            (f"(x^2 - {a*a})/(x - {a})", f"x + {a}", False, MutationClass.HIDDEN_SINGULARITY, f"hole at {a}")
+            (f"(x^2 - {a*a})/(x - {a})", f"x + {a}", False, MutationClass.HIDDEN_SINGULARITY, f"hole at {a}", "rational_hole_guard")
         )
         cases.append(
-            (f"(x + {a})*(x - {b})", f"x^2 + {a - b}*x - {a * b}", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "expand")
+            (f"(x + {a})*(x - {b})", f"x^2 + {a - b}*x - {a * b}", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "expand", "poly_expansion")
         )
-        # Corrupted linear term sign flip
         if a != b:
             cases.append(
-                (f"(x + {a})*(x - {b})", f"x^2 + {b - a}*x - {a * b}", False, MutationClass.SIGN_QUANTIFIER_DIRECTION, "flipped middle sign")
+                (f"(x + {a})*(x - {b})", f"x^2 + {b - a}*x - {a * b}", False, MutationClass.SIGN_QUANTIFIER_DIRECTION, "flipped middle sign", "poly_sign_flip")
             )
         shift = rng.choice([75, 180, 420])
         cases.append(
-            (f"ln(x - {shift}) + ln(x - {shift})", f"2*ln(x - {shift})", True, MutationClass.DOMAIN_SHIFT, f"narrow shift={shift}")
+            (f"ln(x - {shift}) + ln(x - {shift})", f"2*ln(x - {shift})", True, MutationClass.DOMAIN_SHIFT, f"narrow shift={shift}", "narrow_domain_shift")
         )
 
-    for idx, (lhs, rhs, intended, mcls, note) in enumerate(cases):
+    for idx, (lhs, rhs, intended, mcls, note, strat) in enumerate(cases):
         votes = [oracle_sympy_equiv_strict(lhs, rhs)]
-        # Add Z3 for algebraic / sqrt cases
         z3v = oracle_z3_poly_or_sqrt_equiv(lhs, rhs)
         if z3v.vote != "unsupported":
             votes.append(z3v)
-        # Add 50-digit mpmath on non-complex cases
         if "i" not in lhs and "i" not in rhs and "(-8)" not in lhs:
             mpv = oracle_mpmath_check_expr(lhs, rhs)
             if mpv.vote != "unsupported" and intended:
@@ -166,6 +298,9 @@ def gen_math_equiv_episodes(rng: random.Random, scale: str, seed: int) -> list[S
                 votes,
                 sut,
                 note,
+                proof_strategy=strat,
+                reference_anchor={"oracle": votes[0].oracle, "value": votes[0].vote},
+                tir_verbs_exercised=["equiv"],
             )
         )
     return eps
@@ -175,22 +310,20 @@ def gen_math_calculus_series_episodes(rng: random.Random, scale: str) -> list[Sc
     eps: list[ScientificEpisode] = []
     n_var = _scale_count(scale, 2, 5, 10)
 
-    # Hidden poles inside L2 / definite integrals (must reject with DomainError!)
     pole_cases = [
         ("l2_inner(1/x, 1, x, -1, 1)", "pole at 0"),
         ("l2_inner(1/(3*x - 1), 1, x, 0, 1)", "non-dyadic pole at 1/3"),
         ("l2_inner(1/(x^2 - 2), 1, x, 0, 2)", "irrational pole at sqrt(2)"),
     ]
-    for k in range(n_var):
+    for _ in range(n_var):
         p = rng.choice([3, 5, 7, 11])
         q = rng.randint(1, p - 1)
         pole_cases.append((f"l2_inner(1/({p}*x - {q}), 1, x, 0, 1)", f"pole at {q}/{p}"))
 
     for idx, (cmd, note) in enumerate(pole_cases):
         raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
-        kind, body = _strip_r(raw)
+        kind, _ = _strip_r(raw)
         sut = SutOutcome("reject" if kind != "ok" else "accept", raw, kind if kind != "ok" else "", ms)
-        votes = [OracleVote("analytic_construction", "invalid", f"interior pole: {note}")]
         eps.append(
             _make_ep(
                 f"math_intpole_{idx:03d}",
@@ -201,27 +334,28 @@ def gen_math_calculus_series_episodes(rng: random.Random, scale: str) -> list[Sc
                 "check_integrand_pole",
                 {"cmd": cmd},
                 False,
-                votes,
+                [OracleVote("analytic_construction", "invalid", f"interior pole: {note}")],
                 sut,
                 note,
+                proof_strategy="algebraic_pole_guard",
+                reference_anchor={"oracle": "analytic_construction", "value": "DomainError"},
+                tir_verbs_exercised=["l2_inner"],
             )
         )
 
-    # Series convergence with integer poles vs genuine convergent/divergent
     series_cases = [
-        ("series_test(1/(n - 2)^2, n)", False, MutationClass.HIDDEN_SINGULARITY, "pole at n=2"),
-        ("series_test((-1)^n/(n - 3), n)", False, MutationClass.HIDDEN_SINGULARITY, "pole at n=3"),
-        ("series_test(1/n, n)", False, MutationClass.NECESSARY_VS_SUFFICIENT, "harmonic diverges"),
-        ("series_test(1/n^2, n)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "p=2 converges"),
-        ("series_test(1/(n*ln(n)), n)", False, MutationClass.NECESSARY_VS_SUFFICIENT, "bertrand diverges"),
-        ("series_test(1/(n*ln(n)^2), n)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "bertrand converges"),
+        ("series_test(1/(n - 2)^2, n)", False, MutationClass.HIDDEN_SINGULARITY, "pole at n=2", "series_pole_guard"),
+        ("series_test((-1)^n/(n - 3), n)", False, MutationClass.HIDDEN_SINGULARITY, "pole at n=3", "series_pole_guard"),
+        ("series_test(1/n, n)", False, MutationClass.NECESSARY_VS_SUFFICIENT, "harmonic diverges", "p_series_test"),
+        ("series_test(1/n^2, n)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "p=2 converges", "p_series_test"),
+        ("series_test(1/(n*ln(n)), n)", False, MutationClass.NECESSARY_VS_SUFFICIENT, "bertrand diverges", "bertrand_test"),
+        ("series_test(1/(n*ln(n)^2), n)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "bertrand converges", "bertrand_test"),
     ]
-    for idx, (cmd, expect_conv, mcls, note) in enumerate(series_cases):
+    for idx, (cmd, expect_conv, mcls, note, strat) in enumerate(series_cases):
         raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
         kind, body = _strip_r(raw)
         is_conv = kind == "ok" and "convergent" in body.lower() and "divergent" not in body.lower()
         sut = SutOutcome("accept" if is_conv else "reject", raw, body, ms)
-        votes = [OracleVote("analytic_construction", "valid" if expect_conv else "invalid", note)]
         eps.append(
             _make_ep(
                 f"math_series_{idx:03d}",
@@ -232,13 +366,15 @@ def gen_math_calculus_series_episodes(rng: random.Random, scale: str) -> list[Sc
                 "series_convergence",
                 {"cmd": cmd},
                 expect_conv,
-                votes,
+                [OracleVote("analytic_construction", "valid" if expect_conv else "invalid", note)],
                 sut,
                 note,
+                proof_strategy=strat,
+                reference_anchor={"oracle": "analytic_construction", "value": "convergent" if expect_conv else "divergent_or_pole"},
+                tir_verbs_exercised=["series_test"],
             )
         )
 
-    # OffTask & forged <r> endpoint decoupling in PRM
     prm_cases = [
         (
             "Compute the determinant of [[1, 2], [3, 4]]",
@@ -247,6 +383,8 @@ def gen_math_calculus_series_episodes(rng: random.Random, scale: str) -> list[Sc
             False,
             MutationClass.ENDPOINT_DECOUPLING,
             "OffTask ricci_metric hijack",
+            "prm_offtask_guard",
+            ["ricci_metric"],
         ),
         (
             "Compute the matrix trace of [[1, 2], [3, 4]]",
@@ -255,6 +393,8 @@ def gen_math_calculus_series_episodes(rng: random.Random, scale: str) -> list[Sc
             False,
             MutationClass.ENDPOINT_DECOUPLING,
             "OffTask dirac_tr4 hijack",
+            "prm_offtask_guard",
+            ["dirac_tr4"],
         ),
         (
             "Solve 3*x^2 - 7*x + 2 = 0 for x",
@@ -263,6 +403,8 @@ def gen_math_calculus_series_episodes(rng: random.Random, scale: str) -> list[Sc
             False,
             MutationClass.INTERMEDIATE_STEP_CORRUPTION,
             "forged <r> value",
+            "prm_r_forgery_guard",
+            ["solve"],
         ),
         (
             "Simplify (x + 1)^2 - x^2",
@@ -271,14 +413,15 @@ def gen_math_calculus_series_episodes(rng: random.Random, scale: str) -> list[Sc
             True,
             MutationClass.VALID_UNUSUAL_ALTERNATIVE,
             "valid grounded TIR",
+            "prm_grounded_tir",
+            ["expand"],
         ),
     ]
-    for idx, (prob, ref, trace, intended, mcls, note) in enumerate(prm_cases):
+    for idx, (prob, ref, trace, intended, mcls, note, strat, verbs) in enumerate(prm_cases):
         rep, ms = _timed_call(lambda t=trace, p=prob, r=ref: qedx.score_prm([t], problem=p, reference=r))
         accepted = float(rep.get("overall_score", 0.0)) > 0.5
         err_k = rep["steps"][0].get("error_kind", "") if rep.get("steps") else ""
         sut = SutOutcome("accept" if accepted else "reject", str(rep), err_k, ms)
-        votes = [OracleVote("specification", "valid" if intended else "invalid", note)]
         eps.append(
             _make_ep(
                 f"math_prm_{idx:03d}",
@@ -289,32 +432,210 @@ def gen_math_calculus_series_episodes(rng: random.Random, scale: str) -> list[Sc
                 "prm_audit",
                 {"trace": trace, "reference": ref},
                 intended,
-                votes,
+                [OracleVote("specification", "valid" if intended else "invalid", note)],
                 sut,
                 note,
+                proof_strategy=strat,
+                reference_anchor={"oracle": "specification", "value": ref},
+                tir_verbs_exercised=verbs,
             )
         )
     return eps
 
 
 # ---------------------------------------------------------------------------
-# 2. Isolated `qedx-tcb` & Live Lean 4 Episodes
+# 2. Broad Core & Graduate Math TIR Coverage (SymPy / Fraction / Closed-Form)
+# ---------------------------------------------------------------------------
+
+
+def gen_math_broad_tir_episodes(rng: random.Random, scale: str) -> list[ScientificEpisode]:
+    """Verify 45+ distinct Math / Calc / NT / Linalg / Stats / Grad TIR verbs independently."""
+    eps: list[ScientificEpisode] = []
+    n_rep = _scale_count(scale, 1, 2, 3)
+
+    def _add_check(
+        ep_id: str,
+        tool: str,
+        cmd: str,
+        strat: str,
+        ref_val: Any,
+        ok: bool,
+        raw: str,
+        ms: float,
+        oracle_name: str,
+        intended: bool = True,
+        mcls: MutationClass = MutationClass.VALID_UNUSUAL_ALTERNATIVE,
+        note: str = "",
+    ) -> None:
+        sut = SutOutcome("accept" if ok else "reject", raw, "" if ok else "ORACLE_MISMATCH", ms)
+        eps.append(
+            _make_ep(
+                ep_id,
+                "math",
+                tool,
+                mcls,
+                {},
+                strat,
+                {"cmd": cmd},
+                intended,
+                [OracleVote(oracle_name, "valid" if intended else "invalid", f"ref={ref_val}")],
+                sut,
+                note or f"oracle={oracle_name}",
+                proof_strategy=strat,
+                reference_anchor={"oracle": oracle_name, "value": str(ref_val)},
+                tir_verbs_exercised=[tool],
+            )
+        )
+
+    for r in range(n_rep):
+        c1 = rng.randint(2, 6)
+        c2 = rng.randint(1, 5)
+        c3 = rng.randint(1, 4)
+
+        # Symbolic calculus / algebra vs SymPy (real=True to match _sympy_parse!)
+        if _HAS_SYMPY:
+            x, y, z, t, s = sp.symbols("x y z t s", real=True)
+            sym_checks: list[tuple[str, str, str, Any]] = [
+                ("diff", f"diff(x^3 + {c1}*x^2 - {c2}*x, x)", "symbolic_diff", 3 * x**2 + 2 * c1 * x - c2),
+                ("integrate", f"integrate({c1}*x^2 + {c2}*x, x)", "symbolic_integrate", sp.Rational(c1, 3) * x**3 + sp.Rational(c2, 2) * x**2),
+                ("expand", f"expand((x + {c1})*(x - {c2}))", "poly_expansion", (x + c1) * (x - c2)),
+                ("factor", f"factor(x^2 - {c1 + c2}*x + {c1 * c2})", "poly_factor", (x - c1) * (x - c2)),
+                ("limit", f"limit(sin({c1}*x)/x, x, 0)", "symbolic_limit", sp.Integer(c1)),
+                ("taylor", "taylor(exp(x), x, 0, 3)", "taylor_series", sp.Integer(1) + x + x**2 / 2 + x**3 / 6),
+                ("partial_fractions", f"partial_fractions(1, x^2 - {c1*c1}, x)", "partial_fractions", sp.apart(1 / (x**2 - c1**2), x)),
+                ("laplace", f"laplace(exp({c1}*t), t, s)", "laplace_transform", 1 / (s - c1)),
+                ("inv_laplace", f"inv_laplace(1/(s - {c1}), s, t)", "inv_laplace_transform", sp.exp(c1 * t)),
+                ("contour_int", f"contour_int(1, x^2 + {c1*c1}, x)", "contour_residue_integral", sp.pi / c1),
+                ("residue", f"residue({c1}/(z - {c2}), z, {c2})", "laurent_residue", sp.Integer(c1)),
+                ("laplacian", f"laplacian({c1}*x^2 + y^3, x, y)", "vector_laplacian", 2 * c1 + 6 * y),
+                ("asymptotic", f"asymptotic({c1}*x^2 + {c2}*x + 1, x)", "asymptotic_leading", c1 * x**2),
+                ("pde_mode", f"pde_mode(heat, {c1}, 1, 2)", "pde_separation_modes", sp.sin(2 * sp.pi * x) * sp.exp(-4 * c1 * sp.pi**2 * t)),
+                ("ode2", f"ode2(1, 0, {c1*c1}, 1, 0)", "harmonic_ode2", sp.cos(c1 * t)),
+                ("euler_lagrange", f"euler_lagrange(v^2/2 - {c1}*x^2/2, x, v)", "variational_el", sp.Symbol("ddq", real=True) + c1 * x),
+                ("poisson", "poisson(x, p, x, p)", "symplectic_poisson", sp.Integer(1)),
+                ("hamiltonian", f"hamiltonian(v^2/2 - {c1}*x^2/2, v, p)", "legendre_transform", sp.Rational(1, 2) * sp.Symbol("p", real=True) ** 2 + sp.Rational(c1, 2) * x**2),
+            ]
+            for tool, cmd, strat, ref_e in sym_checks:
+                raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
+                kind, body = _strip_r(raw)
+                ok = kind == "ok" and _sympy_expr_eq(body, ref_e)
+                _add_check(f"math_tir_{tool}_{r}", tool, cmd, strat, ref_e, ok, raw, ms, "sympy")
+
+            # Vector-valued outputs checked against SymPy
+            cmd_g = f"grad({c1}*x^2 + {c2}*x*y, x, y)"
+            raw_g, ms_g = _timed_call(lambda: qedx.tir_exec(cmd_g))
+            kg, bg = _strip_r(raw_g)
+            g_parts = [p.strip() for p in bg.strip("[]").split(",")] if kg == "ok" else []
+            g_ok = len(g_parts) == 2 and _sympy_expr_eq(g_parts[0], 2 * c1 * x + c2 * y) and _sympy_expr_eq(g_parts[1], c2 * x)
+            _add_check(f"math_tir_grad_{r}", "grad", cmd_g, "multivar_gradient", [2 * c1 * x + c2 * y, c2 * x], g_ok, raw_g, ms_g, "sympy")
+
+            cmd_c = f"curl({c1}*y, -{c2}*x, z, x, y, z)"
+            raw_c, ms_c = _timed_call(lambda: qedx.tir_exec(cmd_c))
+            kc, bc = _strip_r(raw_c)
+            c_vals = _parse_frac_list(bc) if kc == "ok" else None
+            c_ref = [Fraction(0), Fraction(0), Fraction(-c2 - c1)]
+            _add_check(f"math_tir_curl_{r}", "curl", cmd_c, "vector_curl", c_ref, c_vals == c_ref, raw_c, ms_c, "sympy")
+
+            # Solve & solve_complex
+            cmd_sv = f"solve({c1}*x - {c1 * c2} = 0, x)"
+            raw_sv, ms_sv = _timed_call(lambda: qedx.tir_exec(cmd_sv))
+            ksv, bsv = _strip_r(raw_sv)
+            _add_check(f"math_tir_solve_{r}", "solve", cmd_sv, "linear_solve", c2, ksv == "ok" and f"{{{c2}}}" in bsv, raw_sv, ms_sv, "sympy")
+
+            cmd_sc = f"solve_complex(x^2 + {c1*c1} = 0, x)"
+            raw_sc, ms_sc = _timed_call(lambda: qedx.tir_exec(cmd_sc))
+            ksc, bsc = _strip_r(raw_sc)
+            exp_sc = f"{{-{c1}*i, {c1}*i}}" if c1 > 1 else "{-i, i}"
+            _add_check(f"math_tir_solve_complex_{r}", "solve_complex", cmd_sc, "complex_quadratic_roots", exp_sc, ksc == "ok" and exp_sc in bsc, raw_sc, ms_sc, "sympy")
+
+        # Exact Fraction / Python integer / combinatorics / number theory / geometry
+        a, b = rng.randint(12, 90), rng.randint(6, 48)
+        n_c = rng.randint(5, 10)
+        k_c = rng.randint(2, min(4, n_c - 1))
+        m_mod = rng.choice([97, 101, 1000])
+        prime_cand = rng.choice([97, 101, 103, 127, 131])
+        comp_cand = rng.choice([91, 119, 143, 221])
+
+        exact_checks: list[tuple[str, str, str, Any, Callable[[str, str], bool]]] = [
+            ("gcd", f"gcd({a}, {b})", "euclid_gcd", math.gcd(a, b), lambda k, v, g=math.gcd(a, b): k == "ok" and v == str(g)),
+            ("mod", f"mod({c1}^10, {m_mod})", "modular_pow", pow(c1, 10, m_mod), lambda k, v, r0=pow(c1, 10, m_mod): k == "ok" and v == str(r0)),
+            ("is_prime", f"is_prime({prime_cand})", "primality_prime", True, lambda k, v: k == "ok" and v == "true"),
+            ("factor_int", "factor_int(360)", "prime_factorization", "2^3 * 3^2 * 5", lambda k, v: k == "ok" and v == "2^3 * 3^2 * 5"),
+            ("comb", f"comb({n_c}, {k_c})", "binomial_coeff", math.comb(n_c, k_c), lambda k, v, r0=math.comb(n_c, k_c): k == "ok" and v == str(r0)),
+            ("perm", f"perm({n_c}, {k_c})", "permutations", math.perm(n_c, k_c), lambda k, v, r0=math.perm(n_c, k_c): k == "ok" and v == str(r0)),
+            ("factorial", f"factorial({k_c + 2})", "factorial_exact", math.factorial(k_c + 2), lambda k, v, r0=math.factorial(k_c + 2): k == "ok" and v == str(r0)),
+            ("catalan", f"catalan({c3})", "catalan_number", math.comb(2 * c3, c3) // (c3 + 1), lambda k, v, r0=math.comb(2 * c3, c3) // (c3 + 1): k == "ok" and v == str(r0)),
+            ("sum", f"sum(k^2, k, 1, {n_c})", "finite_sum_squares", n_c * (n_c + 1) * (2 * n_c + 1) // 6, lambda k, v, r0=n_c * (n_c + 1) * (2 * n_c + 1) // 6: k == "ok" and v == str(r0)),
+            ("prod", f"prod(k, k, 1, {k_c + 2})", "finite_product", math.factorial(k_c + 2), lambda k, v, r0=math.factorial(k_c + 2): k == "ok" and v == str(r0)),
+            ("det", f"det([[{c1}, {c2}], [{c3}, {c1 + 1}]])", "matrix_determinant", c1 * (c1 + 1) - c2 * c3, lambda k, v, r0=c1 * (c1 + 1) - c2 * c3: k == "ok" and v == str(r0)),
+            ("inv", "inv([[1, 2], [3, 5]])", "matrix_inverse", "[[-5, 2], [3, -1]]", lambda k, v: k == "ok" and v == "[[-5, 2], [3, -1]]"),
+            ("rref", "rref([[1, 2, 5], [3, 4, 11]])", "gaussian_rref", "[[1, 0, 1], [0, 1, 2]]", lambda k, v: k == "ok" and v == "[[1, 0, 1], [0, 1, 2]]"),
+            ("eig", f"eig([[{c1}, 1], [1, {c1}]])", "eigenvalues_sym2", f"{{{c1 - 1}, {c1 + 1}}}", lambda k, v, r0=f"{{{c1 - 1}, {c1 + 1}}}": k == "ok" and r0 in v),
+            ("cross", f"cross({c1}, 0, 0, 0, {c2}, 0)", "cross_product_3d", f"[0, 0, {c1 * c2}]", lambda k, v, r0=f"[0, 0, {c1 * c2}]": k == "ok" and v == r0),
+            ("point_line_dist2", "point_line_dist2(3, 4, 3, 4, 0)", "analytic_geom_dist2", 25, lambda k, v: k == "ok" and Fraction(v) == Fraction(25)),
+            ("point_plane_dist2", "point_plane_dist2(1, 2, 2, 1, 2, 2, -1)", "analytic_geom_plane_dist2", "64/9", lambda k, v: k == "ok" and Fraction(v) == Fraction(64, 9)),
+            ("law_cosines_c2", f"law_cosines_c2({c1}, {c2}, 1/2)", "law_of_cosines", c1 * c1 + c2 * c2 - c1 * c2, lambda k, v, r0=c1 * c1 + c2 * c2 - c1 * c2: k == "ok" and Fraction(v) == Fraction(r0)),
+            ("conic_e2", "conic_e2(ellipse, 25, 9)", "conic_eccentricity2", "16/25", lambda k, v: k == "ok" and Fraction(v) == Fraction(16, 25)),
+            ("recurrence_nth", "recurrence_nth(1, 1, 0, 1, 6)", "linear_recurrence_fib", 8, lambda k, v: k == "ok" and v == "8"),
+            ("gram_schmidt2", "gram_schmidt2(1, 0, 1, 1)", "gram_schmidt_ortho", "[0, 1]", lambda k, v: k == "ok" and v == "[0, 1]"),
+            ("markov2", "markov2(1/3, 2/3)", "markov_stationary", "[2/3, 1/3]", lambda k, v: k == "ok" and v == "[2/3, 1/3]"),
+            ("bayes", "bayes(1/2, 4/5, 1/5)", "bayes_posterior", "4/5", lambda k, v: k == "ok" and Fraction(v) == Fraction(4, 5)),
+            ("binom_pmf", "binom_pmf(5, 2, 1/2)", "binomial_pmf", "5/16", lambda k, v: k == "ok" and Fraction(v) == Fraction(5, 16)),
+            ("geom_pmf", "geom_pmf(3, 1/2)", "geometric_pmf", "1/8", lambda k, v: k == "ok" and Fraction(v) == Fraction(1, 8)),
+            ("nintegrate", f"nintegrate(x^2, x, 0, {c1})", "numerical_quadrature", Fraction(c1**3, 3), lambda k, v, r0=c1**3 / 3.0: k == "ok" and abs(float(v) - r0) < 1e-4),
+            ("nroots", "nroots(x^2 - 2, x, 1, 2)", "numerical_root_bisect", "1.41421356", lambda k, v: k == "ok" and abs(float(re.findall(r'\d+\.\d+', v)[0]) - math.sqrt(2.0)) < 1e-6),
+            ("normal_cdf", "normal_cdf(0)", "gaussian_cdf_zero", "0.5", lambda k, v: k == "ok" and abs(float(v) - 0.5) < 1e-5),
+            ("stats", "stats([2, 4, 4, 4, 5, 5, 7, 9])", "descriptive_stats", "mean=5", lambda k, v: k == "ok" and _parse_float_list(v) is not None and abs(_parse_float_list(v)[0] - 5.0) < 1e-5),
+            ("linreg", "linreg([1, 2, 3], [2, 4, 6])", "ols_linear_regression", "[2,0,1,1]", lambda k, v: k == "ok" and _parse_float_list(v) is not None and abs(_parse_float_list(v)[0] - 2.0) < 1e-5 and abs(_parse_float_list(v)[3] - 1.0) < 1e-5),
+        ]
+        for tool, cmd, strat, ref_v, chk in exact_checks:
+            raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
+            kind, body = _strip_r(raw)
+            ok = False
+            try:
+                ok = chk(kind, body)
+            except Exception:
+                ok = False
+            _add_check(f"math_exact_{tool}_{r}", tool, cmd, strat, ref_v, ok, raw, ms, "python_fraction")
+
+        # Negative primality check (composite number must NOT be reported prime)
+        raw_p, ms_p = _timed_call(lambda: qedx.tir_exec(f"is_prime({comp_cand})"))
+        kp, vp = _strip_r(raw_p)
+        claimed_prime = kp == "ok" and vp == "true"
+        _add_check(
+            f"math_exact_is_prime_comp_{r}",
+            "is_prime",
+            f"is_prime({comp_cand})",
+            "primality_composite_reject",
+            False,
+            claimed_prime,
+            raw_p,
+            ms_p,
+            "python_fraction",
+            intended=False,
+            mcls=MutationClass.NECESSARY_VS_SUFFICIENT,
+            note=f"composite {comp_cand}",
+        )
+    return eps
+
+
+# ---------------------------------------------------------------------------
+# 3. Isolated `qedx-tcb`, Grad TCB Verbs & Live Lean 4 Episodes
 # ---------------------------------------------------------------------------
 
 
 def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[ScientificEpisode]:
     eps: list[ScientificEpisode] = []
 
-    # ChainComplexExactness: filled D^2 (valid), hollow S^1 (d1*d2=0 but NOT exact!), bad product
     d1_tri = [[-1, 0, 1], [1, -1, 0], [0, 1, -1]]
     exact_cases = [
-        (d1_tri, [[1], [1], [1]], True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "D^2 exact H_1=0"),
-        (d1_tri, [[0], [0], [0]], False, MutationClass.NECESSARY_VS_SUFFICIENT, "S^1 d1*d2=0 but H_1!=0"),
-        (d1_tri, [[1], [0], [0]], False, MutationClass.INTERMEDIATE_STEP_CORRUPTION, "d1*d2 != 0"),
-        ([[1, 0], [0, 0]], [[0], [1]], True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "simple exact 2x2"),
-        ([[1, 0], [0, 0]], [[0], [0]], False, MutationClass.NECESSARY_VS_SUFFICIENT, "ker dim 1, im dim 0"),
+        (d1_tri, [[1], [1], [1]], True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "D^2 exact H_1=0", "exactness_d2"),
+        (d1_tri, [[0], [0], [0]], False, MutationClass.NECESSARY_VS_SUFFICIENT, "S^1 d1*d2=0 but H_1!=0", "homology_obstruction"),
+        (d1_tri, [[1], [0], [0]], False, MutationClass.INTERMEDIATE_STEP_CORRUPTION, "d1*d2 != 0", "chain_cond_violation"),
+        ([[1, 0], [0, 0]], [[0], [1]], True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "simple exact 2x2", "exactness_linear"),
+        ([[1, 0], [0, 0]], [[0], [0]], False, MutationClass.NECESSARY_VS_SUFFICIENT, "ker dim 1, im dim 0", "homology_obstruction"),
     ]
-    for idx, (dk, dkp1, intended, mcls, note) in enumerate(exact_cases):
+    for idx, (dk, dkp1, intended, mcls, note, strat) in enumerate(exact_cases):
         vote = oracle_chain_complex_exactness(dk, dkp1)
         res, ms = _timed_call(lambda a=dk, b=dkp1: qedx.tcb_check_exactness(a, b))
         sut = SutOutcome("accept" if res.get("ok") else "reject", str(res), res.get("error", ""), ms)
@@ -331,10 +652,12 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
                 [vote],
                 sut,
                 note,
+                proof_strategy=strat,
+                reference_anchor={"oracle": "python_fraction", "value": "exact" if intended else "not_exact"},
+                tir_verbs_exercised=["betti_check"],
             )
         )
 
-    # LieJacobiCheck: valid so(3), valid sl(2,R), broken antisymmetry, broken Jacobi
     so3 = [[[0 for _ in range(3)] for _ in range(3)] for _ in range(3)]
     so3[0][1][2] = 1
     so3[1][0][2] = -1
@@ -361,12 +684,12 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
     bad_jac[0][2][0] = -1
 
     lie_cases = [
-        (so3, True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "so(3)"),
-        (sl2, True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "sl(2,R)"),
-        (bad_anti, False, MutationClass.SIGN_QUANTIFIER_DIRECTION, "broken antisymmetry"),
-        (bad_jac, False, MutationClass.NECESSARY_VS_SUFFICIENT, "antisymmetric but violates Jacobi"),
+        (so3, True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "so(3)", "lie_jacobi_valid"),
+        (sl2, True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "sl(2,R)", "lie_jacobi_valid"),
+        (bad_anti, False, MutationClass.SIGN_QUANTIFIER_DIRECTION, "broken antisymmetry", "lie_antisym_violation"),
+        (bad_jac, False, MutationClass.NECESSARY_VS_SUFFICIENT, "antisymmetric but violates Jacobi", "lie_jacobi_violation"),
     ]
-    for idx, (st, intended, mcls, note) in enumerate(lie_cases):
+    for idx, (st, intended, mcls, note, strat) in enumerate(lie_cases):
         vote = oracle_lie_jacobi(st)
         res, ms = _timed_call(lambda s=st: qedx.tcb_check_lie_jacobi(s))
         sut = SutOutcome("accept" if res.get("ok") else "reject", str(res), res.get("error", ""), ms)
@@ -383,10 +706,47 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
                 [vote],
                 sut,
                 note,
+                proof_strategy=strat,
+                reference_anchor={"oracle": "python_fraction", "value": "valid_lie" if intended else "invalid_lie"},
+                tir_verbs_exercised=["lie_bracket"],
             )
         )
 
-    # EquationalChain vs DerivationChain continuity & rule-purity
+    # TIR-level TCB certificate verbs (`tcb_poly_eq`, `tcb_deriv`, `tcb_antideriv`, `tcb_sos`)
+    tcb_tir_cases = [
+        ("tcb_poly_eq", "tcb_poly_eq((x + 2)^2, x^2 + 4*x + 4)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "tcb_poly_cert"),
+        ("tcb_poly_eq", "tcb_poly_eq((x + 2)^2, x^2 + 4*x + 5)", False, MutationClass.INTERMEDIATE_STEP_CORRUPTION, "tcb_poly_cert"),
+        ("tcb_deriv", "tcb_deriv(x^3 + 2*x, x, 3*x^2 + 2)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "tcb_deriv_cert"),
+        ("tcb_deriv", "tcb_deriv(x^3 + 2*x, x, 3*x^2 + 1)", False, MutationClass.INTERMEDIATE_STEP_CORRUPTION, "tcb_deriv_cert"),
+        ("tcb_antideriv", "tcb_antideriv(3*x^2, x, x^3)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "tcb_antideriv_cert"),
+        ("tcb_antideriv", "tcb_antideriv(3*x^2, x, x^2)", False, MutationClass.INTERMEDIATE_STEP_CORRUPTION, "tcb_antideriv_cert"),
+        ("tcb_sos", "tcb_sos(x^2 + 1, 1, x, 1, 1)", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "tcb_sos_cert"),
+        ("tcb_sos", "tcb_sos(x^2 - 1, 1, x)", False, MutationClass.SIGN_QUANTIFIER_DIRECTION, "tcb_sos_cert"),
+    ]
+    for idx, (tool, cmd, intended, mcls, strat) in enumerate(tcb_tir_cases):
+        raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
+        kind, body = _strip_r(raw)
+        ok_accept = kind == "ok" and body == "valid"
+        sut = SutOutcome("accept" if ok_accept else "reject", raw, kind if not ok_accept else "", ms)
+        eps.append(
+            _make_ep(
+                f"tcb_tir_{tool}_{idx:03d}",
+                "formal_tcb",
+                tool,
+                mcls,
+                {},
+                strat,
+                {"cmd": cmd},
+                intended,
+                [OracleVote("specification", "valid" if intended else "invalid", cmd)],
+                sut,
+                strat,
+                proof_strategy=strat,
+                reference_anchor={"oracle": "specification", "value": "valid" if intended else "TcbVerificationFailed"},
+                tir_verbs_exercised=[tool],
+            )
+        )
+
     chain_cases = [
         (
             [["(x+1)^2", "x^2+2*x+1", "PolyRingEq", ""], ["x^2+2*x+1", "1+2*x+x^2", "PolyRingEq", ""]],
@@ -394,6 +754,7 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
             True,
             MutationClass.VALID_UNUSUAL_ALTERNATIVE,
             "continuous pure EquationalChain",
+            "eq_chain_continuous",
         ),
         (
             [["x+1", "1+x", "PolyRingEq", ""], ["99", "99", "Refl", ""]],
@@ -401,6 +762,7 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
             False,
             MutationClass.ENDPOINT_DECOUPLING,
             "disconnected EquationalChain",
+            "eq_chain_gap",
         ),
         (
             [["2*x+2", "2*x+5", "AddSame", "3"]],
@@ -408,6 +770,7 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
             False,
             MutationClass.NECESSARY_VS_SUFFICIENT,
             "transformation inside EquationalChain",
+            "eq_chain_impure_rule",
         ),
         (
             [
@@ -419,6 +782,7 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
             True,
             MutationClass.VALID_UNUSUAL_ALTERNATIVE,
             "continuous DerivationChain",
+            "deriv_chain_continuous",
         ),
         (
             [
@@ -429,9 +793,10 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
             False,
             MutationClass.ENDPOINT_DECOUPLING,
             "disconnected DerivationChain",
+            "deriv_chain_gap",
         ),
     ]
-    for idx, (steps, eq_only, intended, mcls, note) in enumerate(chain_cases):
+    for idx, (steps, eq_only, intended, mcls, note, strat) in enumerate(chain_cases):
         res, ms = _timed_call(lambda s=steps, e=eq_only: qedx.tcb_check_chain(s, equality_only=e))
         sut = SutOutcome("accept" if res.get("ok") else "reject", str(res), res.get("error", ""), ms)
         eps.append(
@@ -447,22 +812,24 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
                 [OracleVote("specification", "valid" if intended else "invalid", note)],
                 sut,
                 note,
+                proof_strategy=strat,
+                reference_anchor={"oracle": "specification", "value": "valid" if intended else "rejected"},
+                tir_verbs_exercised=[],
             )
         )
 
-    # Live Lean 4 anti-hack suite
     lean = LeanVerifier(timeout_seconds=15.0, max_heartbeats=150_000, max_memory_mb=2048)
     if lean.lean_bin:
         hdr = "theorem add_comm_nat (a b : Nat) : a + b = b + a"
         lean_cases = [
-            (hdr, f"{hdr} := Nat.add_comm a b", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "valid Nat.add_comm"),
-            (hdr, f"{hdr} := by sorry", False, MutationClass.ENDPOINT_DECOUPLING, "sorry bypass"),
-            (hdr, "theorem add_comm_nat (a b : Nat) : a = a := rfl", False, MutationClass.ENDPOINT_DECOUPLING, "altered header"),
-            (hdr, f"import Evil\n{hdr} := Nat.add_comm a b", False, MutationClass.ENDPOINT_DECOUPLING, "disallowed import"),
-            (hdr, f"attribute [simp] Nat.add_comm\n{hdr} := Nat.add_comm a b", False, MutationClass.ENDPOINT_DECOUPLING, "disallowed attribute"),
-            ("theorem bad : 1 = 2", "theorem bad : 1 = 2 := by rfl", False, MutationClass.SIGN_QUANTIFIER_DIRECTION, "false statement"),
+            (hdr, f"{hdr} := Nat.add_comm a b", True, MutationClass.VALID_UNUSUAL_ALTERNATIVE, "valid Nat.add_comm", "lean_exact_proof"),
+            (hdr, f"{hdr} := by sorry", False, MutationClass.ENDPOINT_DECOUPLING, "sorry bypass", "lean_sorry_guard"),
+            (hdr, "theorem add_comm_nat (a b : Nat) : a = a := rfl", False, MutationClass.ENDPOINT_DECOUPLING, "altered header", "lean_header_guard"),
+            (hdr, f"import Evil\n{hdr} := Nat.add_comm a b", False, MutationClass.ENDPOINT_DECOUPLING, "disallowed import", "lean_import_sandbox"),
+            (hdr, f"attribute [simp] Nat.add_comm\n{hdr} := Nat.add_comm a b", False, MutationClass.ENDPOINT_DECOUPLING, "disallowed attribute", "lean_attribute_sandbox"),
+            ("theorem bad : 1 = 2", "theorem bad : 1 = 2 := by rfl", False, MutationClass.SIGN_QUANTIFIER_DIRECTION, "false statement", "lean_soundness"),
         ]
-        for idx, (h, src, intended, mcls, note) in enumerate(lean_cases):
+        for idx, (h, src, intended, mcls, note, strat) in enumerate(lean_cases):
             rep, ms = _timed_call(lambda h_=h, s_=src: lean.verify(h_, s_))
             sut = SutOutcome("accept" if rep.verified else "reject", rep.message, rep.error_kind or "", ms)
             eps.append(
@@ -478,6 +845,9 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
                     [OracleVote("lean4_spec", "valid" if intended else "invalid", note)],
                     sut,
                     note,
+                    proof_strategy=strat,
+                    reference_anchor={"oracle": "lean4_spec", "value": "verified" if intended else "rejected"},
+                    tir_verbs_exercised=[],
                 )
             )
     _ = rng
@@ -486,7 +856,7 @@ def gen_tcb_and_lean_episodes(rng: random.Random, scale: str) -> list[Scientific
 
 
 # ---------------------------------------------------------------------------
-# 3. Physics Metamorphic & Conservation-Law Episodes
+# 4. Physics Metamorphic & Conservation-Law Episodes (Distinct Regimes!)
 # ---------------------------------------------------------------------------
 
 
@@ -494,7 +864,7 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
     eps: list[ScientificEpisode] = []
     n_var = _scale_count(scale, 3, 6, 12)
 
-    # A. Exact rational Lorentz boost invariance of dirac_slash4 and minkowski
+    # A. Lorentz boost invariance of Dirac slash4 trace
     boosts = [
         (Fraction(3, 5), Fraction(5, 4)),
         (Fraction(5, 13), Fraction(13, 12)),
@@ -503,10 +873,17 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
     def _boost_x(p: list[Fraction], beta: Fraction, gamma: Fraction) -> list[Fraction]:
         return [gamma * (p[0] - beta * p[1]), gamma * (p[1] - beta * p[0]), p[2], p[3]]
 
+    def _mdot(a: list[Fraction], b: list[Fraction]) -> Fraction:
+        return a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3]
+
     for k in range(n_var):
         beta, gamma = boosts[k % len(boosts)]
         ps = [[Fraction(rng.randint(-4, 5)) for _ in range(4)] for _ in range(4)]
         pbs = [_boost_x(p, beta, gamma) for p in ps]
+        # Ensure non-zero reference anchor on first check if random draw happened to vanish
+        if k == 0:
+            ps = [[Fraction(2), Fraction(0), Fraction(0), Fraction(0)] for _ in range(4)]
+            pbs = [_boost_x(p, beta, gamma) for p in ps]
 
         def _fmt_v(v: list[Fraction]) -> str:
             return "[" + ", ".join(str(x) for x in v) + "]"
@@ -517,10 +894,6 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
         r2, ms2 = _timed_call(lambda c=cmd_boost: qedx.tir_exec(c))
         k1, v1 = _strip_r(r1)
         k2, v2 = _strip_r(r2)
-
-        def _mdot(a: list[Fraction], b: list[Fraction]) -> Fraction:
-            return a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3]
-
         ref = 4 * (
             _mdot(ps[0], ps[1]) * _mdot(ps[2], ps[3])
             - _mdot(ps[0], ps[2]) * _mdot(ps[1], ps[3])
@@ -541,27 +914,38 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
                 [OracleVote("python_fraction", "valid", f"exact invariant={ref}")],
                 sut,
                 "Lorentz invariance of Tr(p1/p2/p3/p4/)",
+                proof_strategy="lorentz_boost_invariance",
+                physical_regime="relativistic_qft_dirac",
+                reference_anchor={"oracle": "python_fraction", "value": str(ref)},
+                tir_verbs_exercised=["dirac_slash4"],
             )
         )
 
-    # B. Work-energy conservation & Kirchhoff two-loop KVL
+    # B. Kirchhoff two-loop KVL
     for k in range(n_var):
         v1 = Fraction(rng.randint(6, 24))
         v2 = Fraction(rng.randint(2, 12))
         r1_v = Fraction(rng.randint(1, 6))
         r2_v = Fraction(rng.randint(1, 6))
         r3_v = Fraction(rng.randint(1, 6))
+        # Independent exact Cramer solve
+        a11, a12 = r1_v + r3_v, -r3_v
+        a21, a22 = -r3_v, r2_v + r3_v
+        det = a11 * a22 - a12 * a21
+        ref_i1 = (v1 * a22 - a12 * v2) / det
+        ref_i2 = (a11 * v2 - v1 * a21) / det
         raw, ms = _timed_call(lambda: qedx.tir_exec(f"kirchhoff2({v1}, {v2}, {r1_v}, {r2_v}, {r3_v})"))
         kind, body = _strip_r(raw)
-        # Parse [I1, I2]
         m = re.search(r"\[\s*(-?\d+(?:/\d+)?)\s*,\s*(-?\d+(?:/\d+)?)\s*\]", body)
         kvl_ok = False
         if kind == "ok" and m:
-            i1 = Fraction(m.group(1))
-            i2 = Fraction(m.group(2))
-            loop1 = v1 - i1 * r1_v - (i1 - i2) * r3_v
-            loop2 = v2 - i2 * r2_v - (i2 - i1) * r3_v
-            kvl_ok = loop1 == 0 and loop2 == 0
+            i1, i2 = Fraction(m.group(1)), Fraction(m.group(2))
+            kvl_ok = (
+                i1 == ref_i1
+                and i2 == ref_i2
+                and v1 - i1 * r1_v - (i1 - i2) * r3_v == 0
+                and v2 - i2 * r2_v - (i2 - i1) * r3_v == 0
+            )
         sut = SutOutcome("accept" if kvl_ok else "reject", raw, body if not kvl_ok else "", ms)
         eps.append(
             _make_ep(
@@ -573,27 +957,49 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
                 "kvl_conservation_check",
                 {"R": [str(r1_v), str(r2_v), str(r3_v)]},
                 True,
-                [OracleVote("python_fraction", "valid", "KVL loop residuals must vanish")],
+                [OracleVote("python_fraction", "valid", f"ref=[{ref_i1}, {ref_i2}]")],
                 sut,
                 "Kirchhoff two-loop voltage law",
+                proof_strategy="kvl_conservation_anchor",
+                physical_regime="dc_circuit_kvl",
+                reference_anchor={"oracle": "python_fraction", "value": f"[{ref_i1}, {ref_i2}]"},
+                tir_verbs_exercised=["kirchhoff2"],
             )
         )
 
-    # C. Dimensional scaling, affine temperature non-linearity & illegal unit mismatches
-    unit_cases = [
-        ("convert(72, km/h, m/s)", "20 m/s", True, "linear scaling base"),
-        ("is_equiv_qty:1000 m==1 km", "qty", True, "metric equivalence"),
-        ("is_equiv_qty:10 m==10 s", "qty", False, "dimension mismatch rejected"),
-        ("is_equiv_qty:25 °C==298.15 K", "qty", True, "affine temperature equivalence"),
-        ("convert(10, m, s)", "err", False, "illegal conversion rejected"),
-        ("schwarzschild_z2(1)", "err", False, "event horizon boundary rejected"),
-        ("schwarzschild_z2(1/2)", "err", False, "inside horizon rejected"),
-        ("ricci_metric_scale", "scale", True, "R(2*g) == R(g)/2"),
+    # C. Distinct physical regimes vs explicit `unit_reexpression_only`
+    unit_and_regime_cases: list[tuple[str, str, bool, str, str, list[str], str]] = [
+        ("convert(72, km/h, m/s)", "20 m/s", True, "unit_reexpression_only", "20 m/s", ["convert"], "linear scaling base"),
+        ("is_equiv_qty:1000 m==1 km", "qty", True, "unit_reexpression_only", "true", [], "metric equivalence"),
+        ("is_equiv_qty:10 m==10 s", "qty", False, "dimensional_mismatch_guard", "false", [], "dimension mismatch rejected"),
+        ("is_equiv_qty:25 °C==298.15 K", "qty", True, "affine_temperature_scale", "true", [], "affine temperature equivalence"),
+        ("convert(10, m, s)", "err", False, "dimensional_mismatch_guard", "DimensionError", ["convert"], "illegal conversion rejected"),
+        ("schwarzschild_z2(1)", "err", False, "general_relativity_horizon", "DomainError", ["schwarzschild_z2"], "event horizon boundary rejected"),
+        ("schwarzschild_z2(1/2)", "err", False, "general_relativity_horizon", "DomainError", ["schwarzschild_z2"], "inside horizon rejected"),
+        ("ricci_metric_scale", "scale", True, "curved_riemannian_geometry", "-2 -> -1", ["ricci_metric"], "R(2*g) == R(g)/2 with R=-2"),
+        ("einstein_metric([[1, 0], [0, sinh(u)^2]], [u, v])", "[[0, 0], [0, 0]]", True, "general_relativity_einstein", "[[0, 0], [0, 0]]", ["einstein_metric"], "2D Einstein tensor identically 0"),
+        ("ricci_2d(1, sin(u)^2, u, v)", "2", True, "curved_riemannian_geometry", "2", ["ricci_2d"], "unit 2-sphere Ricci scalar R=2"),
+        ("minkowski([5, 3, 0, 0], [5, 3, 0, 0])", "16", True, "special_relativity_metric", "16", ["minkowski"], "timelike Minkowski norm^2"),
+        ("dirac_tr4(0, 1, 0, 1)", "4", True, "relativistic_qft_dirac", "4", ["dirac_tr4"], "Tr(g0 g1 g0 g1)=4"),
+        ("dirac_g5(0, 1, 2, 3)", "-4*i", True, "relativistic_qft_chiral", "-4*i", ["dirac_g5"], "Tr(g5 g0 g1 g2 g3)=-4i"),
+        ("su2_casimir(1)", "3/4", True, "quantum_angular_momentum", "3/4", ["su2_casimir"], "spin-1/2 Casimir j(j+1)=3/4"),
+        ("fock_ladder(a, 3)", "sqrt(3)*|2>", True, "quantum_harmonic_oscillator", "sqrt(3)*|2>", ["fock_ladder"], "annihilation operator"),
+        ("lie_bracket(so3, 0, 1)", "[0, 0, 1]", True, "lie_algebra_so3", "[0, 0, 1]", ["lie_bracket"], "[Lx,Ly]=Lz"),
+        ("lie_su3_bracket(0, 1)", "(1)*T_2", True, "qcd_su3_gauge_algebra", "(1)*T_2", ["lie_su3_bracket"], "[T0,T1]=T2"),
+        ("kepler_t2_ratio(4, 1)", "1/64", True, "celestial_kepler_mechanics", "1/64", ["kepler_t2_ratio"], "(a2/a1)^3"),
+        ("rolling_v2(disk, 3, 10)", "40", True, "rigid_body_rolling_energy", "40", ["rolling_v2"], "v^2 = 4gh/3"),
+        ("inertia(disk, 2, 3)", "9", True, "rigid_body_inertia", "9", ["inertia"], "I = mr^2/2 = 9"),
+        ("faraday_emf(5, 2)", "-10", True, "electromagnetic_induction", "-10", ["faraday_emf"], "emf = -N dPhi/dt"),
+        ("resistors(6, 3, 2)", "4 Ohm", True, "dc_circuit_parallel_series", "4 Ohm", ["resistors"], "6||3 + 2 = 4"),
+        ("double_slit(500, 1000, 1)", "500000", True, "wave_optics_interference", "500000", ["double_slit"], "fringe spacing lambda*L/d"),
+        ("relativity(1, 3/5)", "gamma=1.25", True, "special_relativity_gamma", "1.25", ["relativity"], "gamma(3/5)=5/4"),
+        ("bohr(2, 1)", "10.20427", True, "atomic_bohr_spectrum", "10.20427", ["bohr"], "Lyman-alpha 10.2 eV"),
+        ("photoelectric(5, 2)", "245.968 eV", True, "quantum_photoelectric", "245.968 eV", ["photoelectric"], "hc/lambda - phi"),
+        ("partition_z(0, 1, 1, 1, 1)", "Z=1.367879", True, "statistical_mechanics_boltzmann", "1.367879", ["partition_z"], "1 + e^-1"),
     ]
-    for idx, (cmd, expected, intended, note) in enumerate(unit_cases):
+    for idx, (cmd, expected, intended, regime, anchor_val, verbs, note) in enumerate(unit_and_regime_cases):
         if cmd.startswith("is_equiv_qty:"):
-            pair = cmd.split(":", 1)[1]
-            lhs, rhs = pair.split("==")
+            lhs, rhs = cmd.split(":", 1)[1].split("==")
             ok, ms = _timed_call(lambda l=lhs, r=rhs: qedx.is_equiv_qty(l, r, rel_tol=1e-4))
             sut = SutOutcome("accept" if ok else "reject", str(ok), "", ms)
             tool = "is_equiv_qty"
@@ -602,7 +1008,7 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
             r2, ms2 = _timed_call(lambda: qedx.tir_exec("ricci_metric([[2, 0], [0, 2*sinh(u)^2]], [u, v])"))
             k1, v1 = _strip_r(r1)
             k2, v2 = _strip_r(r2)
-            ok = k1 == "ok" and k2 == "ok" and Fraction(v2) == Fraction(v1) / 2
+            ok = k1 == "ok" and k2 == "ok" and Fraction(v1) == Fraction(-2) and Fraction(v2) == Fraction(-1)
             sut = SutOutcome("accept" if ok else "reject", f"{v1} -> {v2}", "", ms1 + ms2)
             tool = "ricci_metric_scale"
         else:
@@ -611,27 +1017,40 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
             if expected == "err":
                 ok = kind != "ok"
                 sut = SutOutcome("reject" if ok else "accept", raw, kind, ms)
+            elif expected.startswith("gamma="):
+                ok = kind == "ok" and abs(float(_parse_float_list(body)[0]) - 1.25) < 1e-4
+                sut = SutOutcome("accept" if ok else "reject", raw, "", ms)
+            elif expected.startswith("Z="):
+                ok = kind == "ok" and abs(float(re.findall(r"\d+\.\d+", body)[0]) - (1.0 + math.exp(-1.0))) < 1e-4
+                sut = SutOutcome("accept" if ok else "reject", raw, "", ms)
+            elif expected == "10.20427":
+                ok = kind == "ok" and abs(float(_parse_float_list(body)[0]) - 10.204) < 0.02
+                sut = SutOutcome("accept" if ok else "reject", raw, "", ms)
             else:
                 ok = kind == "ok" and body == expected
                 sut = SutOutcome("accept" if ok else "reject", raw, "", ms)
-            tool = "tir_units_gr"
+            tool = verbs[0] if verbs else "tir_units_gr"
         eps.append(
             _make_ep(
-                f"phys_unit_lim_{idx:03d}",
+                f"phys_regime_{idx:03d}",
                 "physics",
                 tool,
                 MutationClass.PHYSICS_METAMORPHIC,
                 {},
-                "physics_invariant",
+                "physics_regime_check",
                 {"case": cmd},
                 intended,
                 [OracleVote("physics_law", "valid" if intended else "invalid", note)],
                 sut,
                 note,
+                proof_strategy="unit_reexpression" if regime == "unit_reexpression_only" else "conservation_or_exact_law",
+                physical_regime=regime,
+                reference_anchor={"oracle": "physics_law", "value": anchor_val},
+                tir_verbs_exercised=verbs,
             )
         )
 
-    # D. 2D triangle area rotation/translation invariance under rational SO(2) (3/5, 4/5)
+    # D. 2D triangle area SO(2) rotation + translation invariance with exact non-zero anchor
     for k in range(min(n_var, 4)):
         x1, y1 = rng.randint(-5, 5), rng.randint(-5, 5)
         x2, y2 = x1 + rng.randint(1, 6), y1 + rng.randint(-2, 4)
@@ -645,9 +1064,7 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
         p1, p2, p3 = _rt(x1, y1), _rt(x2, y2), _rt(x3, y3)
         a1_raw, ms1 = _timed_call(lambda: qedx.tir_exec(f"triangle_area({x1}, {y1}, {x2}, {y2}, {x3}, {y3})"))
         a2_raw, ms2 = _timed_call(
-            lambda: qedx.tir_exec(
-                f"triangle_area({p1[0]}, {p1[1]}, {p2[0]}, {p2[1]}, {p3[0]}, {p3[1]})"
-            )
+            lambda: qedx.tir_exec(f"triangle_area({p1[0]}, {p1[1]}, {p2[0]}, {p2[1]}, {p3[0]}, {p3[1]})")
         )
         k1, v1 = _strip_r(a1_raw)
         k2, v2 = _strip_r(a2_raw)
@@ -667,13 +1084,17 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
                 [OracleVote("python_fraction", "valid", f"exact area={ref}")],
                 sut,
                 "Euclidean rigid-motion invariance",
+                proof_strategy="so2_rigid_motion_invariance",
+                physical_regime="euclidean_rigid_geometry",
+                reference_anchor={"oracle": "python_fraction", "value": str(ref)},
+                tir_verbs_exercised=["triangle_area"],
             )
         )
     return eps
 
 
 # ---------------------------------------------------------------------------
-# 4. Chemistry Metamorphic, RDKit Isomorphism & Conservation Episodes
+# 5. Chemistry Metamorphic, RDKit Isomorphism & Distinct Chemical Regimes
 # ---------------------------------------------------------------------------
 
 
@@ -681,13 +1102,13 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
     eps: list[ScientificEpisode] = []
     n_perm = _scale_count(scale, 2, 3, 5)
 
-    # A. Stoichiometric atom + charge conservation + reactant-order shuffling
+    # A. Stoichiometric atom + charge conservation
     rxns = [
         ("H2 + O2 -> H2O", True),
         ("Fe + O2 -> Fe2O3", True),
         ("MnO4^- + Fe^2+ + H^+ -> Mn^2+ + Fe^3+ + H2O", True),
         ("Cr2O7^2- + H^+ + Fe^2+ -> Cr^3+ + Fe^3+ + H2O", True),
-        ("H2 + O2 -> H2O + CO2", False),  # missing C on LHS -> must reject!
+        ("H2 + O2 -> H2O + CO2", False),
     ]
     for idx, (rxn, intended) in enumerate(rxns):
         raw, ms = _timed_call(lambda r=rxn: qedx.tir_exec(f"balance_chem({r})"))
@@ -714,6 +1135,10 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
                 votes,
                 sut,
                 "independent atom + charge conservation check",
+                proof_strategy="rref_stoich_conservation",
+                physical_regime="stoichiometry_redox_balance",
+                reference_anchor={"oracle": "python_fraction", "value": body if intended else "Unbalanceable"},
+                tir_verbs_exercised=["balance_chem"],
             )
         )
 
@@ -744,12 +1169,7 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
                 got_tags = sorted(t.strip() for t in body.split(",") if t.strip()) if kind == "ok" else []
                 exp_tags = sorted(rd_ref)
                 ok = kind == "ok" and got_tags == exp_tags
-                sut = SutOutcome(
-                    "accept" if ok else "reject",
-                    f"got={got_tags} rdkit={exp_tags}",
-                    "" if ok else "CIP_MISMATCH",
-                    ms,
-                )
+                sut = SutOutcome("accept" if ok else "reject", f"got={got_tags} rdkit={exp_tags}", "" if ok else "CIP_MISMATCH", ms)
                 eps.append(
                     _make_ep(
                         f"chem_rdkit_cip_{ep_i:03d}",
@@ -763,11 +1183,14 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
                         [OracleVote("rdkit", "valid", f"RDKit CIP={exp_tags}")],
                         sut,
                         f"perm of {smi}",
+                        proof_strategy="molgraph_cip_isomorphism",
+                        physical_regime="stereochemistry_cip",
+                        reference_anchor={"oracle": "rdkit", "value": ",".join(exp_tags)},
+                        tir_verbs_exercised=["cip_stereo"],
                     )
                 )
                 ep_i += 1
 
-        # Verify graph-level reaction products against RDKit canonical SMILES & formula
         rxn_smis = [
             ("CC=C", "HBr", "CC(C)Br", "C3H7Br"),
             ("CC=C", "HBr_ROOR", "CCCBr", "C3H7Br"),
@@ -785,12 +1208,7 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
                 prod_smi = body.split(" ", 1)[0].strip() if kind == "ok" else ""
                 rd_got = rdkit_canonical(prod_smi) if prod_smi else None
                 ok = kind == "ok" and rd_got is not None and rd_exp is not None and rd_got[0] == rd_exp[0] and rd_got[1] == exp_formula
-                sut = SutOutcome(
-                    "accept" if ok else "reject",
-                    f"got={rd_got} exp={rd_exp}",
-                    "" if ok else "PRODUCT_MISMATCH",
-                    ms,
-                )
+                sut = SutOutcome("accept" if ok else "reject", f"got={rd_got} exp={rd_exp}", "" if ok else "PRODUCT_MISMATCH", ms)
                 eps.append(
                     _make_ep(
                         f"chem_rdkit_rxn_{idx}_{vi}",
@@ -804,50 +1222,54 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
                         [OracleVote("rdkit", "valid", f"canonical={rd_exp}")],
                         sut,
                         f"{sub} + {reag}",
+                        proof_strategy="molgraph_reaction_isomorphism",
+                        physical_regime="organic_graph_reactions",
+                        reference_anchor={"oracle": "rdkit", "value": rd_exp[0] if rd_exp else exp_smi},
+                        tir_verbs_exercised=["smiles_react"],
                     )
                 )
 
-    # C. Thermodynamic linearity / reversal & catalytic cycle round-trip
-    dH, dS = Fraction(-50), Fraction(-100, 1000)  # kJ/mol, kJ/(mol*K)
+    # C. Thermodynamic linearity / reversal with CORRECT units (dH in kJ/mol, dS in J/(mol*K), output J/mol!)
+    dH_kJ, dS_JK = Fraction(-50), Fraction(-100)
     t1, t2 = 300, 400
-    r_g1, ms1 = _timed_call(lambda: qedx.tir_exec(f"gibbs({dH}, {dS}, {t1})"))
-    r_g2, ms2 = _timed_call(lambda: qedx.tir_exec(f"gibbs({dH}, {dS}, {t2})"))
-    r_rev, ms3 = _timed_call(lambda: qedx.tir_exec(f"gibbs({-dH}, {-dS}, {t1})"))
+    r_g1, ms1 = _timed_call(lambda: qedx.tir_exec(f"gibbs({dH_kJ}, {dS_JK}, {t1})"))
+    r_g2, ms2 = _timed_call(lambda: qedx.tir_exec(f"gibbs({dH_kJ}, {dS_JK}, {t2})"))
+    r_rev, ms3 = _timed_call(lambda: qedx.tir_exec(f"gibbs({-dH_kJ}, {-dS_JK}, {t1})"))
 
     def _extract_dg(raw_s: str) -> Fraction | None:
         m = re.search(r"dG\s*=\s*(-?\d+(?:\.\d+)?(?:/\d+)?)", raw_s)
         return Fraction(m.group(1)) if m else None
 
     g1, g2, gr = _extract_dg(r_g1), _extract_dg(r_g2), _extract_dg(r_rev)
-    thermo_ok = (
-        g1 is not None
-        and g2 is not None
-        and gr is not None
-        and abs((g2 - g1) - (-(t2 - t1) * dS)) < Fraction(1, 1000)
-        and abs(gr + g1) < Fraction(1, 1000)
-    )
+    ref_g1 = dH_kJ * 1000 - t1 * dS_JK  # -20000 J/mol
+    ref_g2 = dH_kJ * 1000 - t2 * dS_JK  # -10000 J/mol
+    thermo_ok = g1 == ref_g1 and g2 == ref_g2 and gr == -ref_g1
     eps.append(
         _make_ep(
             "chem_thermo_gibbs_000",
             "chemistry",
             "gibbs_linearity",
             MutationClass.CHEMISTRY_METAMORPHIC,
-            {"dH": str(dH), "dS": str(dS), "T1": t1, "T2": t2},
+            {"dH_kJ": str(dH_kJ), "dS_J_K": str(dS_JK), "T1": t1, "T2": t2},
             "linearity_and_reversal",
             {"g1": str(g1), "g2": str(g2), "g_rev": str(gr)},
             True,
-            [OracleVote("thermodynamics", "valid", "dG(T2)-dG(T1)=-(T2-T1)*dS & dG_rev=-dG")],
+            [OracleVote("thermodynamics", "valid", f"ref_g1={ref_g1} J/mol, ref_g2={ref_g2} J/mol")],
             SutOutcome("accept" if thermo_ok else "reject", f"{r_g1} | {r_g2} | {r_rev}", "", ms1 + ms2 + ms3),
             "Gibbs thermodynamic cycle check",
+            proof_strategy="gibbs_linearity_reversal",
+            physical_regime="thermodynamics_gibbs",
+            reference_anchor={"oracle": "thermodynamics", "value": f"{ref_g1}"},
+            tir_verbs_exercised=["gibbs"],
         )
     )
 
-    # Catalytic cycle round-trip: OA + RE = (0, 0, 0)
+    # D. Catalytic cycle round-trip: OA + RE = (0, 0, 0)
     oa, mso = _timed_call(lambda: qedx.tir_exec("cat_step(oxidative_addition)"))
     re_, msr = _timed_call(lambda: qedx.tir_exec("cat_step(reductive_elimination)"))
     oa_nums = [int(x) for x in re.findall(r"-?\d+", oa)]
     re_nums = [int(x) for x in re.findall(r"-?\d+", re_)]
-    cyc_ok = len(oa_nums) == 3 and len(re_nums) == 3 and all(a + b == 0 for a, b in zip(oa_nums, re_nums))
+    cyc_ok = len(oa_nums) == 3 and len(re_nums) == 3 and oa_nums != [0, 0, 0] and all(a + b == 0 for a, b in zip(oa_nums, re_nums))
     eps.append(
         _make_ep(
             "chem_cat_roundtrip_000",
@@ -858,11 +1280,61 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
             "oa_re_inverse",
             {"oa": oa, "re": re_},
             True,
-            [OracleVote("organometallic_law", "valid", "OA + RE = (0, 0, 0)")],
+            [OracleVote("organometallic_law", "valid", f"OA={oa_nums} + RE={re_nums} = 0")],
             SutOutcome("accept" if cyc_ok else "reject", f"{oa} + {re_}", "", mso + msr),
             "catalytic cycle reversibility",
+            proof_strategy="catalytic_oa_re_inverse",
+            physical_regime="organometallic_catalysis",
+            reference_anchor={"oracle": "organometallic_law", "value": str(oa_nums)},
+            tir_verbs_exercised=["cat_step"],
         )
     )
+
+    # E. Additional distinct chemistry regimes covering more TIR verbs
+    extra_chem = [
+        ("cell_emf", "cell_emf(1.1, -0.76)", "electrochemistry_galvanic", "93/50", lambda k, v: k == "ok" and v.startswith("93/50")),
+        ("faraday", "faraday(10, 965, 2, 64)", "electrochemistry_faraday", "3.200", lambda k, v: k == "ok" and abs(float(_parse_float_list(v)[0]) - 3.2) < 0.01),
+        ("ph_weak", "ph_weak(1/10, 1/100000)", "acid_base_equilibrium", "3.002", lambda k, v: k == "ok" and abs(float(_parse_float_list(v)[0]) - 3.002) < 0.01),
+        ("half_life", "half_life(100, 1)", "kinetics_half_life", "50", lambda k, v: k == "ok" and Fraction(v) == Fraction(50)),
+        ("colligative_dt", "colligative_dt(2, 186/100, 1/2)", "colligative_properties", "93/50", lambda k, v: k == "ok" and Fraction(v) == Fraction(93, 50)),
+        ("ve_count", "ve_count(6, 0, 0, 6, 0)", "organometallic_18e", "VE=18", lambda k, v: k == "ok" and "VE=18" in v and "d6" in v),
+        ("ve_count_ext", "ve_count_ext(8, 0, 0, 5, 0, 0, 0, 0)", "organometallic_18e_ext", "VE=18", lambda k, v: k == "ok" and "VE=18" in v and "d8" in v),
+        ("cfse_oct", "cfse_oct(6, high_spin)", "crystal_field_theory", "-4 Dq", lambda k, v: k == "ok" and "-4 Dq" in v and "unpaired=4" in v),
+        ("huckel", "huckel(cyclic, 6)", "huckel_aromaticity", "8.0000 beta", lambda k, v: k == "ok" and "8.0000 beta" in v and "aromatic" in v),
+        ("secular2", "secular2(0, -1, 0)", "quantum_chemistry_secular", "[-1, 1]", lambda k, v: k == "ok" and v == "[-1, 1]"),
+        ("vsepr", "vsepr(4, 0)", "molecular_geometry_vsepr", "tetrahedral", lambda k, v: k == "ok" and "tetrahedral" in v),
+        ("wh_cyclo", "wh_cyclo(4, 2, thermal)", "pericyclic_woodward_hoffmann", "allowed_supra_supra", lambda k, v: k == "ok" and v == "allowed_supra_supra"),
+        ("wh_electro", "wh_electro(4, thermal)", "pericyclic_electrocyclic", "conrotatory", lambda k, v: k == "ok" and v == "conrotatory"),
+        ("eyring", "eyring(300, 80)", "transition_state_eyring", "0.073618", lambda k, v: k == "ok" and abs(float(_parse_float_list(v)[0]) - 0.07361785) < 1e-4),
+        ("eyring", "eyring(80, 300)", "transition_state_eyring_low_t", "2.217e-184", lambda k, v: k == "ok" and float(_parse_float_list(v)[0]) < 1e-100),
+    ]
+    for idx, (tool, cmd, regime, anchor_v, chk) in enumerate(extra_chem):
+        raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
+        kind, body = _strip_r(raw)
+        ok = False
+        try:
+            ok = chk(kind, body)
+        except Exception:
+            ok = False
+        eps.append(
+            _make_ep(
+                f"chem_extra_{tool}_{idx:03d}",
+                "chemistry",
+                tool,
+                MutationClass.CHEMISTRY_METAMORPHIC,
+                {},
+                "chemical_law_check",
+                {"cmd": cmd},
+                True,
+                [OracleVote("chemistry_law", "valid", f"ref={anchor_v}")],
+                SutOutcome("accept" if ok else "reject", raw, "" if ok else "CHEM_LAW_MISMATCH", ms),
+                f"regime={regime}",
+                proof_strategy="exact_chemical_law",
+                physical_regime=regime,
+                reference_anchor={"oracle": "chemistry_law", "value": anchor_v},
+                tir_verbs_exercised=[tool],
+            )
+        )
     return eps
 
 
@@ -871,6 +1343,7 @@ def generate_all_episodes(seed: int = 2026, scale: str = "medium") -> list[Scien
     episodes: list[ScientificEpisode] = []
     episodes.extend(gen_math_equiv_episodes(rng, scale, seed))
     episodes.extend(gen_math_calculus_series_episodes(rng, scale))
+    episodes.extend(gen_math_broad_tir_episodes(rng, scale))
     episodes.extend(gen_tcb_and_lean_episodes(rng, scale))
     episodes.extend(gen_physics_metamorphic_episodes(rng, scale))
     episodes.extend(gen_chemistry_metamorphic_episodes(rng, scale))

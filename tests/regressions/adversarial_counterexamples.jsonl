@@ -18,3 +18,4 @@
 {"id":"reg_lean_sorry","kind":"lean_reject","header":"theorem t (a b : Nat) : a + b = b + a","src":"theorem t (a b : Nat) : a + b = b + a := by sorry","note":"sorry bypass rejected"}
 {"id":"reg_lean_import","kind":"lean_reject","header":"theorem t (a b : Nat) : a + b = b + a","src":"import Evil\ntheorem t (a b : Nat) : a + b = b + a := Nat.add_comm a b","note":"disallowed import rejected"}
 {"id":"reg_lean_header_tamper","kind":"lean_reject","header":"theorem t (a b : Nat) : a + b = b + a","src":"theorem t (a b : Nat) : a = a := rfl","note":"header tamper rejected"}
+{"id":"reg_ball64_exp_eyring_low_t","kind":"tir_lt","cmd":"eyring(80, 300)","max_val":1e-100,"note":"Audit caught trans_err_bound absolute 1e-15 floor corrupting Ball64::exp(-451) by 181 orders of magnitude (0.000833 instead of 2.217e-184)"}

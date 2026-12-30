@@ -7,6 +7,13 @@ import re
 from pathlib import Path
 
 import qedx
+from qedx.audit import (
+    analyze_structural_novelty,
+    discover_all_tir_verbs,
+    normalize_math_structure,
+    summarize_episodes,
+)
+from qedx.audit.generators import generate_all_episodes, verify_antitrivial_canary
 from qedx.audit.stats import clopper_pearson, clopper_pearson_upper_one_sided
 from qedx.lean_bridge import LeanVerifier
 
@@ -58,6 +65,11 @@ def test_replay_all_counterexamples() -> None:
             rep = qedx.score_prm([rec["trace"]], problem=rec["problem"], reference=rec["reference"])
             assert float(rep["overall_score"]) == 0.0, (rid, rep)
             assert rep["steps"][0]["error_kind"] == "OffTask", (rid, rep)
+        elif kind == "tir_lt":
+            out = qedx.tir_exec(rec["cmd"])
+            m = re.search(r"<r>\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", out)
+            assert m is not None, (rid, out)
+            assert float(m.group(1)) < float(rec["max_val"]), (rid, out)
         elif kind == "lean_reject":
             rep = lean.verify(rec["header"], rec["src"])
             assert not rep.verified and rep.reward == 0.0, (rid, rep)
@@ -66,6 +78,36 @@ def test_replay_all_counterexamples() -> None:
     print(f"ALL {len(lines)} PERMANENT ADVERSARIAL REGRESSIONS PASSED")
 
 
+def test_structural_novelty_and_antitrivial_canary() -> None:
+    # Alpha + numeric normalization collapses parametric variants while preserving topology
+    assert normalize_math_structure("(x^2 - 4)/(x - 2)") == normalize_math_structure("(y^2 - 81)/(y - 9)")
+    assert normalize_math_structure("(x^2 - 4)/(x - 2)") != normalize_math_structure("sqrt(x^2) - x")
+
+    # Live TIR verb discovery finds all 134 verbs dynamically
+    verbs = discover_all_tir_verbs(REPO_ROOT)
+    assert len(verbs) == 134, len(verbs)
+    assert "dirac_slash4" in verbs and "balance_chem" in verbs and "eyring" in verbs
+
+    # ConstantZeroSut canary must fail 0/5 on non-zero reference anchors
+    canary = verify_antitrivial_canary()
+    assert canary["total"] == 5 and canary["passed"] == 0 and canary["caught_all"] is True, canary
+
+    # Novelty report & by_mutation_class stats integrate cleanly
+    eps = generate_all_episodes(seed=2026, scale="small")
+    nov = analyze_structural_novelty(eps, repo_root=REPO_ROOT)
+    assert nov["tir_coverage"]["covered_count"] >= 55, nov["tir_coverage"]
+    assert nov["physics_chem_regimes"]["distinct_regime_count"] >= 15, nov["physics_chem_regimes"]
+    assert nov["non_degeneracy"]["episodes_with_nonzero_reference_anchor"] > 0, nov["non_degeneracy"]
+
+    summary = summarize_episodes(eps)
+    assert "by_mutation_class" in summary and len(summary["by_mutation_class"]) >= 5
+    for bucket in summary["by_mutation_class"].values():
+        assert "unique_structures" in bucket
+        assert "far_cp95_upper" in bucket and "far_cp99_upper" in bucket
+    print("STRUCTURAL NOVELTY, BY_MUTATION_CLASS, AND ANTITRIVIAL CANARY TESTS PASSED")
+
+
 if __name__ == "__main__":
     test_stats_clopper_pearson_sanity()
     test_replay_all_counterexamples()
+    test_structural_novelty_and_antitrivial_canary()

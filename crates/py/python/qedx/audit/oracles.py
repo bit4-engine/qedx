@@ -342,7 +342,7 @@ def _sympy_parse(expr_s: str, real_syms: bool = True) -> Any:
         "abs": sp.Abs,
         "exp": sp.exp,
     }
-    for name in ("x", "y", "z", "t", "u", "v", "r", "theta", "phi", "n"):
+    for name in ("x", "y", "z", "t", "u", "v", "r", "theta", "phi", "n", "s", "p", "q", "dq", "ddq"):
         local[name] = sp.Symbol(name, real=real_syms)
     return sp_parse_expr(
         s,

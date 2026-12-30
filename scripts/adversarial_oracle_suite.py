@@ -6,9 +6,17 @@ import argparse
 import json
 from pathlib import Path
 
-from qedx.audit import VerdictKind, format_scorecard_markdown, summarize_episodes
-from qedx.audit.generators import generate_all_episodes
+from qedx.audit import (
+    VerdictKind,
+    analyze_structural_novelty,
+    format_novelty_markdown,
+    format_scorecard_markdown,
+    summarize_episodes,
+)
+from qedx.audit.generators import generate_all_episodes, verify_antitrivial_canary
 from qedx.audit.oracles import available_oracles
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
@@ -30,13 +38,24 @@ def main() -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Exit non-zero if any FALSE_ACCEPT is observed",
+        help="Exit non-zero if any FALSE_ACCEPT is observed or anti-trivial canary fails",
     )
     args = parser.parse_args()
 
     print("Available independent oracles:", available_oracles())
     episodes = generate_all_episodes(seed=args.seed, scale=args.scale)
+    novelty = analyze_structural_novelty(episodes, repo_root=REPO_ROOT)
+    canary = verify_antitrivial_canary()
     summary = summarize_episodes(episodes)
+
+    print()
+    print(format_novelty_markdown(novelty))
+    print()
+    print(
+        f"### Anti-Trivial Canary (`{canary['canary_name']}`): "
+        f"{canary['passed']}/{canary['total']} passed "
+        f"({'CAUGHT ALL' if canary['caught_all'] else 'FAILED TO CATCH!'})"
+    )
     print()
     print(format_scorecard_markdown(summary))
     print()
@@ -69,6 +88,8 @@ def main() -> int:
                 "seed": args.seed,
                 "scale": args.scale,
                 "oracles": available_oracles(),
+                "novelty": novelty,
+                "antitrivial_canary": canary,
                 "summary": summary,
                 "episodes": [ep.to_dict() for ep in episodes],
             },
@@ -92,7 +113,7 @@ def main() -> int:
             print(f"Appended {len(failures)} failures to {args.record_regressions}")
 
     fa = summary["overall"]["false_accept"]
-    if args.strict and fa > 0:
+    if args.strict and (fa > 0 or not canary["caught_all"]):
         return 1
     return 0
 
