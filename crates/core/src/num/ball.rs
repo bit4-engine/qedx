@@ -6,7 +6,10 @@ use core::fmt;
 use crate::ast::{ConstKind, ExprArena, ExprId, ExprNode, UnaryOp};
 use crate::budget::Budget;
 use crate::error::{QedxError, QedxResult};
-use crate::float_math::{atan_f64, cos_f64, exp_f64, ln_f64, log10_f64, sin_f64, sqrt_f64, tan_f64};
+use crate::float_math::{
+    EXP_MAX_F64, EXP_MIN_UNDERFLOW_F64, atan_f64, cos_f64, exp_f64, ln_f64, log10_f64, sin_f64,
+    sqrt_f64, tan_f64,
+};
 use crate::num::ExactRat;
 
 /// Rigorous `#![no_std]` IEEE-754 interval ball `mid ± rad` (`rad >= 0`) with
@@ -35,11 +38,14 @@ fn next_down(x: f64) -> f64 {
     -next_up(-x)
 }
 
+/// True IEEE-754 binary64 subnormal floor (~3.95e-323 = 8 * 2^-1074).
+const SUBNORMAL_FLOOR: f64 = 8.0 * f64::from_bits(1);
+
 #[inline]
 fn round_err_bound(val: f64) -> f64 {
     let mag = val.abs();
-    // 8 ULPs safety margin around IEEE-754 arithmetic + subnormal floor
-    mag * 1.8e-15 + 1e-300
+    // 8 ULPs safety margin around IEEE-754 arithmetic + true binary64 subnormal floor
+    mag * 1.8e-15 + SUBNORMAL_FLOOR
 }
 
 #[inline]
@@ -52,8 +58,8 @@ fn trans_err_bound(val: f64) -> f64 {
 #[inline]
 fn trans_rel_err_bound(val: f64) -> f64 {
     let mag = val.abs();
-    // Strictly relative bound + subnormal floor for non-cancelling exp/sqrt
-    mag * 1e-12 + 1e-300
+    // Strictly relative bound + true binary64 subnormal floor for non-cancelling exp/sqrt
+    mag * 1e-12 + SUBNORMAL_FLOOR
 }
 
 impl Ball64 {
@@ -99,12 +105,20 @@ impl Ball64 {
 
     #[inline]
     pub fn lo(self) -> f64 {
-        next_down(self.mid - self.rad)
+        if self.rad == 0.0 {
+            self.mid
+        } else {
+            next_down(self.mid - self.rad)
+        }
     }
 
     #[inline]
     pub fn hi(self) -> f64 {
-        next_up(self.mid + self.rad)
+        if self.rad == 0.0 {
+            self.mid
+        } else {
+            next_up(self.mid + self.rad)
+        }
     }
 
     pub fn contains(self, x: f64) -> bool {
@@ -228,12 +242,25 @@ impl Ball64 {
     pub fn exp(self) -> QedxResult<Self> {
         let lo = self.lo();
         let hi = self.hi();
-        let elo = exp_f64(lo).ok_or(QedxError::DomainError("Ball64::exp overflow"))?;
+        if hi > EXP_MAX_F64 {
+            return Err(QedxError::DomainError("Ball64::exp overflow"));
+        }
+        if hi < EXP_MIN_UNDERFLOW_F64 {
+            // Strictly positive true value lies inside (0, f64::from_bits(1)]
+            return Self::from_interval(0.0, f64::from_bits(1));
+        }
+        let pad_lo = if lo < EXP_MIN_UNDERFLOW_F64 {
+            0.0
+        } else {
+            let elo = exp_f64(lo).ok_or(QedxError::DomainError("Ball64::exp overflow"))?;
+            next_down((elo - trans_rel_err_bound(elo)).max(0.0))
+        };
         let ehi = exp_f64(hi).ok_or(QedxError::DomainError("Ball64::exp overflow"))?;
-        Self::from_interval(
-            next_down((elo - trans_rel_err_bound(elo)).max(0.0)),
-            next_up(ehi + trans_rel_err_bound(ehi)),
-        )
+        let pad_hi = next_up(ehi + trans_rel_err_bound(ehi));
+        if !pad_hi.is_finite() {
+            return Err(QedxError::DomainError("Ball64::exp overflow"));
+        }
+        Self::from_interval(pad_lo, pad_hi)
     }
 
     pub fn ln(self) -> QedxResult<Self> {
@@ -318,13 +345,21 @@ impl Ball64 {
     }
 
     pub fn format_pm(self) -> String {
-        format!("{:.12} +/- {:.3e}", self.mid, self.rad)
+        if self.mid != 0.0 && (self.mid.abs() < 1e-4 || self.mid.abs() >= 1e9) {
+            format!("{:.12e} +/- {:.3e}", self.mid, self.rad)
+        } else {
+            format!("{:.12} +/- {:.3e}", self.mid, self.rad)
+        }
     }
 }
 
 impl fmt::Display for Ball64 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:.12} +/- {:.3e}", self.mid, self.rad)
+        if self.mid != 0.0 && (self.mid.abs() < 1e-4 || self.mid.abs() >= 1e9) {
+            write!(f, "{:.12e} +/- {:.3e}", self.mid, self.rad)
+        } else {
+            write!(f, "{:.12} +/- {:.3e}", self.mid, self.rad)
+        }
     }
 }
 
@@ -471,5 +506,34 @@ mod tests {
         let res = x.ln().unwrap().exp().unwrap().sub(x).unwrap();
         assert!(res.contains_zero());
         assert!(res.rad < 1e-9);
+    }
+
+    #[test]
+    fn ball_sqrt_zero_and_tiny_normal() {
+        let z = Ball64::from_f64(0.0).unwrap().sqrt().unwrap();
+        assert!(z.contains(0.0));
+        assert!(z.rad <= 1e-320);
+
+        let t = Ball64::from_f64(1e-300).unwrap().sqrt().unwrap();
+        assert!(t.contains(1e-150));
+        assert!(t.rad / t.mid < 1e-10);
+    }
+
+    #[test]
+    fn ball_exp_full_binary64_range() {
+        let em700 = Ball64::from_f64(-700.0).unwrap().exp().unwrap();
+        assert!(em700.mid > 9.8e-305 && em700.mid < 9.9e-305);
+        assert!(em700.rad / em700.mid < 1e-10, "ratio={}", em700.rad / em700.mid);
+
+        let em740 = Ball64::from_f64(-740.0).unwrap().exp().unwrap();
+        assert!(em740.hi() > 0.0 && em740.lo() >= 0.0);
+
+        let em800 = Ball64::from_f64(-800.0).unwrap().exp().unwrap();
+        assert!(em800.lo() <= 0.0 && em800.lo() >= -1e-322, "lo={}", em800.lo());
+        assert!(em800.hi() >= f64::from_bits(1) && em800.hi() <= 1e-322, "hi={}", em800.hi());
+
+        let e709 = Ball64::from_f64(709.0).unwrap().exp().unwrap();
+        assert!(e709.mid > 8.21e307 && e709.mid < 8.23e307);
+        assert!(Ball64::from_f64(710.0).unwrap().exp().is_err());
     }
 }

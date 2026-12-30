@@ -19,3 +19,9 @@
 {"id":"reg_lean_import","kind":"lean_reject","header":"theorem t (a b : Nat) : a + b = b + a","src":"import Evil\ntheorem t (a b : Nat) : a + b = b + a := Nat.add_comm a b","note":"disallowed import rejected"}
 {"id":"reg_lean_header_tamper","kind":"lean_reject","header":"theorem t (a b : Nat) : a + b = b + a","src":"theorem t (a b : Nat) : a = a := rfl","note":"header tamper rejected"}
 {"id":"reg_ball64_exp_eyring_low_t","kind":"tir_lt","cmd":"eyring(80, 300)","max_val":1e-100,"note":"Audit caught trans_err_bound absolute 1e-15 floor corrupting Ball64::exp(-451) by 181 orders of magnitude (0.000833 instead of 2.217e-184)"}
+{"id":"reg_ball64_sqrt_zero","kind":"ball_enclose","expr":"sqrt(0)","expected":0.0,"max_rad":1e-320,"note":"Point-ball lo/hi fix so Ball64::from_f64(0).sqrt() does not fail with negative interval"}
+{"id":"reg_ball64_sqrt_1e_300","kind":"ball_enclose","expr":"sqrt(10^(-300))","expected":1e-150,"max_rel_rad":1e-9,"note":"mpmath-100d caught sqrt_f64 returning 8.88e-16 instead of 1e-150"}
+{"id":"reg_ball64_exp_neg700","kind":"ball_enclose","expr":"exp(-700)","expected":9.85967654375977e-305,"max_rel_rad":1e-10,"note":"Full binary64 exp_f64 + true subnormal floor"}
+{"id":"reg_ball64_exp_neg800","kind":"ball_enclose","expr":"exp(-800)","expected":0.0,"max_rad":1e-322,"note":"Underflow below 2^-1074 encloses [0, 5e-324] instead of crashing"}
+{"id":"reg_smiles_pentavalent_c","kind":"tir_err","cmd":"smiles(C(C)(C)(C)(C)C)","note":"Reject pentavalent carbon in parse_smiles_formula"}
+{"id":"reg_cip_pentavalent_c","kind":"tir_err","cmd":"cip_stereo(C(C)(C)(C)(C)C)","note":"Reject pentavalent carbon in MolGraph::from_smiles"}

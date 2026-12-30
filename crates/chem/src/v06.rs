@@ -433,6 +433,7 @@ pub fn parse_smiles_formula(smiles: &str, budget: &mut Budget) -> Result<SmilesA
     let mut counts: BTreeMap<u8, u32> = BTreeMap::new();
     let mut total_charge = 0i32;
     for a in &atoms {
+        check_atom_valence(a.z, a.charge, a.bond_half_sum, a.explicit_h, a.bracketed)?;
         *counts.entry(a.z).or_insert(0) += 1;
         let h_cnt = implicit_h_for_atom(a.z, a.aromatic, a.bond_half_sum, a.bracketed, a.explicit_h);
         if h_cnt > 0 {
@@ -584,4 +585,62 @@ fn element_by_symbol_ascii(pair: &[u8]) -> bool {
     core::str::from_utf8(pair)
         .ok()
         .is_some_and(|s| crate::periodic::element_by_symbol(s).is_some())
+}
+
+/// Reject chemically impossible hypervalent atoms (e.g., pentavalent C, trivalent neutral O,
+/// divalent neutral F, divalent H). Bond sum is in half-bond units (single=2, aromatic=3,
+/// double=4, triple=6).
+pub(crate) fn check_atom_valence(
+    z: u8,
+    charge: i32,
+    bond_half_sum: u32,
+    explicit_h: Option<u32>,
+    bracketed: bool,
+) -> Result<(), ChemError> {
+    let total_half = bond_half_sum.saturating_add(2 * explicit_h.unwrap_or(0));
+    let max_half: Option<u32> = match z {
+        1 => Some(2),
+        5 => Some(if charge == 0 && !bracketed { 6 } else { 8 }),
+        6 => Some(8),
+        7 => Some(if charge > 0 {
+            8
+        } else if charge < 0 {
+            6
+        } else {
+            10
+        }),
+        8 => Some(if charge > 0 { 6 } else { 4 }),
+        9 => Some(2),
+        14 => Some(8),
+        15 => Some(10),
+        16 => Some(12),
+        17 | 35 | 53 if charge == 0 && !bracketed => Some(2),
+        _ => None,
+    };
+    if let Some(limit) = max_half
+        && total_half > limit
+    {
+        return Err(ChemError::InvalidStoichiometry(
+            "impossible atomic valence (bond order exceeds physical limit)",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod valence_tests {
+    use super::*;
+
+    #[test]
+    fn smiles_formula_rejects_impossible_hypervalence() {
+        let mut budget = Budget::default_native();
+        assert!(parse_smiles_formula("C(C)(C)(C)(C)C", &mut budget).is_err());
+        assert!(parse_smiles_formula("C=O=C", &mut budget).is_err());
+        assert!(parse_smiles_formula("CFC", &mut budget).is_err());
+        assert!(parse_smiles_formula("CCO", &mut budget).is_ok());
+        assert!(parse_smiles_formula("Cc1ccccc1", &mut budget).is_ok());
+        assert!(parse_smiles_formula("N[C@@H](C)C(=O)O", &mut budget).is_ok());
+        assert!(parse_smiles_formula("[NH4+]", &mut budget).is_ok());
+        assert!(parse_smiles_formula("O=S(=O)(O)O", &mut budget).is_ok());
+    }
 }

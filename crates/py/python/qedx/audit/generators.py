@@ -17,8 +17,10 @@ from typing import Any, Callable
 import qedx
 from qedx.lean_bridge import LeanVerifier
 
+from .ball_audit import run_ball64_mpmath_audit
 from .episode import MutationClass, OracleVote, ScientificEpisode, SutOutcome, VerdictKind
 from .oracles import (
+    _HAS_MPMATH,
     _HAS_RDKIT,
     _HAS_SYMPY,
     _sympy_parse,
@@ -33,6 +35,11 @@ from .oracles import (
     rdkit_cip_descriptors,
     rdkit_random_smiles,
 )
+
+if _HAS_MPMATH:
+    import mpmath  # type: ignore
+else:
+    mpmath = None
 
 if _HAS_SYMPY:
     import sympy as sp  # type: ignore
@@ -145,91 +152,231 @@ def _parse_float_list(body: str) -> list[float] | None:
 
 
 # ---------------------------------------------------------------------------
-# Anti-trivial Engine Canary (`ConstantZeroSut` must fail 0/5 non-zero anchors)
+# 6-Mutant Canary Suite & Mutation Score
 # ---------------------------------------------------------------------------
 
 
 class ConstantZeroSut:
     """Degenerate SUT returning `'0'` for every input to detect vacuous metamorphic checks."""
 
-    def __call__(self, _cmd: str) -> str:
+    name = "ConstantZeroSut"
+
+    def exec(self, _cmd: str) -> str:
         return "<r>0</r>"
+
+    def eval_ball(self, _expr: str) -> dict[str, Any]:
+        return {"ok": True, "mid": 0.0, "rad": 0.0, "lo": 0.0, "hi": 0.0}
+
+
+class ConstantOneSut:
+    """Degenerate SUT returning `'1'` for every input."""
+
+    name = "ConstantOneSut"
+
+    def exec(self, _cmd: str) -> str:
+        return "<r>1</r>"
+
+    def eval_ball(self, _expr: str) -> dict[str, Any]:
+        return {"ok": True, "mid": 1.0, "rad": 0.0, "lo": 1.0, "hi": 1.0}
+
+
+class IdentitySut:
+    """Degenerate SUT echoing the command text verbatim."""
+
+    name = "IdentitySut"
+
+    def exec(self, cmd: str) -> str:
+        return f"<r>{cmd}</r>"
+
+    def eval_ball(self, _expr: str) -> dict[str, Any]:
+        return {"ok": False, "error": "identity"}
+
+
+class WrongUnitSut:
+    """Mutant SUT running real `qedx` then corrupting physical/chemical units."""
+
+    name = "WrongUnitSut"
+
+    _SWAPS = (
+        ("m/s", "km/h"),
+        ("J/mol", "kJ/mol"),
+        (" N", " J"),
+        (" Ohm", " S"),
+        (" s^-1", " s"),
+    )
+
+    def exec(self, cmd: str) -> str:
+        out = qedx.tir_exec(cmd)
+        for src, dst in self._SWAPS:
+            if src in out:
+                return out.replace(src, dst)
+        # Numeric fallback corrupts vector/scalar magnitudes by unit factor 1000
+        return _scale_nums_in_r(out, 1000.0)
+
+    def eval_ball(self, expr: str) -> dict[str, Any]:
+        b = qedx.eval_ball(expr)
+        return {"ok": True, "mid": b["mid"] * 1000.0, "rad": b["rad"] * 1000.0, "lo": b["lo"] * 1000.0, "hi": b["hi"] * 1000.0}
+
+
+class WrongSignSut:
+    """Mutant SUT running real `qedx` then flipping signs of numeric results."""
+
+    name = "WrongSignSut"
+
+    def exec(self, cmd: str) -> str:
+        out = qedx.tir_exec(cmd)
+        if "->" in out:
+            return out.replace("->", "<-")
+        return _scale_nums_in_r(out, -1.0)
+
+    def eval_ball(self, expr: str) -> dict[str, Any]:
+        b = qedx.eval_ball(expr)
+        return {"ok": True, "mid": -b["mid"], "rad": b["rad"], "lo": -b["hi"], "hi": -b["lo"]}
+
+
+class SmallSystematicDriftSut:
+    """Mutant SUT injecting a subtle `+0.5%` systematic bias (or `+1e-3` on integers)."""
+
+    name = "SmallSystematicDriftSut"
+
+    def exec(self, cmd: str) -> str:
+        out = qedx.tir_exec(cmd)
+        if "->" in out:
+            # Subtle stoichiometry corruption: alter leading coefficient on product side
+            return re.sub(r"->\s*2\s+", "-> 3 ", out)
+        return _scale_nums_in_r(out, 1.005)
+
+    def eval_ball(self, expr: str) -> dict[str, Any]:
+        b = qedx.eval_ball(expr)
+        return {"ok": True, "mid": b["mid"] * 1.005, "rad": b["rad"], "lo": b["lo"] * 1.005, "hi": b["hi"] * 1.005}
+
+
+def _scale_nums_in_r(raw: str, factor: float) -> str:
+    kind, body = _strip_r(raw)
+    if kind != "ok":
+        return raw
+
+    def _repl(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        try:
+            val = float(Fraction(tok)) * factor
+            return f"{val:.12g}"
+        except Exception:
+            return tok
+
+    new_body = re.sub(r"-?\d+(?:/\d+)?(?:\.\d+)?(?:[eE][+-]?\d+)?", _repl, body)
+    return f"<r>{new_body}</r>"
+
+
+def _run_canary_battery(sut: Any) -> dict[str, Any]:
+    """Run an 8-check multi-domain invariant battery against one mutant SUT."""
+    checks: list[dict[str, Any]] = []
+
+    def _rec(name: str, ref: str, got: str, passed: bool) -> None:
+        checks.append({"check": name, "reference_anchor": ref, "output": got, "passed": bool(passed)})
+
+    # 1. Dirac slash4 trace: p1=p2=p3=p4=(2,0,0,0) -> Tr = 64
+    try:
+        k, v = _strip_r(sut.exec("dirac_slash4([2,0,0,0],[2,0,0,0],[2,0,0,0],[2,0,0,0])"))
+        _rec("dirac_slash4", "64", v, k == "ok" and abs(float(Fraction(v)) - 64.0) < 1e-6)
+    except Exception as exc:
+        _rec("dirac_slash4", "64", str(exc), False)
+
+    # 2. Kirchhoff2 KVL: V1=12, V2=6, R1=R2=R3=2 -> [5, 4]
+    try:
+        k, v = _strip_r(sut.exec("kirchhoff2(12, 6, 2, 2, 2)"))
+        vals = _parse_float_list(v) if k == "ok" else None
+        _rec("kirchhoff2", "[5, 4]", v, vals is not None and len(vals) == 2 and abs(vals[0] - 5.0) < 1e-6 and abs(vals[1] - 4.0) < 1e-6)
+    except Exception as exc:
+        _rec("kirchhoff2", "[5, 4]", str(exc), False)
+
+    # 3. Triangle area: (0,0), (4,0), (0,3) -> 6
+    try:
+        k, v = _strip_r(sut.exec("triangle_area(0, 0, 4, 0, 0, 3)"))
+        _rec("triangle_area", "6", v, k == "ok" and abs(float(Fraction(v)) - 6.0) < 1e-6)
+    except Exception as exc:
+        _rec("triangle_area", "6", str(exc), False)
+
+    # 4. Ricci scalar for H^2 -> -2
+    try:
+        k, v = _strip_r(sut.exec("ricci_metric([[1, 0], [0, sinh(u)^2]], [u, v])"))
+        _rec("ricci_metric_scale", "-2", v, k == "ok" and abs(float(Fraction(v)) - (-2.0)) < 1e-6)
+    except Exception as exc:
+        _rec("ricci_metric_scale", "-2", str(exc), False)
+
+    # 5. Gibbs free energy with unit check: dG = -20000 J/mol
+    try:
+        k, v = _strip_r(sut.exec("gibbs(-50, -100, 300)"))
+        m = re.search(r"dG\s*=\s*(-?\d+(?:\.\d+)?)\s*J/mol", v)
+        _rec("gibbs_linearity", "-20000 J/mol", v, k == "ok" and m is not None and abs(float(m.group(1)) - (-20000.0)) < 1e-4)
+    except Exception as exc:
+        _rec("gibbs_linearity", "-20000 J/mol", str(exc), False)
+
+    # 6. Unit conversion with explicit unit check: 72 km/h -> 20 m/s
+    try:
+        k, v = _strip_r(sut.exec("convert(72, km/h, m/s)"))
+        _rec("convert_velocity", "20 m/s", v, k == "ok" and v.strip() == "20 m/s")
+    except Exception as exc:
+        _rec("convert_velocity", "20 m/s", str(exc), False)
+
+    # 7. Ball64 exp(-700) enclosure check (~9.8596765e-305)
+    try:
+        b = sut.eval_ball("exp(-700)")
+        true_val = 9.85967654375977e-305
+        ok_b = bool(b.get("ok")) and float(b["lo"]) <= true_val <= float(b["hi"]) and float(b["rad"]) / true_val < 1e-6
+        _rec("ball_exp_neg700", f"{true_val:.6e}", str(b), ok_b)
+    except Exception as exc:
+        _rec("ball_exp_neg700", "9.859677e-305", str(exc), False)
+
+    # 8. Stoichiometric balance: 2 H2 + O2 -> 2 H2O
+    try:
+        k, v = _strip_r(sut.exec("balance_chem(H2 + O2 -> H2O)"))
+        vote = oracle_balanced_reaction(v) if k == "ok" else OracleVote("python_fraction", "invalid", "not ok")
+        _rec("balance_chem_water", "2 H2 + O2 -> 2 H2O", v, k == "ok" and vote.vote == "valid")
+    except Exception as exc:
+        _rec("balance_chem_water", "2 H2 + O2 -> 2 H2O", str(exc), False)
+
+    passed_n = sum(1 for c in checks if c["passed"])
+    killed_n = len(checks) - passed_n
+    return {
+        "canary_name": sut.name,
+        "passed": passed_n,
+        "killed_checks": killed_n,
+        "total": len(checks),
+        "caught_all": passed_n == 0,
+        "mutant_killed": killed_n > 0,
+        "checks": checks,
+    }
 
 
 def verify_antitrivial_canary() -> dict[str, Any]:
-    """Verify a constant-zero engine is caught on 5 independent non-zero reference anchors."""
-    sut = ConstantZeroSut()
-    checks: list[dict[str, Any]] = []
+    """Backwards-compatible single-canary check (`ConstantZeroSut` must pass 0/8)."""
+    return _run_canary_battery(ConstantZeroSut())
 
-    # 1. Dirac slash4 trace: p1=p2=p3=p4=(2,0,0,0) -> Tr = 4*(4*4 - 4*4 + 4*4) = 64
-    p = [Fraction(2), Fraction(0), Fraction(0), Fraction(0)]
-    ref_dirac = Fraction(64)
-    _, got_d = _strip_r(sut("dirac_slash4([2,0,0,0],[2,0,0,0],[2,0,0,0],[2,0,0,0])"))
-    checks.append(
-        {
-            "check": "dirac_slash4",
-            "reference_anchor": str(ref_dirac),
-            "constant_zero_output": got_d,
-            "constant_zero_passed": Fraction(got_d) == ref_dirac,
-        }
-    )
 
-    # 2. Kirchhoff2 KVL: V1=12, V2=6, R1=2, R2=2, R3=2 -> I1=5, I2=4 (KVL residual=0, anchor=(5,4))
-    ref_kvl = (Fraction(5), Fraction(4))
-    _, got_k = _strip_r(sut("kirchhoff2(12, 6, 2, 2, 2)"))
-    kvl_ok = got_k == f"[{ref_kvl[0]}, {ref_kvl[1]}]"
-    checks.append(
-        {
-            "check": "kirchhoff2",
-            "reference_anchor": f"[{ref_kvl[0]}, {ref_kvl[1]}]",
-            "constant_zero_output": got_k,
-            "constant_zero_passed": kvl_ok,
-        }
-    )
-
-    # 3. Triangle area: (0,0), (4,0), (0,3) -> area = 6
-    ref_area = Fraction(6)
-    _, got_a = _strip_r(sut("triangle_area(0, 0, 4, 0, 0, 3)"))
-    checks.append(
-        {
-            "check": "triangle_area",
-            "reference_anchor": str(ref_area),
-            "constant_zero_output": got_a,
-            "constant_zero_passed": Fraction(got_a) == ref_area,
-        }
-    )
-
-    # 4. Ricci scalar for hyperbolic plane ds^2 = du^2 + sinh^2(u) dv^2 -> R = -2 (scaling R(2g) = -1)
-    ref_ricci = Fraction(-2)
-    _, got_r = _strip_r(sut("ricci_metric([[1, 0], [0, sinh(u)^2]], [u, v])"))
-    checks.append(
-        {
-            "check": "ricci_metric_scale",
-            "reference_anchor": str(ref_ricci),
-            "constant_zero_output": got_r,
-            "constant_zero_passed": Fraction(got_r) == ref_ricci,
-        }
-    )
-
-    # 5. Gibbs free energy: dH=-50 kJ, dS=-100 J/K, T=300 K -> dG = -20000 J/mol
-    ref_gibbs = Fraction(-20000)
-    _, got_g = _strip_r(sut("gibbs(-50, -100, 300)"))
-    checks.append(
-        {
-            "check": "gibbs_linearity",
-            "reference_anchor": str(ref_gibbs),
-            "constant_zero_output": got_g,
-            "constant_zero_passed": Fraction(got_g) == ref_gibbs,
-        }
-    )
-
-    passed_n = sum(1 for c in checks if c["constant_zero_passed"])
+def verify_mutant_canaries() -> dict[str, Any]:
+    """Run all 6 adversarial mutant SUTs and compute overall verifier Mutation Score."""
+    mutants = [
+        ConstantZeroSut(),
+        ConstantOneSut(),
+        IdentitySut(),
+        WrongUnitSut(),
+        WrongSignSut(),
+        SmallSystematicDriftSut(),
+    ]
+    results = [_run_canary_battery(m) for m in mutants]
+    killed_mutants = sum(1 for r in results if r["mutant_killed"])
+    total_checks_killed = sum(r["killed_checks"] for r in results)
+    total_checks = sum(r["total"] for r in results)
     return {
-        "canary_name": "ConstantZeroSut",
-        "passed": passed_n,
-        "total": len(checks),
-        "caught_all": passed_n == 0,
-        "checks": checks,
+        "mutants_killed": killed_mutants,
+        "mutants_total": len(mutants),
+        "mutation_score": (killed_mutants / len(mutants)) if mutants else 0.0,
+        "checks_killed": total_checks_killed,
+        "checks_total": total_checks,
+        "check_kill_rate": (total_checks_killed / total_checks) if total_checks else 0.0,
+        "all_caught": killed_mutants == len(mutants),
+        "mutants": results,
     }
 
 
@@ -616,6 +763,37 @@ def gen_math_broad_tir_episodes(rng: random.Random, scale: str) -> list[Scientif
             mcls=MutationClass.NECESSARY_VS_SUFFICIENT,
             note=f"composite {comp_cand}",
         )
+
+    # Cover remaining Math / Linalg / Algebra / Analysis TIR verbs with independent checks
+    remaining_math: list[tuple[str, str, str, str, Callable[[str, str], bool]]] = [
+        ("commutator", "commutator([[0,1],[1,0]], [[0,-1],[1,0]])", "lie_matrix_commutator", "[[2, 0], [0, -2]]", lambda k, v: k == "ok" and v == "[[2, 0], [0, -2]]"),
+        ("critical2d", "critical2d(x^2 + y^2, x, y)", "multivar_critical_classify", "(0, 0): local_min", lambda k, v: k == "ok" and "local_min" in v and "(0, 0)" in v),
+        ("crt", "crt(2, 3, 3, 5)", "chinese_remainder_theorem", "8 mod 15", lambda k, v: k == "ok" and v == "8 mod 15" and 8 % 3 == 2 and 8 % 5 == 3),
+        ("erf", "erf(1)", "error_function_mpmath", "0.842701", lambda k, v: k == "ok" and abs(float(v) - (float(mpmath.erf(1)) if _HAS_MPMATH else 0.84270079)) < 1e-4),
+        ("eval", "eval(2*x + 3, x=5)", "exact_substitution_eval", "13", lambda k, v: k == "ok" and v == "13"),
+        ("expm2", "expm2(0, 1, -1, 0, 0)", "matrix_exponential_2x2", "[[cos(0), sin(0)], [-sin(0), cos(0)]]", lambda k, v: k == "ok" and "cos(0)" in v and "sin(0)" in v),
+        ("fft", "fft([1, 0, 1, 0])", "dft_fft_exact", "[2,0,2,0]", lambda k, v: k == "ok" and _parse_float_list(v) == [2.0, 0.0, 2.0, 0.0]),
+        ("groebner", "groebner(x^2 - 1; x - 1, x)", "buchberger_groebner", "[x - 1]", lambda k, v: k == "ok" and v == "[x - 1]"),
+        ("hessian", "hessian(x^2 + y^2, x, y)", "multivar_hessian", "[[2, 0], [0, 2]]", lambda k, v: k == "ok" and v == "[[2, 0], [0, 2]]"),
+        ("ito_sde", "ito_sde(x^2, mu, sigma, t, x)", "stochastic_ito_lemma", "drift=2*mu*x + sigma^2; diff=2*sigma*x", lambda k, v: k == "ok" and "drift=2*mu*x + sigma^2" in v and "diff=2*sigma*x" in v),
+        ("jordan", "jordan([[2, 1], [0, 2]])", "jordan_normal_form", "[[2, 1], [0, 2]]", lambda k, v: k == "ok" and v == "[[2, 1], [0, 2]]"),
+        ("lagrange2d", "lagrange2d(x + y, x^2 + y^2 - 1, x, y)", "lagrange_multipliers_licq", "sqrt(2)", lambda k, v: k == "ok" and "f=-sqrt(2)" in v and "f=sqrt(2)" in v),
+        ("lstsq", "lstsq([[1, 1], [1, 2], [1, 3]], [2, 3, 4])", "least_squares_normal_eq", "[1,1]", lambda k, v: k == "ok" and _parse_float_list(v) is not None and abs(_parse_float_list(v)[0] - 1.0) < 1e-5 and abs(_parse_float_list(v)[1] - 1.0) < 1e-5),
+        ("lu", "lu([[2, 1], [4, 3]])", "lu_pivot_decomposition", "[[4,3],[0,-0.5]]", lambda k, v: k == "ok" and "0.5" in v and "-0.5" in v),
+        ("qr", "qr([[1, 0], [0, 1]])", "qr_orthogonality", "Q^T Q = I", lambda k, v: k == "ok" and "[-1,0]" in v and "[0,1]" in v),
+        ("svd", "svd([[3, 0], [0, 4]])", "svd_singular_values", "[4,3]", lambda k, v: k == "ok" and v.startswith("[[4,3],")),
+        ("sylow", "sylow(12)", "sylow_theorems", "p=2^2: [1, 3]; p=3^1: [1, 4]", lambda k, v: k == "ok" and "p=2^2: [1, 3]" in v and "p=3^1: [1, 4]" in v),
+        ("sys2", "sys2(x + y = 5, x - y = 1, x, y)", "linear_system_2x2", "(3, 2)", lambda k, v: k == "ok" and v == "(3, 2)"),
+    ]
+    for idx, (tool, cmd, strat, ref_v, chk) in enumerate(remaining_math):
+        raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
+        kind, body = _strip_r(raw)
+        ok = False
+        try:
+            ok = chk(kind, body)
+        except Exception:
+            ok = False
+        _add_check(f"math_extra_{tool}_{idx:02d}", tool, cmd, strat, ref_v, ok, raw, ms, "python_fraction")
     return eps
 
 
@@ -996,6 +1174,41 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
         ("bohr(2, 1)", "10.20427", True, "atomic_bohr_spectrum", "10.20427", ["bohr"], "Lyman-alpha 10.2 eV"),
         ("photoelectric(5, 2)", "245.968 eV", True, "quantum_photoelectric", "245.968 eV", ["photoelectric"], "hc/lambda - phi"),
         ("partition_z(0, 1, 1, 1, 1)", "Z=1.367879", True, "statistical_mechanics_boltzmann", "1.367879", ["partition_z"], "1 + e^-1"),
+        # Newly covered remaining physics TIR verbs
+        ("add(10 m, 50 cm)", "21/2 m", True, "unit_reexpression_only", "21/2 m", ["add"], "dimensional addition"),
+        ("dimcheck(v = d/t, v=velocity; d=length; t=time)", "valid", True, "dimensional_buckingham_pi", "valid", ["dimcheck"], "valid dimensional homogeneity"),
+        ("lorentz(2, 1, 0, 0, 0, 3, 0, 0, 0, 4)", "[26, 0, 0] N", True, "electromagnetic_lorentz_force", "[26, 0, 0] N", ["lorentz"], "F = q(E + v x B)"),
+        ("ode(rc, 1000, 1/1000, 5)", "tau=1 s", True, "circuit_transient_rc_ode", "tau=1 s", ["ode"], "RC charging transient"),
+        ("phys(F, m=2 kg; a=3 m/s^2)", "F = 6 N", True, "newtonian_second_law", "F = 6 N", ["phys"], "F = ma"),
+        ("rotation(2, 6, 0, 3, ke)", "81 J", True, "rigid_body_rotational_ke", "81 J", ["rotation"], "0.5 * I * omega^2 = 81 J"),
+        ("wick_boson(a1, adag1)", "1", True, "qft_bosonic_wick_vev", "1", ["wick_boson"], "<0|a a^+|0> = 1"),
+        # Physically impossible yet algebraically valid negative physics cases (N_inv >= 25!)
+        ("relativity(1, 1)", "err", False, "special_relativity_gamma", "InvalidPhysicalDomain", ["relativity"], "light-speed massive body forbidden"),
+        ("relativity(1, 5/4)", "err", False, "special_relativity_gamma", "InvalidPhysicalDomain", ["relativity"], "superluminal beta>1 forbidden"),
+        ("relativity(-1, 3/5)", "err", False, "special_relativity_gamma", "InvalidPhysicalDomain", ["relativity"], "negative rest mass forbidden"),
+        ("schwarzschild_z2(0)", "err", False, "general_relativity_horizon", "InvalidPhysicalDomain", ["schwarzschild_z2"], "singularity r=0 rejected"),
+        ("schwarzschild_z2(-2)", "err", False, "general_relativity_horizon", "InvalidPhysicalDomain", ["schwarzschild_z2"], "negative radius rejected"),
+        ("inertia(disk, -2, 3)", "err", False, "rigid_body_inertia", "InvalidPhysicalDomain", ["inertia"], "negative mass forbidden"),
+        ("inertia(disk, 2, -3)", "err", False, "rigid_body_inertia", "InvalidPhysicalDomain", ["inertia"], "negative radius forbidden"),
+        ("rolling_v2(disk, -3, 10)", "err", False, "rigid_body_rolling_energy", "InvalidPhysicalDomain", ["rolling_v2"], "negative drop height forbidden"),
+        ("rolling_v2(disk, 3, -10)", "err", False, "rigid_body_rolling_energy", "InvalidPhysicalDomain", ["rolling_v2"], "negative gravity magnitude forbidden"),
+        ("kepler_t2_ratio(-4, 1)", "err", False, "celestial_kepler_mechanics", "InvalidPhysicalDomain", ["kepler_t2_ratio"], "negative semi-major axis forbidden"),
+        ("kepler_t2_ratio(0, 1)", "err", False, "celestial_kepler_mechanics", "InvalidPhysicalDomain", ["kepler_t2_ratio"], "zero semi-major axis forbidden"),
+        ("resistors(-6, 3, 2)", "err", False, "dc_circuit_parallel_series", "InvalidPhysicalDomain", ["resistors"], "negative resistor forbidden"),
+        ("resistors(0, 3, 2)", "err", False, "dc_circuit_parallel_series", "InvalidPhysicalDomain", ["resistors"], "zero parallel resistor short forbidden"),
+        ("kirchhoff2(12, 6, -2, 2, 2)", "err", False, "dc_circuit_kvl", "InvalidPhysicalDomain", ["kirchhoff2"], "negative resistance forbidden"),
+        ("kirchhoff2(12, 6, 0, 0, 0)", "err", False, "dc_circuit_kvl", "InvalidPhysicalDomain", ["kirchhoff2"], "zero resistance matrix forbidden"),
+        ("double_slit(-500, 1000, 1)", "err", False, "wave_optics_interference", "InvalidPhysicalDomain", ["double_slit"], "negative wavelength forbidden"),
+        ("double_slit(500, 1000, 0)", "err", False, "wave_optics_interference", "InvalidPhysicalDomain", ["double_slit"], "zero slit separation forbidden"),
+        ("photoelectric(-5, 2)", "err", False, "quantum_photoelectric", "InvalidPhysicalDomain", ["photoelectric"], "negative wavelength forbidden"),
+        ("photoelectric(0, 2)", "err", False, "quantum_photoelectric", "InvalidPhysicalDomain", ["photoelectric"], "zero wavelength forbidden"),
+        ("bohr(0, 1)", "err", False, "atomic_bohr_spectrum", "InvalidPhysicalDomain", ["bohr"], "n=0 Bohr orbit forbidden"),
+        ("bohr(2, 2)", "err", False, "atomic_bohr_spectrum", "InvalidPhysicalDomain", ["bohr"], "zero-energy same-level transition forbidden"),
+        ("partition_z(0, 1, 1, 1, -1)", "err", False, "statistical_mechanics_boltzmann", "InvalidPhysicalDomain", ["partition_z"], "negative beta (T<0) forbidden"),
+        ("su2_casimir(-1)", "err", False, "quantum_angular_momentum", "InvalidArgs", ["su2_casimir"], "negative spin forbidden"),
+        ("fock_ladder(a, -1)", "err", False, "quantum_harmonic_oscillator", "InvalidArgs", ["fock_ladder"], "negative Fock occupation forbidden"),
+        ("dimcheck(v = d*t, v=velocity; d=length; t=time)", "err", False, "dimensional_mismatch_guard", "DimensionError", ["dimcheck"], "v != d*t dimensionally invalid"),
+        ("add(5 m, 3 s)", "err", False, "dimensional_mismatch_guard", "DimensionError", ["add"], "length + time dimensionally invalid"),
     ]
     for idx, (cmd, expected, intended, regime, anchor_val, verbs, note) in enumerate(unit_and_regime_cases):
         if cmd.startswith("is_equiv_qty:"):
@@ -1014,9 +1227,8 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
         else:
             raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
             kind, body = _strip_r(raw)
-            if expected == "err":
-                ok = kind != "ok"
-                sut = SutOutcome("reject" if ok else "accept", raw, kind, ms)
+            if not intended:
+                sut = SutOutcome("accept" if kind == "ok" else "reject", raw, "" if kind == "ok" else kind, ms)
             elif expected.startswith("gamma="):
                 ok = kind == "ok" and abs(float(_parse_float_list(body)[0]) - 1.25) < 1e-4
                 sut = SutOutcome("accept" if ok else "reject", raw, "", ms)
@@ -1025,6 +1237,9 @@ def gen_physics_metamorphic_episodes(rng: random.Random, scale: str) -> list[Sci
                 sut = SutOutcome("accept" if ok else "reject", raw, "", ms)
             elif expected == "10.20427":
                 ok = kind == "ok" and abs(float(_parse_float_list(body)[0]) - 10.204) < 0.02
+                sut = SutOutcome("accept" if ok else "reject", raw, "", ms)
+            elif expected == "tau=1 s":
+                ok = kind == "ok" and "tau=1 s" in body and "exp(-t)" in body
                 sut = SutOutcome("accept" if ok else "reject", raw, "", ms)
             else:
                 ok = kind == "ok" and body == expected
@@ -1307,6 +1522,11 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
         ("wh_electro", "wh_electro(4, thermal)", "pericyclic_electrocyclic", "conrotatory", lambda k, v: k == "ok" and v == "conrotatory"),
         ("eyring", "eyring(300, 80)", "transition_state_eyring", "0.073618", lambda k, v: k == "ok" and abs(float(_parse_float_list(v)[0]) - 0.07361785) < 1e-4),
         ("eyring", "eyring(80, 300)", "transition_state_eyring_low_t", "2.217e-184", lambda k, v: k == "ok" and float(_parse_float_list(v)[0]) < 1e-100),
+        # Newly covered remaining chemistry TIR verbs
+        ("balance", "balance(H2 + O2 -> H2O)", "stoichiometry_redox_balance", "2 H2 + O2 -> 2 H2O", lambda k, v: k == "ok" and oracle_balanced_reaction(v).vote == "valid"),
+        ("mech_classify", "mech_classify(primary, strong_nu_weak_base, polar_aprotic)", "organic_substitution_mech", "SN2", lambda k, v: k == "ok" and "SN2" in v),
+        ("point_group", "point_group(C2v, 2, 0, 2, 0)", "molecular_symmetry_irrep", "A1 + B1", lambda k, v: k == "ok" and v == "A1 + B1"),
+        ("smiles", "smiles(CCO)", "molecular_formula_mass", "C2H6O", lambda k, v: k == "ok" and "C2H6O" in v and "46.069" in v),
     ]
     for idx, (tool, cmd, regime, anchor_v, chk) in enumerate(extra_chem):
         raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
@@ -1335,10 +1555,73 @@ def gen_chemistry_metamorphic_episodes(rng: random.Random, scale: str) -> list[S
                 tir_verbs_exercised=[tool],
             )
         )
+
+    # F. Balanced physically-impossible chemistry negatives (N_inv >= 25!)
+    invalid_chem: list[tuple[str, str, str, str]] = [
+        ("gibbs", "gibbs(-50, -100, 0)", "thermodynamics_gibbs", "T=0 K forbidden"),
+        ("gibbs", "gibbs(-50, -100, -10)", "thermodynamics_gibbs", "T<0 K forbidden"),
+        ("eyring", "eyring(0, 80)", "transition_state_eyring", "T=0 K forbidden"),
+        ("eyring", "eyring(-50, 80)", "transition_state_eyring", "T<0 K forbidden"),
+        ("ph_weak", "ph_weak(-1/10, 1/100000)", "acid_base_equilibrium", "negative concentration forbidden"),
+        ("ph_weak", "ph_weak(1/10, -1/100000)", "acid_base_equilibrium", "negative Ka forbidden"),
+        ("ph_weak", "ph_weak(0, 1/100000)", "acid_base_equilibrium", "zero concentration forbidden"),
+        ("smiles", "smiles(C(C)(C)(C)(C)C)", "valence_soundness_guard", "pentavalent carbon impossible"),
+        ("cip_stereo", "cip_stereo(C(C)(C)(C)(C)C)", "valence_soundness_guard", "pentavalent carbon impossible"),
+        ("smiles", "smiles(C=O=C)", "valence_soundness_guard", "trivalent neutral oxygen impossible"),
+        ("smiles", "smiles(CFC)", "valence_soundness_guard", "divalent neutral fluorine impossible"),
+        ("cip_stereo", "cip_stereo(NOT_A_SMILES!!!)", "smiles_syntax_guard", "invalid SMILES rejected"),
+        ("smiles_react", "smiles_react(CCC, HBr)", "organic_graph_reactions", "no alkene C=C double bond"),
+        ("balance", "balance(Fe + O2 -> CuO)", "stoichiometry_redox_balance", "element conservation impossible"),
+        ("balance_chem", "balance_chem(Fe^2+ -> Fe^3+)", "stoichiometry_redox_balance", "charge conservation impossible"),
+        ("half_life", "half_life(-100, 1)", "kinetics_half_life", "negative initial amount forbidden"),
+        ("half_life", "half_life(100, -1)", "kinetics_half_life", "negative half-life count forbidden"),
+        ("colligative_dt", "colligative_dt(-2, 186/100, 1/2)", "colligative_properties", "van't Hoff i<1 forbidden"),
+        ("colligative_dt", "colligative_dt(2, -186/100, 1/2)", "colligative_properties", "negative K constant forbidden"),
+        ("colligative_dt", "colligative_dt(2, 186/100, -1/2)", "colligative_properties", "negative molality forbidden"),
+        ("faraday", "faraday(-10, 965, 2, 64)", "electrochemistry_faraday", "negative current forbidden"),
+        ("faraday", "faraday(10, -965, 2, 64)", "electrochemistry_faraday", "negative time forbidden"),
+        ("faraday", "faraday(10, 965, 0, 64)", "electrochemistry_faraday", "zero electron count n=0 forbidden"),
+        ("cfse_oct", "cfse_oct(12, high_spin)", "crystal_field_theory", "d^12 impossible"),
+        ("cfse_oct", "cfse_oct(-1, high_spin)", "crystal_field_theory", "d^-1 impossible"),
+        ("vsepr", "vsepr(0, 0)", "molecular_geometry_vsepr", "(0,0) geometry undefined"),
+        ("vsepr", "vsepr(-1, 0)", "molecular_geometry_vsepr", "negative bonding pairs forbidden"),
+        ("huckel", "huckel(cyclic, 0)", "huckel_aromaticity", "0-atom ring impossible"),
+        ("huckel", "huckel(cyclic, 2)", "huckel_aromaticity", "2-atom ring impossible"),
+        ("ve_count", "ve_count(6, 0, -1, 6, 0)", "organometallic_18e", "negative ligand count forbidden"),
+        ("ve_count_ext", "ve_count_ext(8, 0, 0, 5, 0, 0, 0, -1)", "organometallic_18e_ext", "negative M-M bonds forbidden"),
+        ("mech_classify", "mech_classify(tertiary, weak_nuc, protic)", "organic_substitution_mech", "invalid solvent keyword"),
+    ]
+    for idx, (tool, cmd, regime, note) in enumerate(invalid_chem):
+        raw, ms = _timed_call(lambda c=cmd: qedx.tir_exec(c))
+        kind, _ = _strip_r(raw)
+        sut = SutOutcome("accept" if kind == "ok" else "reject", raw, "" if kind == "ok" else kind, ms)
+        eps.append(
+            _make_ep(
+                f"chem_inv_{tool}_{idx:03d}",
+                "chemistry",
+                tool,
+                MutationClass.CHEMISTRY_METAMORPHIC,
+                {},
+                "chemical_impossibility_guard",
+                {"cmd": cmd},
+                False,
+                [OracleVote("chemistry_law", "invalid", note)],
+                sut,
+                note,
+                proof_strategy="chemical_physical_guard",
+                physical_regime=regime,
+                reference_anchor={"oracle": "chemistry_law", "value": "Error"},
+                tir_verbs_exercised=[tool],
+            )
+        )
     return eps
 
 
-def generate_all_episodes(seed: int = 2026, scale: str = "medium") -> list[ScientificEpisode]:
+def generate_all_episodes(
+    seed: int = 2026,
+    scale: str = "medium",
+    include_ball_audit: bool = True,
+) -> list[ScientificEpisode]:
     rng = random.Random(seed)
     episodes: list[ScientificEpisode] = []
     episodes.extend(gen_math_equiv_episodes(rng, scale, seed))
@@ -1347,4 +1630,7 @@ def generate_all_episodes(seed: int = 2026, scale: str = "medium") -> list[Scien
     episodes.extend(gen_tcb_and_lean_episodes(rng, scale))
     episodes.extend(gen_physics_metamorphic_episodes(rng, scale))
     episodes.extend(gen_chemistry_metamorphic_episodes(rng, scale))
+    if include_ball_audit:
+        ball_eps, _ = run_ball64_mpmath_audit()
+        episodes.extend(ball_eps)
     return episodes

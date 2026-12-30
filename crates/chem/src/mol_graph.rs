@@ -355,7 +355,31 @@ impl MolGraph {
         if !rings.is_empty() {
             return Err(ChemError::ParseError(String::from("unclosed ring in SMILES")));
         }
-        Ok(Self { atoms, bonds })
+        let g = Self { atoms, bonds };
+        for i in 0..g.atoms.len() {
+            let mut half_sum = 0u32;
+            for b in &g.bonds {
+                if b.u == i || b.v == i {
+                    half_sum += match b.order {
+                        1 => 2,
+                        2 => 4,
+                        3 => 6,
+                        4 => 3,
+                        o => 2 * u32::from(o),
+                    };
+                }
+            }
+            let a = &g.atoms[i];
+            let bracketed = a.explicit_h.is_some() || a.charge != 0 || a.chiral != ChiralTag::None;
+            crate::v06::check_atom_valence(
+                a.z,
+                i32::from(a.charge),
+                half_sum,
+                a.explicit_h.map(u32::from),
+                bracketed,
+            )?;
+        }
+        Ok(g)
     }
 
     pub fn neighbors(&self, idx: usize) -> Vec<(usize, u8, BondDir)> {
@@ -1165,5 +1189,10 @@ mod tests {
         assert_eq!(cip_ez_alkenes(&g_z)[0].2, "Z");
         let g_mixed = MolGraph::from_smiles("Cl/C(C)=C(\\F)Br").unwrap();
         assert_eq!(cip_ez_alkenes(&g_mixed)[0].2, "E");
+
+        // Impossible hypervalence rejection
+        assert!(MolGraph::from_smiles("C(C)(C)(C)(C)C").is_err());
+        assert!(MolGraph::from_smiles("C=O=C").is_err());
+        assert!(MolGraph::from_smiles("CFC").is_err());
     }
 }

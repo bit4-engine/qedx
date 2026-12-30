@@ -387,6 +387,9 @@ def analyze_structural_novelty(
                 non_zero_anchors += 1
 
     uncovered_verbs = sorted(verb_set - covered_verbs) if verb_set else []
+    uncovered_classification = {
+        v: "uncovered_needs_oracle" for v in uncovered_verbs
+    }
     total_verbs = len(all_verbs)
     cov_pct = (len(covered_verbs) / total_verbs * 100.0) if total_verbs > 0 else 0.0
 
@@ -410,6 +413,7 @@ def analyze_structural_novelty(
             "coverage_pct": round(cov_pct, 2),
             "covered_verbs": sorted(covered_verbs),
             "uncovered_verbs": uncovered_verbs,
+            "uncovered_classification": uncovered_classification,
         },
         "non_degeneracy": {
             "episodes_with_reference_anchor": non_degenerate_anchors,

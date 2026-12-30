@@ -8,15 +8,23 @@ pub fn sqrt_f64(x: f64) -> f64 {
     if x == 0.0 {
         return 0.0;
     }
-    let mut g = if x >= 1.0 { x * 0.5 } else { 1.0 };
-    for _ in 0..64 {
-        let next = 0.5 * (g + x / g);
-        if (next - g).abs() <= 1e-15 * next.abs().max(1.0) {
-            return next;
-        }
-        g = next;
+    // Scale x = m * 4^exp2 with m in [0.5, 2.0) (exact powers of two, full subnormal support).
+    let mut m = x;
+    let mut exp2: i32 = 0;
+    while m >= 2.0 {
+        m *= 0.25;
+        exp2 += 1;
     }
-    g
+    while m < 0.5 {
+        m *= 4.0;
+        exp2 -= 1;
+    }
+    // Quadratic Newton convergence on [0.5, 2.0): full 53-bit precision in <= 8 iterations.
+    let mut g = 0.5 * (m + 1.0);
+    for _ in 0..8 {
+        g = 0.5 * (g + m / g);
+    }
+    ldexp_f64(g, exp2)
 }
 
 #[inline]
@@ -91,9 +99,43 @@ pub fn factorial_f64(x: f64) -> Option<f64> {
     acc.is_finite().then_some(acc)
 }
 
+/// Exact IEEE-754 binary64 scaling `x * 2^k` in chunks of at most `±512` so neither
+/// `k = 1024` overflows nor `-1075 <= k <= -1022` prematurely underflows the scale factor.
+#[inline]
+fn ldexp_f64(mut x: f64, mut k: i32) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    while k > 512 {
+        x *= f64::from_bits(((1023 + 512) as u64) << 52);
+        if !x.is_finite() {
+            return x;
+        }
+        k -= 512;
+    }
+    while k < -512 {
+        x *= f64::from_bits(((1023 - 512) as u64) << 52);
+        if x == 0.0 {
+            return 0.0;
+        }
+        k += 512;
+    }
+    if k != 0 {
+        x *= f64::from_bits(((1023 + k) as u64) << 52);
+    }
+    x
+}
+
+/// True IEEE-754 binary64 overflow/underflow thresholds for `exp(x)`.
+pub const EXP_MAX_F64: f64 = 709.782_712_893_384;
+pub const EXP_MIN_UNDERFLOW_F64: f64 = -745.133_219_101_941_2;
+
 pub fn exp_f64(x: f64) -> Option<f64> {
-    if !x.is_finite() || x.abs() > 700.0 {
+    if !x.is_finite() || x > EXP_MAX_F64 {
         return None;
+    }
+    if x < EXP_MIN_UNDERFLOW_F64 {
+        return Some(0.0);
     }
     let ln2 = core::f64::consts::LN_2;
     let k_f = round_f64(x / ln2);
@@ -105,17 +147,7 @@ pub fn exp_f64(x: f64) -> Option<f64> {
         term *= r / f64::from(n);
         sum += term;
     }
-    let mut scale = 1.0_f64;
-    if k >= 0 {
-        for _ in 0..k {
-            scale *= 2.0;
-        }
-    } else {
-        for _ in 0..(-k) {
-            scale *= 0.5;
-        }
-    }
-    let res = sum * scale;
+    let res = ldexp_f64(sum, k);
     res.is_finite().then_some(res)
 }
 
