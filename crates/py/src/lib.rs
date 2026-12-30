@@ -802,6 +802,332 @@ pub unsafe extern "C" fn qedx_verify_dialogue_json(payload_json: *const c_char) 
 }
 
 /// # Safety
+/// `lhs` and `rhs` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_is_equiv_detailed_json(
+    lhs: *const c_char,
+    rhs: *const c_char,
+    seed: u64,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(a) = (unsafe { cstr_to_str(lhs) }) else {
+            return into_c_ptr(String::from("{\"equivalent\":false,\"status\":\"Error\",\"method\":\"ffi\",\"reason\":\"invalid_utf8_or_null\"}"));
+        };
+        let Some(b) = (unsafe { cstr_to_str(rhs) }) else {
+            return into_c_ptr(String::from("{\"equivalent\":false,\"status\":\"Error\",\"method\":\"ffi\",\"reason\":\"invalid_utf8_or_null\"}"));
+        };
+        let mut budget = Budget::default_native();
+        let res = qedx_verify::is_equiv_str_with_options(
+            a,
+            b,
+            qedx_verify::EquivMode::StrictDomain,
+            seed,
+            &mut budget,
+        );
+        let (status, reason) = match &res.status {
+            qedx_verify::EquivStatus::Equivalent => ("Equivalent", ""),
+            qedx_verify::EquivStatus::NotEquivalent(r) => ("NotEquivalent", r.as_str()),
+            qedx_verify::EquivStatus::Indeterminate(r) => ("Indeterminate", r.as_str()),
+        };
+        into_c_ptr(format!(
+            "{{\"equivalent\":{},\"status\":\"{}\",\"method\":\"{}\",\"reason\":\"{}\"}}",
+            res.equivalent,
+            status,
+            json_escape_local(res.method),
+            json_escape_local(reason),
+        ))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"equivalent\":false,\"status\":\"Error\",\"method\":\"ffi\",\"reason\":\"panic\"}")))
+}
+
+fn json_escape_local(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn split_json_top(s: &str) -> Vec<&str> {
+    let inner = s.trim();
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut start = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(inner[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn unquote_json_str(s: &str) -> Result<String, String> {
+    let t = s.trim();
+    if !(t.starts_with('"') && t.ends_with('"')) {
+        return Ok(t.to_string());
+    }
+    let mut out = String::new();
+    let mut chars = t[1..t.len() - 1].chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(o) => out.push(o),
+                None => return Err(String::from("dangling escape")),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_tcb_rat_json_elem(s: &str) -> Result<qedx_tcb::TcbRat, String> {
+    let raw = unquote_json_str(s)?;
+    let t = raw.trim();
+    if let Some((num_s, den_s)) = t.split_once('/') {
+        let num = num_s
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| format!("invalid rat num: {t}"))?;
+        let den = den_s
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| format!("invalid rat den: {t}"))?;
+        qedx_tcb::TcbRat::new(
+            qedx_tcb::TcbInt::from_i64(num),
+            qedx_tcb::TcbInt::from_i64(den),
+        )
+        .ok_or_else(|| format!("zero denominator in TcbRat: {t}"))
+    } else if let Ok(v) = t.parse::<i64>() {
+        Ok(qedx_tcb::TcbRat::from_i64(v))
+    } else {
+        qedx_tcb::parse_decimal_or_int(t).ok_or_else(|| format!("invalid TcbRat: {t}"))
+    }
+}
+
+fn parse_tcb_matrix_json(s: &str) -> Result<Vec<Vec<qedx_tcb::TcbRat>>, String> {
+    let t = s.trim();
+    let inner = t
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .ok_or_else(|| String::from("expected JSON 2D array"))?;
+    let mut rows = Vec::new();
+    for r in split_json_top(inner) {
+        let r_inner = r
+            .trim()
+            .strip_prefix('[')
+            .and_then(|x| x.strip_suffix(']'))
+            .ok_or_else(|| String::from("expected JSON row array"))?;
+        let mut row = Vec::new();
+        for cell in split_json_top(r_inner) {
+            row.push(parse_tcb_rat_json_elem(cell)?);
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn parse_tcb_tensor3_json(s: &str) -> Result<Vec<Vec<Vec<qedx_tcb::TcbRat>>>, String> {
+    let t = s.trim();
+    let inner = t
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .ok_or_else(|| String::from("expected JSON 3D array"))?;
+    let mut out = Vec::new();
+    for m in split_json_top(inner) {
+        out.push(parse_tcb_matrix_json(m)?);
+    }
+    Ok(out)
+}
+
+fn tcb_receipt_json(res: Result<qedx_tcb::ProofReceipt, qedx_tcb::TcbError>) -> String {
+    match res {
+        Ok(rec) => format!(
+            "{{\"ok\":true,\"kind\":\"{}\",\"steps_checked\":{},\"error\":\"\"}}",
+            json_escape_local(rec.kind),
+            rec.steps_checked
+        ),
+        Err(e) => format!(
+            "{{\"ok\":false,\"kind\":\"\",\"steps_checked\":0,\"error\":\"{}\"}}",
+            json_escape_local(&e.to_string())
+        ),
+    }
+}
+
+/// # Safety
+/// `d_k_json` and `d_kp1_json` must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_tcb_check_exactness_json(
+    d_k_json: *const c_char,
+    d_kp1_json: *const c_char,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(a_s) = (unsafe { cstr_to_str(d_k_json) }) else {
+            return into_c_ptr(String::from("{\"ok\":false,\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let Some(b_s) = (unsafe { cstr_to_str(d_kp1_json) }) else {
+            return into_c_ptr(String::from("{\"ok\":false,\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let d_k = match parse_tcb_matrix_json(a_s) {
+            Ok(m) => m,
+            Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+        };
+        let d_kp1 = match parse_tcb_matrix_json(b_s) {
+            Ok(m) => m,
+            Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+        };
+        let cert = qedx_tcb::ProofCert::ChainComplexExactness {
+            d_k,
+            d_k_plus_1: d_kp1,
+        };
+        into_c_ptr(tcb_receipt_json(qedx_tcb::check_certificate(&cert)))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"ok\":false,\"error\":\"panic\"}")))
+}
+
+/// # Safety
+/// `struct_json` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_tcb_check_lie_jacobi_json(struct_json: *const c_char) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(s) = (unsafe { cstr_to_str(struct_json) }) else {
+            return into_c_ptr(String::from("{\"ok\":false,\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let structure = match parse_tcb_tensor3_json(s) {
+            Ok(t) => t,
+            Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+        };
+        let cert = qedx_tcb::ProofCert::LieJacobiCheck { structure };
+        into_c_ptr(tcb_receipt_json(qedx_tcb::check_certificate(&cert)))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"ok\":false,\"error\":\"panic\"}")))
+}
+
+/// # Safety
+/// `steps_json` must be a valid NUL-terminated UTF-8 C string encoding
+/// `[["lhs", "rhs", "Refl|PolyRingEq|DiffEq|AddSame|MulNonZero", "arg"], ...]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qedx_tcb_check_chain_json(
+    steps_json: *const c_char,
+    equality_only: i32,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let Some(raw) = (unsafe { cstr_to_str(steps_json) }) else {
+            return into_c_ptr(String::from("{\"ok\":false,\"error\":\"invalid_utf8_or_null\"}"));
+        };
+        let inner = match raw.trim().strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            Some(x) => x,
+            None => return into_c_ptr(String::from("{\"ok\":false,\"error\":\"expected JSON array\"}")),
+        };
+        let mut steps = Vec::new();
+        for item in split_json_top(inner) {
+            let item_in = match item.trim().strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                Some(x) => x,
+                None => return into_c_ptr(String::from("{\"ok\":false,\"error\":\"expected step array\"}")),
+            };
+            let cols = split_json_top(item_in);
+            if cols.len() < 3 {
+                return into_c_ptr(String::from("{\"ok\":false,\"error\":\"step requires [lhs, rhs, rule, ...]\"}"));
+            }
+            let lhs_s = match unquote_json_str(cols[0]) {
+                Ok(s) => s,
+                Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+            };
+            let rhs_s = match unquote_json_str(cols[1]) {
+                Ok(s) => s,
+                Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+            };
+            let rule_s = match unquote_json_str(cols[2]) {
+                Ok(s) => s,
+                Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+            };
+            let arg_s = if cols.len() >= 4 {
+                match unquote_json_str(cols[3]) {
+                    Ok(s) => s,
+                    Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+                }
+            } else {
+                String::new()
+            };
+            let lhs = match qedx_tcb::parse_tcb_term(&lhs_s) {
+                Ok(t) => t,
+                Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+            };
+            let rhs = match qedx_tcb::parse_tcb_term(&rhs_s) {
+                Ok(t) => t,
+                Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+            };
+            let rule = match rule_s.as_str() {
+                "Refl" => qedx_tcb::AxiomRule::Refl,
+                "PolyRingEq" => qedx_tcb::AxiomRule::PolyRingEq,
+                "DiffEq" => qedx_tcb::AxiomRule::DiffEq(arg_s),
+                "AddSame" => match qedx_tcb::parse_tcb_term(&arg_s) {
+                    Ok(d) => qedx_tcb::AxiomRule::AddSame(d),
+                    Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+                },
+                "MulNonZero" => match parse_tcb_rat_json_elem(&arg_s) {
+                    Ok(k) => qedx_tcb::AxiomRule::MulNonZero(k),
+                    Err(e) => return into_c_ptr(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape_local(&e))),
+                },
+                other => {
+                    return into_c_ptr(format!(
+                        "{{\"ok\":false,\"error\":\"unknown axiom rule: {}\"}}",
+                        json_escape_local(other)
+                    ));
+                }
+            };
+            steps.push((lhs, rhs, rule));
+        }
+        let cert = if equality_only != 0 {
+            qedx_tcb::ProofCert::EquationalChain { steps }
+        } else {
+            qedx_tcb::ProofCert::DerivationChain { steps }
+        };
+        into_c_ptr(tcb_receipt_json(qedx_tcb::check_certificate(&cert)))
+    })
+    .unwrap_or_else(|_| into_c_ptr(String::from("{\"ok\":false,\"error\":\"panic\"}")))
+}
+
+/// # Safety
 /// `ptr` must have been allocated by `qedx_*` and not previously freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qedx_free_str(ptr: *mut c_char) {

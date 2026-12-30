@@ -264,6 +264,18 @@ _LIB.qedx_filter_dataset_json.argtypes = [
 ]
 _LIB.qedx_filter_dataset_json.restype = ctypes.c_void_p
 
+_LIB.qedx_is_equiv_detailed_json.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64]
+_LIB.qedx_is_equiv_detailed_json.restype = ctypes.c_void_p
+
+_LIB.qedx_tcb_check_exactness_json.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIB.qedx_tcb_check_exactness_json.restype = ctypes.c_void_p
+
+_LIB.qedx_tcb_check_lie_jacobi_json.argtypes = [ctypes.c_char_p]
+_LIB.qedx_tcb_check_lie_jacobi_json.restype = ctypes.c_void_p
+
+_LIB.qedx_tcb_check_chain_json.argtypes = [ctypes.c_char_p, ctypes.c_int]
+_LIB.qedx_tcb_check_chain_json.restype = ctypes.c_void_p
+
 _LIB.qedx_free_str.argtypes = [ctypes.c_void_p]
 _LIB.qedx_free_str.restype = None
 
@@ -626,6 +638,35 @@ def tcb_check_antideriv(integrand: str, var: str, claimed: str) -> bool:
     if rc < 0:
         raise RuntimeError("qedx_tcb_check_antideriv failed")
     return bool(rc)
+
+
+def is_equiv_detailed(lhs: str, rhs: str, seed: int = 0) -> dict[str, Any]:
+    """Return structured equivalence status (`Equivalent`/`NotEquivalent`/`Indeterminate`)."""
+    raw = _take_c_str(
+        _LIB.qedx_is_equiv_detailed_json(lhs.encode("utf-8"), rhs.encode("utf-8"), int(seed))
+    )
+    return json.loads(raw)
+
+
+def tcb_check_exactness(d_k: list[list[Any]], d_kp1: list[list[Any]]) -> dict[str, Any]:
+    """Check full exactness (`d_k * d_{k+1} = 0` and `im = ker`) in isolated qedx-tcb."""
+    a = json.dumps([[str(x) for x in r] for r in d_k]).encode("utf-8")
+    b = json.dumps([[str(x) for x in r] for r in d_kp1]).encode("utf-8")
+    return json.loads(_take_c_str(_LIB.qedx_tcb_check_exactness_json(a, b)))
+
+
+def tcb_check_lie_jacobi(structure: list[list[list[Any]]]) -> dict[str, Any]:
+    """Check Lie algebra antisymmetry and Jacobi identity in isolated qedx-tcb."""
+    s = json.dumps([[[str(x) for x in row] for row in mat] for mat in structure]).encode("utf-8")
+    return json.loads(_take_c_str(_LIB.qedx_tcb_check_lie_jacobi_json(s)))
+
+
+def tcb_check_chain(steps: list[list[str]], equality_only: bool = True) -> dict[str, Any]:
+    """Check continuous `EquationalChain` or `DerivationChain` in isolated qedx-tcb."""
+    payload = json.dumps(steps).encode("utf-8")
+    return json.loads(
+        _take_c_str(_LIB.qedx_tcb_check_chain_json(payload, int(bool(equality_only))))
+    )
 
 
 def score_proof_chain_tcb(steps: list[str]) -> dict[str, Any]:

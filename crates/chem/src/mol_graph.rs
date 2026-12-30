@@ -494,93 +494,117 @@ impl MolGraph {
         }
     }
 
-    /// Deterministic DFS SMILES emitter supporting branches and single-digit ring closures.
+    /// Deterministic two-pass DFS SMILES emitter supporting branches and matching
+    /// opening/closing ring digits (e.g. `Cc1ccc(Br)cc1`).
     pub fn to_smiles(&self) -> String {
         if self.atoms.is_empty() {
             return String::new();
         }
         let n = self.atoms.len();
-        let mut visited = vec![false; n];
-        let mut ring_closures: BTreeMap<(usize, usize), u8> = BTreeMap::new();
+        let mut visited1 = vec![false; n];
+        let mut tree_children: Vec<Vec<(usize, u8, BondDir)>> = vec![Vec::new(); n];
+        let mut ring_marks: Vec<Vec<(u8, u8, BondDir, usize)>> = vec![Vec::new(); n];
+        let mut seen_back: Vec<(usize, usize)> = Vec::new();
         let mut next_ring = 1u8;
-        let mut out = String::new();
+        let mut roots = Vec::new();
 
         for start in 0..n {
-            if visited[start] {
+            if visited1[start] {
                 continue;
             }
-            if !out.is_empty() {
-                out.push('.');
-            }
-            self.dfs_smiles(
+            roots.push(start);
+            self.dfs_plan_smiles(
                 start,
                 usize::MAX,
-                &mut visited,
-                &mut ring_closures,
+                &mut visited1,
+                &mut tree_children,
+                &mut ring_marks,
+                &mut seen_back,
                 &mut next_ring,
-                &mut out,
             );
+        }
+
+        let mut out = String::new();
+        for (ri, &root) in roots.iter().enumerate() {
+            if ri > 0 {
+                out.push('.');
+            }
+            self.dfs_emit_smiles(root, &tree_children, &ring_marks, &mut out);
         }
         out
     }
 
-    fn dfs_smiles(
+    #[allow(clippy::too_many_arguments)]
+    fn dfs_plan_smiles(
         &self,
         u: usize,
         parent: usize,
         visited: &mut [bool],
-        ring_closures: &mut BTreeMap<(usize, usize), u8>,
+        tree_children: &mut [Vec<(usize, u8, BondDir)>],
+        ring_marks: &mut [Vec<(u8, u8, BondDir, usize)>],
+        seen_back: &mut Vec<(usize, usize)>,
         next_ring: &mut u8,
-        out: &mut String,
     ) {
         visited[u] = true;
-        out.push_str(&self.format_atom(u));
-
         let mut nbrs = self.neighbors(u);
         nbrs.sort_by_key(|&(v, ord, _)| (ord, v));
 
-        let mut tree_children = Vec::new();
-        let mut back_edges = Vec::new();
         for &(v, ord, dir) in &nbrs {
             if v == parent {
                 continue;
             }
             if visited[v] {
-                back_edges.push((v, ord, dir));
+                let key = (u.min(v), u.max(v));
+                if !seen_back.contains(&key) {
+                    seen_back.push(key);
+                    let rn = *next_ring;
+                    *next_ring = next_ring.saturating_add(1);
+                    // Attach matching ring closure digit to BOTH opening atom `v` and closing atom `u`
+                    ring_marks[v].push((rn, ord, flip_dir(dir), u));
+                    ring_marks[u].push((rn, ord, dir, v));
+                }
             } else {
-                tree_children.push((v, ord, dir));
+                tree_children[u].push((v, ord, dir));
+                self.dfs_plan_smiles(
+                    v,
+                    u,
+                    visited,
+                    tree_children,
+                    ring_marks,
+                    seen_back,
+                    next_ring,
+                );
             }
         }
+    }
 
-        for (v, ord, dir) in back_edges {
-            let key = (u.min(v), u.max(v));
-            let rn = *ring_closures.entry(key).or_insert_with(|| {
-                let r = *next_ring;
-                *next_ring = next_ring.saturating_add(1);
-                r
-            });
-            out.push_str(bond_sym(ord, dir, self.atoms[u].aromatic && self.atoms[v].aromatic));
+    fn dfs_emit_smiles(
+        &self,
+        u: usize,
+        tree_children: &[Vec<(usize, u8, BondDir)>],
+        ring_marks: &[Vec<(u8, u8, BondDir, usize)>],
+        out: &mut String,
+    ) {
+        out.push_str(&self.format_atom(u));
+        for &(rn, ord, dir, peer) in &ring_marks[u] {
+            out.push_str(bond_sym(ord, dir, self.atoms[u].aromatic && self.atoms[peer].aromatic));
+            if rn >= 10 {
+                out.push('%');
+            }
             out.push_str(&format!("{rn}"));
         }
-
-        let mut open_rings: Vec<(usize, u8, BondDir)> = Vec::new();
-        for &(v, ord, dir) in &tree_children {
-            // Check if v is already visited during a previous branch DFS
-            if visited[v] {
-                open_rings.push((v, ord, dir));
-                continue;
-            }
-            let is_branch = tree_children.len() > 1 && v != tree_children.last().unwrap().0;
+        let children = &tree_children[u];
+        for (idx, &(v, ord, dir)) in children.iter().enumerate() {
+            let is_branch = idx + 1 < children.len();
             if is_branch {
                 out.push('(');
             }
             out.push_str(bond_sym(ord, dir, self.atoms[u].aromatic && self.atoms[v].aromatic));
-            self.dfs_smiles(v, u, visited, ring_closures, next_ring, out);
+            self.dfs_emit_smiles(v, tree_children, ring_marks, out);
             if is_branch {
                 out.push(')');
             }
         }
-        let _ = open_rings;
     }
 
     fn set_bond_order(&mut self, u: usize, v: usize, new_order: u8) {
@@ -1115,13 +1139,15 @@ mod tests {
         let alc = apply_smiles_reaction("CC(=O)C", "NaBH4").unwrap();
         assert_eq!(alc.hill_formula, "C3H8O");
 
-        // EAS benzene nitration & bromination (para vs meta)
+        // EAS benzene nitration & bromination (para vs meta) + matched ring closure digits
         let p_br_tol = apply_smiles_reaction("Cc1ccccc1", "Br2_FeBr3").unwrap();
         assert_eq!(p_br_tol.reaction_type, "eas_para_bromination");
         assert_eq!(p_br_tol.hill_formula, "C7H7Br");
+        assert_eq!(p_br_tol.product_smiles.matches('1').count(), 2, "{}", p_br_tol.product_smiles);
         let m_br_nitro = apply_smiles_reaction("O=[N+]([O-])c1ccccc1", "Br2_FeBr3").unwrap();
         assert_eq!(m_br_nitro.reaction_type, "eas_meta_bromination");
         assert_eq!(m_br_nitro.hill_formula, "C6H4BrNO2");
+        assert_eq!(m_br_nitro.product_smiles.matches('1').count(), 2, "{}", m_br_nitro.product_smiles);
 
         // CIP R/S tetrahedral centers (flipped @ vs @@ flips R <-> S)
         let g_r = MolGraph::from_smiles("N[C@H](C)C(=O)O").unwrap();

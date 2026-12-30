@@ -1,0 +1,20 @@
+{"id":"reg_tcb_exactness_s1","kind":"tcb_exactness","d_k":[[-1,0,1],[1,-1,0],[0,1,-1]],"d_kp1":[[0],[0],[0]],"expect_ok":false,"note":"S^1 hollow triangle: d1*d2=0 but im!=ker (H_1!=0)"}
+{"id":"reg_tcb_exactness_d2","kind":"tcb_exactness","d_k":[[-1,0,1],[1,-1,0],[0,1,-1]],"d_kp1":[[1],[1],[1]],"expect_ok":true,"note":"D^2 filled triangle exact"}
+{"id":"reg_tcb_chain_disconnected","kind":"tcb_chain","steps":[["x+1","1+x","PolyRingEq",""],["99","99","Refl",""]],"equality_only":true,"expect_ok":false,"note":"disconnected EquationalChain"}
+{"id":"reg_tcb_chain_mixed_in_eq","kind":"tcb_chain","steps":[["2*x+2","2*x+5","AddSame","3"]],"equality_only":true,"expect_ok":false,"note":"transformation disallowed in EquationalChain"}
+{"id":"reg_tcb_lie_broken_jacobi","kind":"tcb_lie_jacobi","structure":[[[0,0,0],[0,0,1],[-1,0,0]],[[0,0,-1],[0,0,0],[0,0,0]],[[1,0,0],[0,0,0],[0,0,0]]],"expect_ok":false,"note":"antisymmetric but violates Jacobi"}
+{"id":"reg_equiv_sqrt_branch","kind":"equiv","lhs":"sqrt(x^2)","rhs":"x","expect_equiv":false,"note":"real branch collapse"}
+{"id":"reg_equiv_rational_hole","kind":"equiv","lhs":"(x^2-1)/(x-1)","rhs":"x+1","expect_equiv":false,"note":"removable hole at x=1"}
+{"id":"reg_equiv_tan_pole","kind":"equiv","lhs":"tan(x)*cos(x)","rhs":"sin(x)","expect_equiv":false,"note":"transcendental pole at pi/2"}
+{"id":"reg_equiv_ln_domain","kind":"equiv","lhs":"ln(x^2)","rhs":"2*ln(x)","expect_equiv":false,"note":"negative x domain loss"}
+{"id":"reg_equiv_narrow_ln","kind":"equiv","lhs":"ln(x-500)+ln(x-500)","rhs":"2*ln(x-500)","expect_equiv":true,"note":"narrow domain K=500"}
+{"id":"reg_equiv_implicit_complex","kind":"equiv","lhs":"sqrt(-4)","rhs":"2*i","expect_equiv":true,"note":"principal complex constant"}
+{"id":"reg_tir_l2_pole_nondyadic","kind":"tir_err","cmd":"l2_inner(1/(3*x - 1), 1, x, 0, 1)","note":"non-dyadic pole x=1/3"}
+{"id":"reg_tir_l2_pole_irrational","kind":"tir_err","cmd":"l2_inner(1/(x^2 - 2), 1, x, 0, 2)","note":"irrational pole sqrt(2)"}
+{"id":"reg_tir_series_pole","kind":"tir_contains","cmd":"series_test(1/(n - 2)^2, n)","must_contain":"Divergent","note":"integer pole at n=2"}
+{"id":"reg_tir_smiles_toluene_ring","kind":"tir_smiles_ring","cmd":"smiles_react(Cc1ccccc1, Br2_FeBr3)","expect_formula":"C7H7Br","ring_digit":"1","note":"RDKit-caught missing opening ring closure digit"}
+{"id":"reg_tir_cip_l_alanine","kind":"tir_contains","cmd":"cip_stereo(N[C@@H](C)C(=O)O)","must_contain":"S","note":"L-alanine sphere-by-sphere CIP priority"}
+{"id":"reg_prm_dirac_hijack","kind":"prm_offtask","problem":"Compute the matrix trace of [[1, 2], [3, 4]]","trace":"<c>dirac_tr4(0,1,0,1)</c><r>4</r>\n\\boxed{4}","reference":"5","note":"STRICT_DOMAIN_VERBS OffTask hijack"}
+{"id":"reg_lean_sorry","kind":"lean_reject","header":"theorem t (a b : Nat) : a + b = b + a","src":"theorem t (a b : Nat) : a + b = b + a := by sorry","note":"sorry bypass rejected"}
+{"id":"reg_lean_import","kind":"lean_reject","header":"theorem t (a b : Nat) : a + b = b + a","src":"import Evil\ntheorem t (a b : Nat) : a + b = b + a := Nat.add_comm a b","note":"disallowed import rejected"}
+{"id":"reg_lean_header_tamper","kind":"lean_reject","header":"theorem t (a b : Nat) : a + b = b + a","src":"theorem t (a b : Nat) : a = a := rfl","note":"header tamper rejected"}

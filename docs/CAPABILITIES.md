@@ -79,3 +79,13 @@
 - **Lean 4 ortamı:** Yerel doğrulama Lean 4 `v4.37.1` çekirdeğiyle (Mathlib olmadan) canlı test edilmiştir; Mathlib gerektiren teoremler için `LeanVerifier(project_dir=..., allowed_imports=(...))` ile `lake env lean` ortamı bağlanmalıdır.
 - **Kimya / Fizik kapsamı:** `MolGraph` 2B bağ-grafı ve CIP `R/S`–`E/Z` ataması yapar; 3B konformasyon enerjisi, moleküler dinamik veya DFT hesaplama motoru değildir.
 - **Model eğitim kanıtı:** 76 aile + yeni derin motorların ve `STRICT_DOMAIN_VERBS` PRM paketinin **Bit4 1.08B** üzerindeki güncel GPU RLVR/OOD kazancı, `4×RTX 5090` eğitim koşusundan sonra ölçülecektir.
+
+---
+
+## 6. Bağımsız Adversarial & Metamorphic Doğrulama (`qedx.audit`)
+
+- **MAYA-bağımsız şema (`crates/py/python/qedx/audit/episode.py`):** Gelecekteki `PhysicalWorldEpisode` / `ScientificEpisode` yapılarına doğrudan temel olan serileştirilebilir `ScientificEpisode` (`scientific_episode.v1`), ayrı `OracleVote`, `SutOutcome` ve 10'lu sonuç taksonomisi (`TRUE_ACCEPT`, `TRUE_REJECT`, `FALSE_ACCEPT`, `FALSE_REJECT`, `INDETERMINATE`, `TIMEOUT`, `UNSUPPORTED`, `NUMERICAL_INSTABILITY`, `ORACLE_DISAGREEMENT`, `MUTATION_INVALID`).
+- **Bağımsız oracle katmanı (`oracles.py`):** Saf Python `fractions.Fraction`, **SymPy 1.14**, **mpmath (50 basamak)**, **Z3 5.5 (`QF_NRA` + `StrictDomain`)**, **RDKit 2026.9** (rastgele atom sıralı SMILES, kanonik graf izomorfizmi, CIP `R/S` & `E/Z`) ve canlı **Lean 4 `v4.37.1`**. Oracle'lar çeliştiğinde sessizce seçim yapmaz (`ORACLE_DISAGREEMENT`); mutasyon niyetiyle oracle çelişirse `MUTATION_INVALID` olarak ayrılır.
+- **İstatistiksel güven sınırları (`stats.py`):** Her araç için `FAR` / `FRR` / `IR` + **Clopper–Pearson 95% / 99%** üst güven sınırları ve Wilson aralığı (`scripts/adversarial_oracle_suite.py --seed 2026 --scale medium --strict`).
+- **Kalıcı regresyon korpusu:** `tests/regressions/adversarial_counterexamples.jsonl` (20 kalıcı karşı-örnek; `crates/py/tests/test_adversarial_regressions.py` ile sıfır dış bağımlılıkla tekrar oynatılır).
+
