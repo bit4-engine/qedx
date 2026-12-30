@@ -46,7 +46,7 @@ class ExamV2Evaluator:
         while prev != last:
             prev = last
             last = _NATURAL_PREFIX_RE.sub("", last).strip()
-        if last.endswith(".") and not re.search(r"\d\.$", last):
+        if last.endswith(".") and not last.endswith(".."):
             last = last[:-1].strip()
         return last
 

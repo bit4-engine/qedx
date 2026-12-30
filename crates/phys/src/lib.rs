@@ -15,6 +15,7 @@ pub mod dim_proof;
 pub mod formula_graph;
 pub mod grad;
 pub mod ode;
+pub mod rotational_maxwell;
 pub mod v02;
 pub mod v06;
 
@@ -32,6 +33,10 @@ pub use grad::{
 pub use ode::{
     RcCircuitSolution, RlcAnalysis, RlcDamping, ShoSolution, classify_rlc,
     solve_harmonic_oscillator, solve_rc_charging, solve_rc_discharging,
+};
+pub use rotational_maxwell::{
+    RigidBodyShape, angular_momentum_omega2, double_slit_fringe_spacing, faraday_emf,
+    moment_of_inertia, rolling_incline_speed_sq,
 };
 pub use v02::{
     IdealGasQuery, SnellResult, ThinLensResult, buoyant_force, capacitor_energy, carnot_efficiency,

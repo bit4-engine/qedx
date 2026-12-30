@@ -1503,6 +1503,18 @@ const KNOWN_TIR_FUNCS: &[&str] = &[
     "huckel",
     "point_group",
     "eyring",
+    // Geometry, stochastic, rotational/Maxwell & organic mechanism verbs
+    "triangle_area",
+    "point_line_dist2",
+    "bayes",
+    "markov2",
+    "inertia",
+    "rolling_v2",
+    "faraday_emf",
+    "double_slit",
+    "vsepr",
+    "mech_classify",
+    "colligative_dt",
 ];
 
 fn score_tir_steps(
@@ -2259,7 +2271,18 @@ fn is_off_task_tir(prob: &str, blocks: &[TirBlock<'_>]) -> bool {
         || (cmd_lower.contains("hamiltonian(") && (prob_lower.contains("hamiltonian") || prob_lower.contains("legendre")))
         || (cmd_lower.contains("pde_mode(") && (prob_lower.contains("heat") || prob_lower.contains("wave") || prob_lower.contains("laplace") || prob_lower.contains("pde")))
         || (cmd_lower.contains("expm2(") && (prob_lower.contains("jordan") || prob_lower.contains("matrix exponential") || prob_lower.contains("exp(at)") || prob_lower.contains("expm")))
-        || (cmd_lower.contains("series_test(") && prob_lower.contains("series"));
+        || (cmd_lower.contains("series_test(") && prob_lower.contains("series"))
+        || (cmd_lower.contains("triangle_area(") && prob_lower.contains("triangle"))
+        || (cmd_lower.contains("point_line_dist2(") && (prob_lower.contains("distance") || prob_lower.contains("line")))
+        || (cmd_lower.contains("bayes(") && (prob_lower.contains("bayes") || prob_lower.contains("posterior") || prob_lower.contains("test")))
+        || (cmd_lower.contains("markov2(") && (prob_lower.contains("markov") || prob_lower.contains("stationary") || prob_lower.contains("steady")))
+        || (cmd_lower.contains("inertia(") && (prob_lower.contains("inertia") || prob_lower.contains("sphere") || prob_lower.contains("cylinder") || prob_lower.contains("hoop") || prob_lower.contains("rod")))
+        || (cmd_lower.contains("rolling_v2(") && (prob_lower.contains("rolling") || prob_lower.contains("incline") || prob_lower.contains("ramp")))
+        || (cmd_lower.contains("faraday_emf(") && (prob_lower.contains("emf") || prob_lower.contains("flux") || prob_lower.contains("coil") || prob_lower.contains("faraday")))
+        || (cmd_lower.contains("double_slit(") && (prob_lower.contains("slit") || prob_lower.contains("fringe") || prob_lower.contains("interference")))
+        || (cmd_lower.contains("vsepr(") && (prob_lower.contains("vsepr") || prob_lower.contains("hybridization") || prob_lower.contains("bonding") || prob_lower.contains("lone pair")))
+        || (cmd_lower.contains("mech_classify(") && (prob_lower.contains("sn1") || prob_lower.contains("sn2") || prob_lower.contains("e1") || prob_lower.contains("e2") || prob_lower.contains("substrate") || prob_lower.contains("pathway")))
+        || (cmd_lower.contains("colligative_dt(") && (prob_lower.contains("molality") || prob_lower.contains("van't hoff") || prob_lower.contains("boiling") || prob_lower.contains("freezing") || prob_lower.contains("colligative")));
 
     if prob_has_chem && !shared_chem_or_kw && !domain_kw_overlap && !big_nums_overlap {
         return true;

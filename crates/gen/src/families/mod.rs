@@ -9,6 +9,7 @@ pub mod math_equiv_arith;
 pub mod math_linalg_nt;
 pub mod math_v07;
 pub mod physics;
+pub mod stem_expanded;
 
 use crate::config::{CurriculumProfile, DifficultyVec, Domain, SyntheticSample, TraceMode};
 use crate::format_helpers::sample_matches_trace_mode;
@@ -163,31 +164,39 @@ fn generate_one_tir_v2(
             55..=64 => math_calculus::gen_integrate_dense(id, tier, diff, tm, rng),
             65..=74 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, tm, rng),
             75..=84 => math_v07::gen_math_v07(id, tier, diff, tm, rng),
-            85..=92 => math_competition::gen_comp_deg4_sys2_ode2(id, tier, tm, rng),
+            85..=90 => math_competition::gen_comp_deg4_sys2_ode2(id, tier, tm, rng),
+            91..=93 => stem_expanded::gen_math_geometry_analytic(id, tier, tm, rng),
+            94..=96 => stem_expanded::gen_math_prob_stochastic(id, tier, tm, rng),
             _ => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, tm, rng),
         },
         Domain::Physics => match rng.next_u64() % 10 {
-            0..=4 => physics::gen_phys_modern_vec(id, tier, tm, rng),
-            5..=8 => physics::gen_phys_units_dense(id, tier, diff, tm, rng),
+            0..=3 => physics::gen_phys_modern_vec(id, tier, tm, rng),
+            4..=6 => physics::gen_phys_units_dense(id, tier, diff, tm, rng),
+            7..=8 => stem_expanded::gen_phys_rotational_maxwell(id, tier, tm, rng),
             _ => adversarial::gen_adv_tir_recovery(id, tier, rng),
         },
         Domain::Chemistry => match rng.next_u64() % 10 {
-            0..=4 => chemistry::gen_chem_balance_dense(id, tier, tm, rng),
-            _ => chemistry::gen_chem_advanced_v06(id, tier, tm, rng),
+            0..=3 => chemistry::gen_chem_balance_dense(id, tier, tm, rng),
+            4..=7 => chemistry::gen_chem_advanced_v06(id, tier, tm, rng),
+            _ => stem_expanded::gen_chem_organic_mechanisms(id, tier, tm, rng),
         },
         Domain::Mixed => match rng.next_u64() % 100 {
-            0..=9 => math_algebra::gen_partial_fractions(id, tier, tm, rng),
-            10..=19 => math_algebra::gen_linear_quadratic_cubic(id, tier, diff, tm, rng),
-            20..=27 => math_algebra::gen_complex_quadratic(id, tier, tm, rng),
-            28..=37 => math_calculus::gen_diff_dense(id, tier, diff, tm, rng),
-            38..=45 => math_calculus::gen_integrate_dense(id, tier, diff, tm, rng),
-            46..=51 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, tm, rng),
-            52..=59 => math_v07::gen_math_v07(id, tier, diff, tm, rng),
-            60..=66 => math_competition::gen_comp_deg4_sys2_ode2(id, tier, tm, rng),
-            67..=76 => physics::gen_phys_modern_vec(id, tier, tm, rng),
-            77..=83 => physics::gen_phys_units_dense(id, tier, diff, tm, rng),
-            84..=88 => chemistry::gen_chem_balance_dense(id, tier, tm, rng),
-            89..=95 => chemistry::gen_chem_advanced_v06(id, tier, tm, rng),
+            0..=8 => math_algebra::gen_partial_fractions(id, tier, tm, rng),
+            9..=17 => math_algebra::gen_linear_quadratic_cubic(id, tier, diff, tm, rng),
+            18..=24 => math_algebra::gen_complex_quadratic(id, tier, tm, rng),
+            25..=33 => math_calculus::gen_diff_dense(id, tier, diff, tm, rng),
+            34..=40 => math_calculus::gen_integrate_dense(id, tier, diff, tm, rng),
+            41..=46 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, tm, rng),
+            47..=53 => math_v07::gen_math_v07(id, tier, diff, tm, rng),
+            54..=59 => math_competition::gen_comp_deg4_sys2_ode2(id, tier, tm, rng),
+            60..=62 => stem_expanded::gen_math_geometry_analytic(id, tier, tm, rng),
+            63..=65 => stem_expanded::gen_math_prob_stochastic(id, tier, tm, rng),
+            66..=74 => physics::gen_phys_modern_vec(id, tier, tm, rng),
+            75..=80 => physics::gen_phys_units_dense(id, tier, diff, tm, rng),
+            81..=84 => stem_expanded::gen_phys_rotational_maxwell(id, tier, tm, rng),
+            85..=88 => chemistry::gen_chem_balance_dense(id, tier, tm, rng),
+            89..=93 => chemistry::gen_chem_advanced_v06(id, tier, tm, rng),
+            94..=96 => stem_expanded::gen_chem_organic_mechanisms(id, tier, tm, rng),
             _ => adversarial::gen_adv_tir_recovery(id, tier, rng),
         },
     }
@@ -283,33 +292,41 @@ pub fn generate_one_v2(
     } else {
         match domain {
             Domain::Math => match rng.next_u64() % 100 {
-                0..=23 => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng),
-                24..=47 => math_algebra::gen_math_algebra(id, tier, diff, trace_mode, rng),
-                48..=63 => math_calculus::gen_math_calculus(id, tier, diff, trace_mode, rng),
-                64..=73 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, trace_mode, rng),
-                74..=85 => math_competition::gen_math_competition(id, tier, diff, trace_mode, rng),
-                86..=94 => math_v07::gen_math_v07(id, tier, diff, trace_mode, rng),
+                0..=21 => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng),
+                22..=43 => math_algebra::gen_math_algebra(id, tier, diff, trace_mode, rng),
+                44..=58 => math_calculus::gen_math_calculus(id, tier, diff, trace_mode, rng),
+                59..=67 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, trace_mode, rng),
+                68..=78 => math_competition::gen_math_competition(id, tier, diff, trace_mode, rng),
+                79..=86 => math_v07::gen_math_v07(id, tier, diff, trace_mode, rng),
+                87..=90 => stem_expanded::gen_math_geometry_analytic(id, tier, trace_mode, rng),
+                91..=94 => stem_expanded::gen_math_prob_stochastic(id, tier, trace_mode, rng),
                 _ => adversarial::gen_adversarial(id, tier, diff, trace_mode, rng),
             },
             Domain::Physics => match rng.next_u64() % 100 {
-                0..=79 => physics::gen_physics(id, tier, diff, trace_mode, rng),
-                80..=89 => cross_domain::gen_cross_domain(id, tier, rng),
+                0..=69 => physics::gen_physics(id, tier, diff, trace_mode, rng),
+                70..=81 => stem_expanded::gen_phys_rotational_maxwell(id, tier, trace_mode, rng),
+                82..=90 => cross_domain::gen_cross_domain(id, tier, rng),
                 _ => adversarial::gen_adversarial(id, tier, diff, trace_mode, rng),
             },
             Domain::Chemistry => match rng.next_u64() % 100 {
-                0..=82 => chemistry::gen_chemistry(id, tier, diff, trace_mode, rng),
-                83..=91 => cross_domain::gen_cross_domain(id, tier, rng),
+                0..=71 => chemistry::gen_chemistry(id, tier, diff, trace_mode, rng),
+                72..=83 => stem_expanded::gen_chem_organic_mechanisms(id, tier, trace_mode, rng),
+                84..=91 => cross_domain::gen_cross_domain(id, tier, rng),
                 _ => adversarial::gen_adversarial(id, tier, diff, trace_mode, rng),
             },
             Domain::Mixed => match rng.next_u64() % 100 {
-                0..=13 => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng),
-                14..=27 => math_algebra::gen_math_algebra(id, tier, diff, trace_mode, rng),
-                28..=37 => math_calculus::gen_math_calculus(id, tier, diff, trace_mode, rng),
-                38..=47 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, trace_mode, rng),
-                48..=56 => math_competition::gen_math_competition(id, tier, diff, trace_mode, rng),
-                57..=63 => math_v07::gen_math_v07(id, tier, diff, trace_mode, rng),
-                64..=77 => physics::gen_physics(id, tier, diff, trace_mode, rng),
-                78..=89 => chemistry::gen_chemistry(id, tier, diff, trace_mode, rng),
+                0..=12 => math_equiv_arith::gen_math_equiv_arith(id, tier, diff, trace_mode, rng),
+                13..=25 => math_algebra::gen_math_algebra(id, tier, diff, trace_mode, rng),
+                26..=34 => math_calculus::gen_math_calculus(id, tier, diff, trace_mode, rng),
+                35..=43 => math_linalg_nt::gen_math_linalg_nt(id, tier, diff, trace_mode, rng),
+                44..=51 => math_competition::gen_math_competition(id, tier, diff, trace_mode, rng),
+                52..=57 => math_v07::gen_math_v07(id, tier, diff, trace_mode, rng),
+                58..=60 => stem_expanded::gen_math_geometry_analytic(id, tier, trace_mode, rng),
+                61..=63 => stem_expanded::gen_math_prob_stochastic(id, tier, trace_mode, rng),
+                64..=73 => physics::gen_physics(id, tier, diff, trace_mode, rng),
+                74..=77 => stem_expanded::gen_phys_rotational_maxwell(id, tier, trace_mode, rng),
+                78..=85 => chemistry::gen_chemistry(id, tier, diff, trace_mode, rng),
+                86..=89 => stem_expanded::gen_chem_organic_mechanisms(id, tier, trace_mode, rng),
                 90..=94 => cross_domain::gen_cross_domain(id, tier, rng),
                 _ => adversarial::gen_adversarial(id, tier, diff, trace_mode, rng),
             },
@@ -378,6 +395,18 @@ pub fn generate_for_tag_v2(
         }
         "combinatorics" | "stats" | "linreg" | "critical2d" | "radical" | "v07" => {
             math_v07::gen_math_v07(id, tier, diff, trace_mode, rng)
+        }
+        "geometry" | "shoelace" | "line_distance" | "solid_volume" => {
+            stem_expanded::gen_math_geometry_analytic(id, tier, trace_mode, rng)
+        }
+        "bayes" | "markov" | "stochastic" | "moments" => {
+            stem_expanded::gen_math_prob_stochastic(id, tier, trace_mode, rng)
+        }
+        "rotational" | "inertia" | "rolling" | "maxwell" | "faraday_emf" | "double_slit" => {
+            stem_expanded::gen_phys_rotational_maxwell(id, tier, trace_mode, rng)
+        }
+        "vsepr" | "organic_mech" | "colligative" | "nmr" | "spectroscopy" => {
+            stem_expanded::gen_chem_organic_mechanisms(id, tier, trace_mode, rng)
         }
         "cross_domain" => cross_domain::gen_cross_domain(id, tier, rng),
         "counterexample" | "unsolvable" | "backtrack" | "distractor" | "tir_error_recovery" => {
@@ -449,6 +478,20 @@ pub fn generate_for_family_exact(
         }
         "v07_stats_linreg" => math_v07::gen_v07_stats_linreg(id, tier, trace_mode, rng),
         "v07_limits_critical2d" => math_v07::gen_v07_limits_critical2d(id, tier, trace_mode, rng),
+
+        // Expanded STEM families (61 -> 65)
+        "math_geometry_analytic" => {
+            stem_expanded::gen_math_geometry_analytic(id, tier, trace_mode, rng)
+        }
+        "math_prob_stochastic" => {
+            stem_expanded::gen_math_prob_stochastic(id, tier, trace_mode, rng)
+        }
+        "phys_rotational_maxwell" => {
+            stem_expanded::gen_phys_rotational_maxwell(id, tier, trace_mode, rng)
+        }
+        "chem_organic_mechanisms" => {
+            stem_expanded::gen_chem_organic_mechanisms(id, tier, trace_mode, rng)
+        }
 
         // Exact physics families
         "phys_kinematics_energy" => physics::gen_phys_kinematics_energy(id, tier, rng),

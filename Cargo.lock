@@ -142,6 +142,7 @@ dependencies = [
  "qedx-phys",
  "qedx-units",
  "qedx-verify",
+ "qedx-wasm",
  "rayon",
  "zstd",
 ]

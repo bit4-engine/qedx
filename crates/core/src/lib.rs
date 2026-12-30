@@ -13,6 +13,7 @@ pub mod complex_analysis;
 pub mod constraint;
 pub mod error;
 pub mod float_math;
+pub mod geometry;
 pub mod groebner;
 pub mod identities;
 pub mod kernel;
@@ -31,6 +32,7 @@ pub mod simplify;
 pub mod solve;
 pub mod stats;
 pub mod step;
+pub mod stochastic;
 pub mod transforms;
 
 pub use abstract_alg::{FpPoly, JordanBlock, JordanResult, Permutation, jordan_normal_form, sylow_counts};
@@ -51,6 +53,10 @@ pub use combinatorics::{
 pub use complex_analysis::{PoleInfo, contour_integral_real_axis, laurent_series, residue_at_pole};
 pub use constraint::{Constraint, ConstraintSet};
 pub use error::{QedxError, QedxResult};
+pub use geometry::{
+    Point2Rat, Point3Rat, intersect_lines_2d, point_to_line_dist_sq_2d, point_to_plane_dist_sq_3d,
+    solid_volume_pi_coeff, triangle_area_2d,
+};
 pub use groebner::{MonomialOrder, MultiPoly, div_rem_multi, groebner_basis, ideal_membership_cert};
 pub use identities::simplify_identities;
 pub use kernel::verify_graph;
@@ -92,4 +98,7 @@ pub use stats::{
     normal_cdf, normal_pdf, quantile, std_dev, summarize, variance,
 };
 pub use step::{RuleId, Step, StepGraph, StepId, StepRelation, Verbosity};
+pub use stochastic::{
+    bayes_posterior, discrete_moments, markov_steady_state_2x2, uniform_moments,
+};
 pub use transforms::{inv_laplace_transform, laplace_transform, matrix_exp_2x2, solve_ode_system_2x2};

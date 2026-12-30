@@ -17,8 +17,8 @@ use crate::families::generate_for_family_exact;
 use crate::quota::prompt_fingerprint;
 use crate::rng::SplitMix64;
 
-/// Complete 61 active families spanning L0..L6 in the curriculum ladder.
-pub const ALL_ACTIVE_FAMILIES: [&str; 61] = [
+/// Complete 65 active families spanning L0..L6 in the curriculum ladder.
+pub const ALL_ACTIVE_FAMILIES: [&str; 65] = [
     "equiv_frac_decimal",
     "prime_cancel_ratio",
     "distributive_mental",
@@ -80,6 +80,10 @@ pub const ALL_ACTIVE_FAMILIES: [&str; 61] = [
     "grad_pure_math",
     "grad_phys_theoretical",
     "grad_chem_quantum",
+    "math_geometry_analytic",
+    "math_prob_stochastic",
+    "phys_rotational_maxwell",
+    "chem_organic_mechanisms",
 ];
 
 /// Progressive Stage 1A Pure-CoT curriculum buckets (25 / 25 / 20 / 15 / 15 split).
@@ -131,6 +135,8 @@ impl DidacticCategory {
                 "comp_telescoping_sum",
                 "comp_ineq_amgm_cs",
                 "nonlinear_elementary",
+                "math_geometry_analytic",
+                "math_prob_stochastic",
             ],
             Self::CalculusOdeGrad => &[
                 "limit_lhopital",
@@ -157,6 +163,7 @@ impl DidacticCategory {
                 "phys_fluids_em",
                 "phys_ode",
                 "phys_modern_vec",
+                "phys_rotational_maxwell",
             ],
             Self::ChemistryCross => &[
                 "chem_balance_dense",
@@ -168,12 +175,13 @@ impl DidacticCategory {
                 "adv_distractor",
                 "adv_unsolvable_mismatch",
                 "adv_backtrack",
+                "chem_organic_mechanisms",
             ],
         }
     }
 }
 
-/// Dedicated English-first textbook Concept Card for each of the 61 active families.
+/// Dedicated English-first textbook Concept Card for each of the 65 active families.
 pub fn concept_card_for_family(family: &str) -> &'static str {
     match family {
         "phys_kinematics_energy" => "Constant-acceleration kinematics (v = v0 + a*t, dx = v0*t + 0.5*a*t^2, v^2 = v0^2 + 2*a*dx) holds only for constant net acceleration along one axis. Work-energy theorem (W_net = F*dx = 0.5*m*(v^2 - v0^2)) relates force and displacement without intermediate time; Ohm's law + Joule heating gives I = V/R and P = V*I = V^2/R for linear ohmic resistors.",
@@ -237,6 +245,10 @@ pub fn concept_card_for_family(family: &str) -> &'static str {
         "adv_unsolvable_mismatch" => "Before manipulating numbers, verify dimensional compatibility and domain validity: mismatched units cannot be added directly, singular matrices lack unique inverses, and incompatible constraints admit NoSolution rather than forced algebra.",
         "adv_backtrack" => "Equations involving even radicals, denominators, or logarithms can generate spurious algebraic candidates when squaring or clearing denominators; substitute every candidate back into the unmodified original equation and reject extraneous roots.",
         "adv_tir_recovery" => "When a symbolic tool call hits a syntax or argument error, diagnose the exact CAS function signature (such as diff(expr, var), solve(eq, var), balance(rxn), or convert(val, from, to)) and issue a corrected single call without changing problem constants.",
+        "math_geometry_analytic" => "Analytic geometry computes triangle area via the shoelace determinant |x1*(y2-y3)+x2*(y3-y1)+x3*(y1-y2)|/2, exact squared point-to-line distance (a*x0+b*y0+c)^2/(a^2+b^2), line intersections via Cramer's determinant, and exact 3D volumes as rational multiples of pi.",
+        "math_prob_stochastic" => "Bayes' rule updates beliefs P(A|B) = P(A)*P(B|A)/P(B) over exact rational probabilities in [0,1]; irreducible 2-state Markov chains reach stationary balance pi_0*p01 = pi_1*p10 with pi_0+pi_1 = 1; variance obeys Var[X] = E[X^2] - E[X]^2.",
+        "phys_rotational_maxwell" => "Rigid-body rotation tracks I = k*m*R^2 (2/5 solid sphere, 1/2 solid cylinder, 1 thin hoop), rolling energy gives v^2 = 2*g*h/(1+k), angular momentum conserves I1*omega1 = I2*omega2, Maxwell-Faraday induction gives EMF = -N*dPhi_B/dt, and double-slit fringes space by lambda*L/d.",
+        "chem_organic_mechanisms" => "SN1/SN2/E1/E2 competition balances substrate hindrance, nucleophile/base strength, and aprotic vs protic solvent polarity; VSEPR maps steric number (bp+lp) to hybridization and 3D shape; colligative shifts obey Delta T = i*K*m; 1H NMR follows the n+1 Pascal splitting rule.",
         _ => "Work strictly in exact rationals/symbols without premature decimal rounding; preserve domain restrictions, conservation laws, and physical dimensions at every transition.",
     }
 }

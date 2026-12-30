@@ -1,9 +1,10 @@
 use qedx_core::{
-    BoundaryCond, Budget, ExactMatrix, ExprArena, MonomialOrder, MultiPoly, PdeKind, UniPoly,
-    asymptotic_inf, contour_integral_real_axis, curl, eval_expr_ball, groebner_basis,
-    inv_laplace_transform, jordan_normal_form, lagrange_multipliers_2d,
-    lagrange_multipliers_2d_exact, laplace_transform,
-    laplacian, matrix_exp_2x2, residue_at_pole, series_convergence, solve_pde_mode, sylow_counts,
+    BoundaryCond, Budget, ExactMatrix, ExprArena, MonomialOrder, MultiPoly, PdeKind, Point2Rat,
+    UniPoly, asymptotic_inf, bayes_posterior, contour_integral_real_axis, curl, eval_expr_ball,
+    groebner_basis, inv_laplace_transform, jordan_normal_form, lagrange_multipliers_2d,
+    lagrange_multipliers_2d_exact, laplace_transform, laplacian, markov_steady_state_2x2,
+    matrix_exp_2x2, point_to_line_dist_sq_2d, residue_at_pole, series_convergence, solve_pde_mode,
+    sylow_counts, triangle_area_2d,
 };
 use qedx_parse::{FormatKind, ParseMode, format_expr, parse_expr};
 use qedx_tcb::{
@@ -22,11 +23,15 @@ use crate::tir::{
 };
 
 #[cfg(feature = "chem")]
-use qedx_chem::{eyring_rate_ball, huckel_mo, point_group_reduce};
+use qedx_chem::{
+    classify_sub_elim, colligative_delta_t, eyring_rate_ball, huckel_mo, point_group_reduce,
+    vsepr_geometry,
+};
 #[cfg(feature = "phys")]
 use qedx_phys::{
-    canonical_partition_discrete, euler_lagrange, legendre_hamiltonian, matrix_commutator,
-    minkowski_dot, poisson_bracket,
+    RigidBodyShape, canonical_partition_discrete, double_slit_fringe_spacing, euler_lagrange,
+    faraday_emf, legendre_hamiltonian, matrix_commutator, minkowski_dot, moment_of_inertia,
+    poisson_bracket, rolling_incline_speed_sq,
 };
 
 pub(crate) fn try_exec_grad(
@@ -73,6 +78,24 @@ pub(crate) fn try_exec_grad(
         "point_group" => exec_point_group(inner, bindings, budget),
         #[cfg(feature = "chem")]
         "eyring" => exec_eyring(inner, bindings, budget),
+        "triangle_area" => exec_triangle_area(inner, bindings, budget),
+        "point_line_dist2" => exec_point_line_dist2(inner, bindings, budget),
+        "bayes" => exec_bayes(inner, bindings, budget),
+        "markov2" => exec_markov2(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "inertia" => exec_inertia(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "rolling_v2" => exec_rolling_v2(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "faraday_emf" => exec_faraday_emf(inner, bindings, budget),
+        #[cfg(feature = "phys")]
+        "double_slit" => exec_double_slit(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "vsepr" => exec_vsepr(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "mech_classify" => exec_mech_classify(inner, bindings, budget),
+        #[cfg(feature = "chem")]
+        "colligative_dt" => exec_colligative_dt(inner, bindings, budget),
         _ => return None,
     };
     Some(res)
@@ -856,6 +879,263 @@ fn exec_eyring(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget
     };
     match eyring_rate_ball(t_k, dg) {
         Ok(k) => ok_tag(&format!("{:.6} s^-1", k.mid)),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+fn exec_triangle_area(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 6 {
+        return err_tag(
+            "InvalidArgs",
+            "triangle_area expects triangle_area(x1, y1, x2, y2, x3, y3)",
+        );
+    }
+    let mut coords = Vec::with_capacity(6);
+    for a in &args {
+        match resolve_rat(a, bindings, budget) {
+            Ok(v) => coords.push(v),
+            Err(e) => return e,
+        }
+    }
+    let p1 = Point2Rat {
+        x: coords[0].clone(),
+        y: coords[1].clone(),
+    };
+    let p2 = Point2Rat {
+        x: coords[2].clone(),
+        y: coords[3].clone(),
+    };
+    let p3 = Point2Rat {
+        x: coords[4].clone(),
+        y: coords[5].clone(),
+    };
+    match triangle_area_2d(&p1, &p2, &p3, budget) {
+        Ok(area) => ok_tag(&area.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_point_line_dist2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 5 {
+        return err_tag(
+            "InvalidArgs",
+            "point_line_dist2 expects point_line_dist2(x0, y0, a, b, c)",
+        );
+    }
+    let mut vals = Vec::with_capacity(5);
+    for a in &args {
+        match resolve_rat(a, bindings, budget) {
+            Ok(v) => vals.push(v),
+            Err(e) => return e,
+        }
+    }
+    let p = Point2Rat {
+        x: vals[0].clone(),
+        y: vals[1].clone(),
+    };
+    match point_to_line_dist_sq_2d(&p, &vals[2], &vals[3], &vals[4], budget) {
+        Ok(d2) => ok_tag(&d2.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_bayes(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "bayes expects bayes(prior, likelihood, false_pos)");
+    }
+    let prior = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let lik = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let fp = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match bayes_posterior(&prior, &lik, &fp, budget) {
+        Ok(post) => ok_tag(&post.to_string()),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+fn exec_markov2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "markov2 expects markov2(p01, p10)");
+    }
+    let p01 = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let p10 = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match markov_steady_state_2x2(&p01, &p10, budget) {
+        Ok((pi0, pi1)) => ok_tag(&format!("[{pi0}, {pi1}]")),
+        Err(e) => err_from_qedx(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_inertia(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "inertia expects inertia(shape, m, r)");
+    }
+    let Some(shape) = RigidBodyShape::parse_shape(args[0]) else {
+        return err_tag("InvalidArgs", "unknown rigid body shape");
+    };
+    let m = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let r = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match moment_of_inertia(shape, &m, &r, budget) {
+        Ok(val) => ok_tag(&val.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_rolling_v2(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "rolling_v2 expects rolling_v2(shape, h, g)");
+    }
+    let Some(shape) = RigidBodyShape::parse_shape(args[0]) else {
+        return err_tag("InvalidArgs", "unknown rigid body shape");
+    };
+    let h = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let g = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match rolling_incline_speed_sq(shape, &h, &g, budget) {
+        Ok(val) => ok_tag(&val.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_faraday_emf(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "faraday_emf expects faraday_emf(n_turns, dflux_dt)");
+    }
+    let n = match resolve_i64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let dflux = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match faraday_emf(n, &dflux, budget) {
+        Ok(emf) => ok_tag(&emf.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "phys")]
+fn exec_double_slit(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "double_slit expects double_slit(lambda, L, d)");
+    }
+    let lambda = match resolve_rat(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let dist_l = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let sep_d = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match double_slit_fringe_spacing(&lambda, &dist_l, &sep_d, budget) {
+        Ok(dy) => ok_tag(&dy.to_string()),
+        Err(e) => err_from_phys(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_vsepr(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 2 {
+        return err_tag("InvalidArgs", "vsepr expects vsepr(bonding_pairs, lone_pairs)");
+    }
+    let bp = match resolve_u32(args[0], bindings, budget) {
+        Ok(v) if v <= 6 => v as u8,
+        Ok(_) => return err_tag("InvalidArgs", "bonding_pairs out of range"),
+        Err(e) => return e,
+    };
+    let lp = match resolve_u32(args[1], bindings, budget) {
+        Ok(v) if v <= 6 => v as u8,
+        Ok(_) => return err_tag("InvalidArgs", "lone_pairs out of range"),
+        Err(e) => return e,
+    };
+    match vsepr_geometry(bp, lp) {
+        Ok(v) => ok_tag(&format!(
+            "{}, {} ({})",
+            v.hybridization, v.molecular_geometry, v.ideal_angle
+        )),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_mech_classify(inner: &str, _bindings: &[(String, TirValue)], _budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag(
+            "InvalidArgs",
+            "mech_classify expects mech_classify(substrate, reagent, solvent)",
+        );
+    }
+    match classify_sub_elim(args[0], args[1], args[2]) {
+        Ok(out) => ok_tag(&format!(
+            "{} ({}; {})",
+            out.pathway, out.rate_law, out.stereochemistry
+        )),
+        Err(e) => err_from_chem(&e),
+    }
+}
+
+#[cfg(feature = "chem")]
+fn exec_colligative_dt(inner: &str, bindings: &[(String, TirValue)], budget: &mut Budget) -> String {
+    let args = split_top_args(inner);
+    if args.len() != 3 {
+        return err_tag("InvalidArgs", "colligative_dt expects colligative_dt(i, K, m)");
+    }
+    let i_val = match resolve_i64(args[0], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let k_val = match resolve_rat(args[1], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let m_val = match resolve_rat(args[2], bindings, budget) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match colligative_delta_t(i_val, &k_val, &m_val, budget) {
+        Ok(dt) => ok_tag(&dt.to_string()),
         Err(e) => err_from_chem(&e),
     }
 }

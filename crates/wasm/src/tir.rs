@@ -2099,6 +2099,17 @@ fn is_reserved_ident(s: &str) -> bool {
             | "huckel"
             | "point_group"
             | "eyring"
+            | "triangle_area"
+            | "point_line_dist2"
+            | "bayes"
+            | "markov2"
+            | "inertia"
+            | "rolling_v2"
+            | "faraday_emf"
+            | "double_slit"
+            | "vsepr"
+            | "mech_classify"
+            | "colligative_dt"
     )
 }
 
@@ -3361,6 +3372,17 @@ mod grad_tests {
             "huckel(cyclic, 6)",
             "point_group(C2v, 9, -1, 1, 3)",
             "eyring(298.15, 75.0)",
+            "triangle_area(0, 0, 4, 0, 1, 3)",
+            "point_line_dist2(1, 2, 3, 4, -1)",
+            "bayes(1/100, 9/10, 1/20)",
+            "markov2(1/4, 3/4)",
+            "inertia(solid_sphere, 5, 2)",
+            "rolling_v2(solid_sphere, 7, 10)",
+            "faraday_emf(50, 3)",
+            "double_slit(6, 2, 3)",
+            "vsepr(4, 2)",
+            "mech_classify(primary, strong_nu_weak_base, polar_aprotic)",
+            "colligative_dt(2, 2, 3)",
         ];
         for cmd in cases {
             let out = sess.exec(cmd);

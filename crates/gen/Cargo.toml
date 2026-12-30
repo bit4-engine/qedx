@@ -15,5 +15,8 @@ qedx-chem = { path = "../chem" }
 qedx-parse = { path = "../parse" }
 qedx-verify = { path = "../verify" }
 
+[dev-dependencies]
+qedx-wasm = { path = "../wasm" }
+
 [lints]
 workspace = true

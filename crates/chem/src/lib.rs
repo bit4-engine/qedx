@@ -15,6 +15,7 @@ pub mod balance;
 pub mod equilibrium;
 pub mod formula;
 pub mod grad;
+pub mod organic_mech;
 pub mod periodic;
 pub mod stoich;
 pub mod thermochem;
@@ -32,6 +33,10 @@ pub use formula::{ChemError, Species, molar_mass, parse_species};
 pub use grad::{
     H_PLANCK_JS, HuckelResult, K_BOLTZMANN_JK, eyring_rate_ball, huckel_mo, lindemann_k_uni,
     michaelis_menten_rate, point_group_reduce,
+};
+pub use organic_mech::{
+    MechOutcome, VseprResult, classify_sub_elim, colligative_delta_t, ir_band_group,
+    nmr_multiplicity, vsepr_geometry,
 };
 pub use periodic::{ELEMENTS, Element, element_by_symbol, element_by_z};
 pub use stoich::{AmountInput, StoichReport, solve_stoichiometry};
