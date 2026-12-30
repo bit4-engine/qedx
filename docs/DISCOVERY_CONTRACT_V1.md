@@ -69,4 +69,6 @@ Direct access to `_world`, `true_parameters`, or `ground_truth_expr` is impossib
 - **Procedural novelty curve (`1K → 10K → 100K`):** reported via `compute_novelty_curve`
 - **Independent reference verifier agreement:** `100%` agreement between `verifier.py` and `reference_verifier.py`
 - **Golden fixture pack:** `tests/fixtures/discovery_v1_golden.jsonl` (21 deterministic episodes with `PublicView` SHA-256 digests)
+- **Sanity harness note:** `ClosedLibrarySanityAgent` (aliased as `BayesianOptimalAgent` for backwards compatibility) is an **upper-bound closed-library verifier sanity harness**, NOT a cognitive discovery model. External agents should be benchmarked against `RandomDesignAgent`, `SpuriousTaylorAgent`, and `OverconfidentGuessAgent`.
+- **Separate ADMG/SCM Extension (`qedx.discovery.admg_scm`):** Exact McKay-style partition-refinement canonicalization for small ADMGs, WL-2 collision auditing, multi-node SCM interventional ACE behavioral signatures, 4 exact Causal Twin pairs, `Units x Domains x Observability` cross-context matrix, 3 orthogonal OOD axes, and 5D `1K -> 10K -> 100K` novelty curves.
 - **Audit CLI:** `scripts/discovery_benchmark.py --seed 2026 --strict`

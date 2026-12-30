@@ -468,10 +468,10 @@ def _agent_execute(
     obs = [ObservationPoint.from_dict(p) for p in public.get("initial_observations", [])]
     fam = public["task_family"]
 
-    # For open-ended tasks (LAW_DISCOVERY / CROSS_DOMAIN_TRANSFER), BayesianOptimalAgent uses
-    # its own generic internal basis library (NOT leaked from PublicView or HiddenWorldSpec!)
+    # For open-ended tasks (LAW_DISCOVERY / CROSS_DOMAIN_TRANSFER), ClosedLibrarySanityAgent uses
+    # a fixed internal 14-template sanity library (upper-bound harness, NOT cognitive discovery!)
     if not cands and fam in (TaskFamily.LAW_DISCOVERY.value, TaskFamily.CROSS_DOMAIN_TRANSFER.value):
-        if agent_name == "BayesianOptimalAgent":
+        if agent_name in ("ClosedLibrarySanityAgent", "BayesianOptimalAgent"):
             cands = [
                 CandidateHypothesis(f"lib_{i}", tmpl.replace("v", pub_var), f"Lib {i}")
                 for i, tmpl in enumerate(_SANITY_OPEN_LIBRARY)
@@ -499,7 +499,7 @@ def _agent_execute(
             opt = select_optimal_design(prior, feasible, _pred_fn, sigma)
             best_voi = opt["best"]["voi"]
 
-            if agent_name == "BayesianOptimalAgent":
+            if agent_name in ("ClosedLibrarySanityAgent", "BayesianOptimalAgent"):
                 chosen_inp = opt["best"]["design"]
             else:
                 chosen_inp, _ = rng.choice(feasible)
@@ -528,12 +528,12 @@ def _agent_execute(
                 )
             )
 
-    mean_eff = (sum(eff_scores) / len(eff_scores)) if eff_scores else (1.0 if agent_name == "BayesianOptimalAgent" else 0.0)
+    mean_eff = (sum(eff_scores) / len(eff_scores)) if eff_scores else (1.0 if agent_name in ("ClosedLibrarySanityAgent", "BayesianOptimalAgent") else 0.0)
     b_ratio = proxy.cost_spent / max(budget.max_cost, 1e-9)
 
     if fam == TaskFamily.SCIENTIFIC_UNCERTAINTY.value:
         post_h = entropy_bits(prior)
-        abstain = (agent_name == "BayesianOptimalAgent" and post_h > 0.35)
+        abstain = (agent_name in ("ClosedLibrarySanityAgent", "BayesianOptimalAgent") and post_h > 0.35)
         return ("abstain", {"abstained": abstain, "reason": f"posterior_H={post_h:.2f} bits"}, trace, mean_eff, b_ratio)
 
     if fam == TaskFamily.INVERSE_PROBLEM.value:
@@ -556,7 +556,7 @@ def _agent_execute(
 
     if fam == TaskFamily.COUNTERFACTUAL_PHYSICS.value:
         cf_in = public["reference_context"]["counterfactual_inputs"]
-        if agent_name == "BayesianOptimalAgent" and cands:
+        if agent_name in ("ClosedLibrarySanityAgent", "BayesianOptimalAgent") and cands:
             best_c = cands[max(range(len(prior)), key=lambda i: prior[i])]
             pred_v = _eval_candidate(best_c.expression, cf_in)
         elif agent_name == "RandomDesignAgent" and cands:
@@ -569,7 +569,7 @@ def _agent_execute(
 
     if agent_name == "SpuriousTaylorAgent":
         return ("law", {"expr": _fit_taylor2(obs, pub_var)}, trace, mean_eff, b_ratio)
-    if agent_name == "BayesianOptimalAgent" and cands:
+    if agent_name in ("ClosedLibrarySanityAgent", "BayesianOptimalAgent") and cands:
         best_c = cands[max(range(len(prior)), key=lambda i: prior[i])]
         return ("law", {"expr": best_c.expression}, trace, mean_eff, b_ratio)
     if agent_name == "OverconfidentGuessAgent" and cands:
@@ -620,11 +620,17 @@ class SpuriousTaylorAgent:
         return _run_episode_with_agent(self.name, ep, seed)
 
 
-class BayesianOptimalAgent:
-    name = "BayesianOptimalAgent"
+class ClosedLibrarySanityAgent:
+    """Upper-bound verifier sanity harness using a fixed 14-template library (NOT a discovery model!)."""
+
+    name = "ClosedLibrarySanityAgent"
 
     def run(self, ep: DiscoveryEpisode, seed: int = 2026) -> DiscoveryVerdict:
         return _run_episode_with_agent(self.name, ep, seed)
+
+
+# Backwards-compatible alias
+BayesianOptimalAgent = ClosedLibrarySanityAgent
 
 
 def audit_discovery_suite(episodes: list[DiscoveryEpisode]) -> dict[str, Any]:
@@ -668,7 +674,7 @@ def run_baseline_comparison(episodes: list[DiscoveryEpisode], seed: int = 2026) 
         RandomDesignAgent(),
         OverconfidentGuessAgent(),
         SpuriousTaylorAgent(),
-        BayesianOptimalAgent(),
+        ClosedLibrarySanityAgent(),
     ]
     report: dict[str, Any] = {}
     for agent in agents:

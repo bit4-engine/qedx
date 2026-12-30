@@ -97,7 +97,7 @@ def test_four_stage_verifier_separates_spurious_obs_eq_and_true() -> None:
 def test_baseline_agent_separation() -> None:
     eps = build_discovery_suite(seed=2026)
     comp = run_baseline_comparison(eps, seed=2026)
-    bayes = comp["BayesianOptimalAgent"]
+    bayes = comp["ClosedLibrarySanityAgent"]
     rand = comp["RandomDesignAgent"]
     overc = comp["OverconfidentGuessAgent"]
     spur = comp["SpuriousTaylorAgent"]

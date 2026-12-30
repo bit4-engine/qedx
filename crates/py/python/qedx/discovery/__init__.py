@@ -4,8 +4,22 @@ Provides a hard information firewall between `PublicView` (observations, dimensi
 and `HiddenWorldSpec` (ground-truth SCM, isomorphism class, causal DAG, EIG oracle).
 """
 
+from .admg_scm import (
+    AdmgScm,
+    AdmgSpec,
+    audit_wl_vs_exact_collisions,
+    build_causal_twin_pairs,
+    build_cross_context_matrix,
+    build_orthogonal_ood_axes,
+    canonicalize_admg_exact,
+    compute_5d_novelty_curve,
+    interventional_behavioral_signature,
+    verify_causal_twins,
+    wl2_hash_admg,
+)
 from .benchmark import (
     BayesianOptimalAgent,
+    ClosedLibrarySanityAgent,
     OverconfidentGuessAgent,
     RandomDesignAgent,
     SpuriousTaylorAgent,
@@ -63,8 +77,11 @@ from .worlds import (
 
 __all__ = [
     "ALL_WORLD_SPECS",
+    "AdmgScm",
+    "AdmgSpec",
     "BayesianOptimalAgent",
     "CandidateHypothesis",
+    "ClosedLibrarySanityAgent",
     "DimensionVec",
     "DiscoveryEpisode",
     "DiscoveryStatus",
@@ -86,8 +103,14 @@ __all__ = [
     "WorldSpec",
     "assert_no_leakage",
     "audit_discovery_suite",
+    "audit_wl_vs_exact_collisions",
+    "build_causal_twin_pairs",
+    "build_cross_context_matrix",
     "build_discovery_suite",
+    "build_orthogonal_ood_axes",
     "build_world_catalog",
+    "canonicalize_admg_exact",
+    "compute_5d_novelty_curve",
     "compute_novelty_curve",
     "continuous_eig_bits",
     "continuous_grid_posterior_update",
@@ -96,6 +119,7 @@ __all__ = [
     "discrete_posterior_update",
     "dp_optimal_sequential_eig",
     "entropy_bits",
+    "interventional_behavioral_signature",
     "make_opaque_episode_id",
     "measure_knapsack_trap_gap",
     "measure_myopic_vs_dp_gap",
@@ -106,7 +130,9 @@ __all__ = [
     "run_leakage_classifier_audit",
     "select_optimal_design",
     "verify_abstention",
+    "verify_causal_twins",
     "verify_counterfactual",
     "verify_inverse_params",
     "verify_law_proposal",
+    "wl2_hash_admg",
 ]

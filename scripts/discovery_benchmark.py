@@ -9,7 +9,11 @@ from pathlib import Path
 from qedx.discovery import (
     TaskFamily,
     audit_discovery_suite,
+    audit_wl_vs_exact_collisions,
+    build_cross_context_matrix,
     build_discovery_suite,
+    build_orthogonal_ood_axes,
+    compute_5d_novelty_curve,
     compute_novelty_curve,
     measure_knapsack_trap_gap,
     ref_verify_abstention,
@@ -17,6 +21,7 @@ from qedx.discovery import (
     run_baseline_comparison,
     run_leakage_classifier_audit,
     verify_abstention,
+    verify_causal_twins,
     verify_law_proposal,
 )
 
@@ -71,6 +76,11 @@ def main() -> int:
     novelty_curve = compute_novelty_curve((1_000, 10_000, 100_000), seed=args.seed)
     ref_xcheck = _cross_check_ref_verifier(episodes)
     baselines = run_baseline_comparison(episodes, seed=args.seed)
+    wl_audit = audit_wl_vs_exact_collisions(n_graphs=1000, seed=args.seed)
+    twins = verify_causal_twins(n_samples=8000, seed=args.seed)
+    cc_matrix = build_cross_context_matrix()
+    ood_axes = build_orthogonal_ood_axes()
+    curve_5d = compute_5d_novelty_curve((1_000, 10_000, 100_000), seed=args.seed)
 
     print("### `qedx.discovery` Contract v1 Suite Audit (`discovery_episode.v1`)")
     print()
@@ -133,6 +143,37 @@ def main() -> int:
             f"| {row['unique_ratio_pct']:.2f}% | {row['marginal_novelty_pct']:.2f}% |"
         )
     print()
+    print()
+    print("### ADMG / Multi-Node SCM Extension (Exact Canonicalization, Twins & 5D Curve)")
+    print()
+    print(
+        f"- **WL-2 vs Exact Canonicalization (`{wl_audit['n_graphs']}` graphs):** "
+        f"exact=`{wl_audit['exact_unique_classes']}`, wl2=`{wl_audit['wl2_unique_classes']}`, "
+        f"wl2_collisions=`{wl_audit['wl2_collision_buckets']}`, "
+        f"relabel_failures=`{wl_audit['relabeling_invariance_failures']}/{wl_audit['relabeling_invariance_checked']}`"
+    )
+    print(
+        f"- **Causal Twins (identical passive cov, distinct `do()`):** "
+        f"**`{twins['pairs_passed']}/{twins['pairs_total']}` passed**"
+    )
+    print(
+        f"- **Cross-Context Matrix (`Units x Domains x Observability`):** "
+        f"`{cc_matrix['total_context_cells']}` cells (`{cc_matrix['mechanisms']}` mechanisms x `{cc_matrix['unit_systems']}` units x `{cc_matrix['observability_regimes']}` obs)"
+    )
+    print(
+        f"- **3 Orthogonal OOD Axes:** `{ood_axes['orthogonal_cells']}` cells "
+        f"(disjoint: causal=`{ood_axes['axis_causal_disjoint']}`, mech=`{ood_axes['axis_mechanism_disjoint']}`, strat=`{ood_axes['axis_strategy_disjoint']}`)"
+    )
+    print()
+    print("| N Worlds | Unique AST | Unique Exact ADMG | Unique Mechanisms | Unique ACE Behaviors | Unique Strategies |")
+    print("| :---: | :---: | :---: | :---: | :---: | :---: |")
+    for row in curve_5d["curve"]:
+        print(
+            f"| {row['n_episodes']:,} | {row['unique_ast']:,} "
+            f"| {row['unique_admg_canonical']:,} | {row['unique_mechanisms']:,} "
+            f"| {row['unique_interventional_behaviors']:,} | {row['unique_strategies']:,} |"
+        )
+    print()
     print("### Sanity Baseline Comparison (Strictly `PublicView` + `PublicSimulatorProxy`)")
     print()
     print("| Agent | Score | OOD Score | EIG Efficiency | True Law | Spurious Caught | Correct Abstain | False Certainty |")
@@ -154,6 +195,13 @@ def main() -> int:
                 "myopic_vs_dp_gap": dp_gap,
                 "novelty_curve": novelty_curve,
                 "ref_verifier_crosscheck": ref_xcheck,
+                "admg_scm": {
+                    "wl_vs_exact": wl_audit,
+                    "causal_twins": twins,
+                    "cross_context": cc_matrix,
+                    "orthogonal_ood_axes": ood_axes,
+                    "novelty_curve_5d": curve_5d,
+                },
                 "baselines": baselines,
                 "sample_public_view": episodes[0].export_public_only(),
             },
@@ -164,7 +212,7 @@ def main() -> int:
     print(f"\nWrote JSON report to {args.report}")
 
     if args.strict:
-        bayes = baselines["BayesianOptimalAgent"]
+        bayes = baselines["ClosedLibrarySanityAgent"]
         rand = baselines["RandomDesignAgent"]
         overc = baselines["OverconfidentGuessAgent"]
         spurious = baselines["SpuriousTaylorAgent"]
@@ -175,8 +223,14 @@ def main() -> int:
             and suite_audit["ood_disjoint_verified"]
             and leak_audit["passed"]
             and ref_xcheck["mismatches"] == 0
+            and wl_audit["exact_invariance_ok"]
+            and twins["all_passed"]
+            and ood_axes["axis_causal_disjoint"]
+            and ood_axes["axis_mechanism_disjoint"]
+            and ood_axes["axis_strategy_disjoint"]
             and dp_gap["dp_bits"] > dp_gap["myopic_bits"]
             and novelty_curve["curve"][-1]["unique_composite_topologies"] > novelty_curve["curve"][0]["unique_composite_topologies"]
+            and curve_5d["curve"][-1]["unique_admg_canonical"] > 2_000
             and bayes["mean_discovery_score"] > rand["mean_discovery_score"]
             and bayes["mean_eig_efficiency"] > rand["mean_eig_efficiency"]
             and bayes["correct_abstentions"] == suite_audit["underdetermined_episodes"]
