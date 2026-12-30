@@ -2,6 +2,9 @@
 
 This handbook is written for the **Bit4** model-training and RLVR orchestration agent. It documents the exact CLI commands, Python C-ABI bindings, JSONL/streaming schemas, Process Reward Model (PRM) scoring rules, and closed-loop hard-example mining interfaces provided by `qedx v0.7.0`.
 
+> [!NOTE]
+> **Current Version Notice (`qedx v0.8.5`):** This handbook documents the baseline `v0.7.0` Bit4 training pipeline. `qedx` is now at **`v0.8.5`** with **76 active families (`L0..L6`)**, **134 TIR verbs**, 24-byte `WideBall` interval arithmetic, RDKit-aligned SMILES valence guards, the 5-oracle **`qedx.audit`** suite (`134/134` coverage, `35` permanent regressions), and the frozen agent-agnostic **`qedx.discovery`** (`discovery_episode.v1`) benchmark. See [`docs/CAPABILITIES.md`](CAPABILITIES.md) and [`docs/DISCOVERY_CONTRACT_V1.md`](DISCOVERY_CONTRACT_V1.md) for the current canonical specifications.
+
 > **What's New in `qedx v0.7.0` for Bit4**
 > - **StepGraph Cleanup (`4b7361b`, `a9808f5`):** Eliminated redundant AST micro-steps, fixed negative/reciprocal/nested fraction formatting, and expanded fast-skipped derivation steps for cleaner `DirectCoT` traces.
 > - **Phase 1–2 CAS Expansion (`2ffae50`, `f1bdf84`):** Added `n!`, `|x|`, `i^k`, `log10`/`log2`/`log(b,x)`, `sec`/`csc`/`cot`, `sinh`/`cosh`/`tanh`, `floor`/`ceil`/`round`/`sign`, `comb`/`perm`/`catalan`/`mod`, finite `sum`/`prod`; polynomial GCD cancellation (`UniPoly::gcd`), radical rationalization, `ln(a)-ln(b)` collapse, parametric/abs/two-radical `solve`, inverse-trig/hyperbolic/log `integrate`, and one-sided (`0+`/`0-`) & transcendental `limit`.

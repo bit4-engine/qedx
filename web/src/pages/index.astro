@@ -13,15 +13,15 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 const crates = [
   { name: 'qedx-tcb', path: 'crates/tcb', noStd: true, unsafeMode: 'forbid', role: 'Physically isolated, zero-dependency LCF certificate checker (PolyIdentity, SOS, Derivative/Antiderivative, IdealMembership, Eigenpair, ChainComplexExactness, LieJacobiCheck)' },
-  { name: 'qedx-core', path: 'crates/core', noStd: true, unsafeMode: 'forbid', role: 'SVO BigInt/BigRational, Ball64 interval arithmetic, arena AST, StepGraph, multivar/PDE/Laplace, Gröbner, tensor_gr, analysis_ito, qft_gr, research_chem' },
+  { name: 'qedx-core', path: 'crates/core', noStd: true, unsafeMode: 'forbid', role: 'SVO BigInt/BigRational, Ball64 & 24B WideBall + symbolic pre-pass, arena AST, StepGraph, multivar/PDE/Laplace, Gröbner, tensor_gr, analysis_ito, qft_gr, research_chem' },
   { name: 'qedx-units', path: 'crates/units', noStd: true, unsafeMode: 'forbid', role: '7D SI DimVec algebra, exact unit conversions, affine temperature scales (°C/°F/K)' },
-  { name: 'qedx-chem', path: 'crates/chem', noStd: true, unsafeMode: 'forbid', role: '118-element periodic table, RREF redox balancing, stoichiometry, pH/buffer/Ksp, Hess/Gibbs/Nernst' },
+  { name: 'qedx-chem', path: 'crates/chem', noStd: true, unsafeMode: 'forbid', role: '118-element periodic table, RREF redox balancing, stoichiometry, pH/buffer/Ksp, Hess/Gibbs/Nernst, MolGraph + RDKit-aligned check_atom_valence' },
   { name: 'qedx-phys', path: 'crates/phys', noStd: true, unsafeMode: 'forbid', role: 'CODATA constants, dimensional consistency proofs, Multi-Path FormulaGraph, RLC/RC/SHO ODEs' },
   { name: 'qedx-parse', path: 'crates/parse', noStd: true, unsafeMode: 'forbid', role: 'Strict & Lenient LaTeX/ASCII parser (\\boxed{}, \\frac, implicit mul) + Plain/LaTeX/JSON/ChatML formatters' },
   { name: 'qedx-verify', path: 'crates/verify', noStd: true, unsafeMode: 'forbid', role: 'Anti-reward-hacking equivalence (is_equiv_str) + TIR-native 3-axis PRM with STRICT_DOMAIN_VERBS off-task guard' },
   { name: 'qedx-gen', path: 'crates/gen', noStd: false, unsafeMode: 'forbid', role: 'Rayon parallel backward generator (76 active families L0..L6, seed + shard_id) with 0%-poisoned verification gate' },
   { name: 'qedx-wasm', path: 'crates/wasm', noStd: false, unsafeMode: 'allow (FFI)', role: `wasm-bindgen stateful <c>...</c> TIR sandbox + Workbench JSON API (${wasmGzKib} KiB gzipped)` },
-  { name: 'qedx-py', path: 'crates/py', noStd: false, unsafeMode: 'allow (FFI)', role: 'C-ABI + Python ctypes wrapper, RLVRCurriculumLoop, exam_v2 harness, and LeanVerifier Lean 4 RLVR bridge' },
+  { name: 'qedx-py', path: 'crates/py', noStd: false, unsafeMode: 'allow (FFI)', role: 'C-ABI + Python ctypes wrapper, RLVRCurriculumLoop, exam_v2, LeanVerifier, qedx.audit (5-oracle suite), and frozen qedx.discovery (v1 + ADMG/SCM)' },
   { name: 'qedx-cli', path: 'crates/cli', noStd: false, unsafeMode: 'forbid', role: 'Unified developer & batch CLI for evaluation, proof checking, semicolon-safe TIR sessions, and dataset export' },
 ];
 
@@ -159,7 +159,7 @@ const bibtex = `@software{bit4_qedx_2026,
             qedx-tcb
           </div>
           <div class="mt-1 text-xs text-[var(--ink-muted)]">
-            Zero-dependency LCF certificate checker + <code class="font-mono-code">Ball64</code> bounds
+            Zero-dependency LCF checker + <code class="font-mono-code">Ball64</code>/<code class="font-mono-code">WideBall</code>
           </div>
         </div>
       </div>
@@ -370,9 +370,9 @@ const bibtex = `@software{bit4_qedx_2026,
           </p>
         </div>
         <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-4 space-y-1.5">
-          <div class="font-semibold text-[var(--ink)]">2. Exact Rationals + <code class="font-mono-code">Ball64</code> Transcendental Bounds</div>
+          <div class="font-semibold text-[var(--ink)]">2. Exact Rationals + <code class="font-mono-code">Ball64</code> / <code class="font-mono-code">WideBall</code> Bounds</div>
           <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
-            Algebra, Gröbner bases, RREF redox balancing, SI units, Minkowski/Lorentz vectors, and point-group reductions use exact rationals. Transcendental STEM functions also expose rigorous outward-ULP <code class="font-mono-code">Ball64</code> (<code class="font-mono-code">mid &plusmn; rad</code>) enclosures inside ~{wasmGzKib} KiB gzipped WASM without MPFR/Arb bloat.
+            Algebra, Gröbner bases, RREF redox balancing, SI units, Minkowski/Lorentz vectors, and point-group reductions use exact rationals. Transcendental STEM functions expose outward-ULP <code class="font-mono-code">Ball64</code> and 24-byte <code class="font-mono-code">WideBall</code> (<code class="font-mono-code">mid &plusmn; rad &middot; 2^exp2</code>) enclosures with a Herbie-style symbolic pre-pass, Sterbenz exact zero, and full binary64 <code class="font-mono-code">exp</code>/<code class="font-mono-code">sqrt</code> inside {wasmGzKib} KiB gzipped WASM—audited against 100-digit <code class="font-mono-code">mpmath</code> (0 violations, max normal overestimation <code class="font-mono-code">1.509e-10</code>).
           </p>
         </div>
         <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-4 space-y-1.5">
@@ -480,6 +480,69 @@ const bibtex = `@software{bit4_qedx_2026,
           </div>
         </div>
       </div>
+
+      <!-- Independent Multi-Oracle Audit & Frozen Scientific Discovery (v0.8.5) -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-[var(--ink)]">5-Oracle Adversarial Audit (<code class="font-mono-code">qedx.audit</code>)</h3>
+            <span class="rounded bg-[var(--surface-muted)] border border-[var(--border-hair)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--emerald)]">134/134 TIR (100%)</span>
+          </div>
+          <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
+            Every live TIR verb is cross-checked against <code class="font-mono-code">python_fraction</code>, SymPy <code class="font-mono-code">1.14.0</code>, 100-digit <code class="font-mono-code">mpmath 1.3.0</code>, Z3 <code class="font-mono-code">5.5.0.0</code>, RDKit <code class="font-mono-code">2026.9.3</code>, and Lean&nbsp;4 <code class="font-mono-code">v4.37.1</code> with an agent-agnostic <code class="font-mono-code">scientific_episode.v1</code> taxonomy.
+          </p>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 font-mono-code text-xs">
+            <div class="rounded border border-[var(--border-hair)] bg-[var(--paper)] p-2.5">
+              <div class="text-[10px] uppercase text-[var(--ink-muted)]">Large Sweep</div>
+              <div class="font-semibold text-[var(--ink)] mt-0.5">293 structs</div>
+              <div class="text-[10px] text-[var(--ink-muted)]">N_inv=151 · N_val=457</div>
+            </div>
+            <div class="rounded border border-[var(--border-hair)] bg-[var(--paper)] p-2.5">
+              <div class="text-[10px] uppercase text-[var(--ink-muted)]">FA / FR</div>
+              <div class="font-semibold text-[var(--emerald)] mt-0.5">0 / 0</div>
+              <div class="text-[10px] text-[var(--ink-muted)]">CP95 FAR &le; 1.96%</div>
+            </div>
+            <div class="rounded border border-[var(--border-hair)] bg-[var(--paper)] p-2.5">
+              <div class="text-[10px] uppercase text-[var(--ink-muted)]">Canary Score</div>
+              <div class="font-semibold text-[var(--emerald)] mt-0.5">6/6 (100%)</div>
+              <div class="text-[10px] text-[var(--ink-muted)]">35/35 regressions</div>
+            </div>
+          </div>
+          <div class="text-[11px] font-mono-code text-[var(--ink-muted)]">
+            <code class="text-[var(--ink)]">Ball64</code>/<code class="text-[var(--ink)]">WideBall</code> 100d audit: 0 violations · max overest <code class="text-[var(--emerald)]">1.509e-10</code> · balanced negs (chem=34, phys=30)
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-[var(--ink)]">Frozen Scientific Discovery (<code class="font-mono-code">qedx.discovery</code>)</h3>
+            <span class="rounded bg-[var(--surface-muted)] border border-[var(--border-hair)] px-2 py-0.5 font-mono-code text-[11px] text-[var(--cobalt)]">discovery_episode.v1</span>
+          </div>
+          <p class="text-xs leading-relaxed text-[var(--ink-muted)]">
+            Agent-agnostic scientific discovery benchmark: QEDX owns worlds, costed <code class="font-mono-code">PublicSimulatorProxy</code> interventions, and 4-stage verification; hypothesis generation and cognition stay external.
+          </p>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 font-mono-code text-xs">
+            <div class="rounded border border-[var(--border-hair)] bg-[var(--paper)] p-2.5">
+              <div class="text-[10px] uppercase text-[var(--ink-muted)]">v1 Benchmark</div>
+              <div class="font-semibold text-[var(--ink)] mt-0.5">7 fam · 14 iso</div>
+              <div class="text-[10px] text-[var(--ink-muted)]">21/21 golden fixtures</div>
+            </div>
+            <div class="rounded border border-[var(--border-hair)] bg-[var(--paper)] p-2.5">
+              <div class="text-[10px] uppercase text-[var(--ink-muted)]">Leak Firewall</div>
+              <div class="font-semibold text-[var(--emerald)] mt-0.5">0 leaks</div>
+              <div class="text-[10px] text-[var(--ink-muted)]">MI=0.0 · DP gap 33.3%</div>
+            </div>
+            <div class="rounded border border-[var(--border-hair)] bg-[var(--paper)] p-2.5">
+              <div class="text-[10px] uppercase text-[var(--ink-muted)]">ADMG / Twins</div>
+              <div class="font-semibold text-[var(--cobalt)] mt-0.5">4/4 twins</div>
+              <div class="text-[10px] text-[var(--ink-muted)]">90 ctx · 8 OOD cells</div>
+            </div>
+          </div>
+          <div class="text-[11px] font-mono-code text-[var(--ink-muted)]">
+            100K 5D novelty: <code class="text-[var(--ink)]">15,181</code> AST &middot; <code class="text-[var(--ink)]">54,910</code> exact ADMGs &middot; <code class="text-[var(--ink)]">45,779</code> mech &middot; <code class="text-[var(--ink)]">41,821</code> 7-pt &middot; <code class="text-[var(--ink)]">3,093</code> strategies
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- Quickstart -->
@@ -499,7 +562,23 @@ const bibtex = `@software{bit4_qedx_2026,
     <section class="rounded-lg border border-[var(--border-hair)] bg-[var(--surface)] p-5 sm:p-6 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="font-serif-display text-lg font-medium text-[var(--ink)]">Citation (BibTeX)</h3>
-        <div class="flex gap-4 text-xs">
+        <div class="flex flex-wrap gap-4 text-xs">
+          <a
+            href="https://github.com/bit4-engine/qedx/blob/main/docs/CAPABILITIES.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-[var(--cobalt)] hover:underline"
+          >
+            docs/CAPABILITIES.md
+          </a>
+          <a
+            href="https://github.com/bit4-engine/qedx/blob/main/docs/DISCOVERY_CONTRACT_V1.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-[var(--cobalt)] hover:underline"
+          >
+            docs/DISCOVERY_CONTRACT_V1.md
+          </a>
           <a
             href="https://github.com/bit4-engine/qedx/blob/main/docs/ARCHITECTURE.md"
             target="_blank"

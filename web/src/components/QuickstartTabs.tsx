@@ -90,7 +90,11 @@ cargo run -p qedx-cli -- prove sos "x^4 - 2*x^2 + 2"
 cargo run -p qedx-cli -- balance "Cr2O7^2- + H^+ + Fe^2+ -> Cr^3+ + Fe^3+ + H2O"
 
 # Generate 10,000 deterministic, cross-checked ChatML synthetic samples
-cargo run -p qedx-cli -- gen --count 10000 --seed 2026 --domain mixed --format jsonl`,
+cargo run -p qedx-cli -- gen --count 10000 --seed 2026 --domain mixed --format jsonl
+
+# Run 5-oracle adversarial audit (134/134 TIR) & frozen discovery benchmark
+PYTHONPATH=crates/py/python python3 scripts/adversarial_oracle_suite.py --seed 2026 --scale large --strict
+PYTHONPATH=crates/py/python python3 scripts/discovery_benchmark.py --seed 2026 --strict`,
   },
 };
 
