@@ -104,6 +104,31 @@ const TIR_PRESETS: { category: string; label: string; cmd: string }[] = [
     label: 'Octahedral CFSE',
     cmd: 'cfse_oct(6, strong)',
   },
+  {
+    category: 'PhD/GR',
+    label: '2-Sphere Ricci R',
+    cmd: 'ricci_2d(4, 4*sin(theta)^2, theta, phi)',
+  },
+  {
+    category: 'PhD/SDE',
+    label: 'Ito Lemma (x²)',
+    cmd: 'ito_sde(x^2, mu, sigma, t, x)',
+  },
+  {
+    category: 'PhD/QFT',
+    label: 'Dirac 4-γ Trace',
+    cmd: 'dirac_tr4(0, 1, 0, 1)',
+  },
+  {
+    category: 'PhD/Organomet',
+    label: 'Ferrocene 18-e⁻',
+    cmd: 've_count(8, 0, 0, 0, 2)',
+  },
+  {
+    category: 'PhD/Pericyclic',
+    label: 'WH Electrocyclic',
+    cmd: 'wh_electro(6, thermal)',
+  },
 ];
 
 const STEPGRAPH_PRESETS = [
