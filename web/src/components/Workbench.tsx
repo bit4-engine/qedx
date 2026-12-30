@@ -74,6 +74,36 @@ const TIR_PRESETS: { category: string; label: string; cmd: string }[] = [
     label: 'Mismatch (m → s)',
     cmd: 'convert(10, m, s)',
   },
+  {
+    category: 'Geometry',
+    label: 'Triangle Area',
+    cmd: 'triangle_area(0, 0, 6, 0, 0, 8)',
+  },
+  {
+    category: 'Stochastic',
+    label: 'Bayes Posterior',
+    cmd: 'bayes(1/10, 9/10, 1/20)',
+  },
+  {
+    category: 'Rotation',
+    label: 'Solid Sphere I',
+    cmd: 'inertia(solid_sphere, 5, 2)',
+  },
+  {
+    category: 'Circuits',
+    label: '2-Loop Kirchhoff',
+    cmd: 'kirchhoff2(12, 6, 2, 3, 4)',
+  },
+  {
+    category: 'Chem/Inorg',
+    label: 'VSEPR Geometry',
+    cmd: 'vsepr(3, 1)',
+  },
+  {
+    category: 'Chem/Inorg',
+    label: 'Octahedral CFSE',
+    cmd: 'cfse_oct(6, strong)',
+  },
 ];
 
 const STEPGRAPH_PRESETS = [
