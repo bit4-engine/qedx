@@ -445,14 +445,23 @@ fn eval_wide_ball_rec(
             (e.mul(b.ln()?))?.exp()
         }
         ExprNode::Unary(op, inner) => {
-            // Herbie-style symbolic pre-pass for zero-loss compositions
+            // Herbie-style symbolic pre-pass for zero-loss compositions (preserving real domain checks!)
             match (op, arena.node(*inner)) {
                 (UnaryOp::Sqrt, ExprNode::Unary(UnaryOp::Exp, u)) => {
                     let uv = eval_wide_ball_rec(arena, *u, env, budget)?;
+                    let ub = uv.to_ball64()?;
+                    if !ub.mid.is_finite() || ub.mid.abs() > 1e12 {
+                        return Err(QedxError::DomainError("WideBall::exp argument out of range"));
+                    }
                     return uv.div(WideBall::from_f64(2.0)?)?.exp();
                 }
                 (UnaryOp::Ln, ExprNode::Unary(UnaryOp::Exp, u)) => {
-                    return eval_wide_ball_rec(arena, *u, env, budget);
+                    let uv = eval_wide_ball_rec(arena, *u, env, budget)?;
+                    let ub = uv.to_ball64()?;
+                    if !ub.mid.is_finite() || ub.mid.abs() > 1e12 {
+                        return Err(QedxError::DomainError("WideBall::exp argument out of range"));
+                    }
+                    return Ok(uv);
                 }
                 _ => {}
             }
@@ -601,5 +610,57 @@ mod tests {
         let ln_e = arena.unary(UnaryOp::Ln, e10k, &mut budget).unwrap();
         let ln_b = eval_expr_ball(&arena, ln_e, &[], &mut budget).unwrap();
         assert!(ln_b.contains(-10000.0), "ln_b={ln_b}");
+    }
+
+    #[test]
+    fn symbolic_rewrite_preserves_domain_and_principal_branch() {
+        let mut arena = ExprArena::new();
+        let mut budget = Budget::default_native();
+
+        // sqrt((-3)^2) == +3 (NOT -3)
+        let neg3 = arena.int(-3, &mut budget).unwrap();
+        let two = arena.int(2, &mut budget).unwrap();
+        let sq = arena.pow(neg3, two, &mut budget).unwrap();
+        let rt = arena.unary(UnaryOp::Sqrt, sq, &mut budget).unwrap();
+        let rb = eval_expr_ball(&arena, rt, &[], &mut budget).unwrap();
+        assert!(rb.contains(3.0) && !rb.contains(-3.0), "rb={rb}");
+
+        // ln((-3)^2) == ln(9), whereas 2*ln(-3) must error
+        let ln_sq = arena.unary(UnaryOp::Ln, sq, &mut budget).unwrap();
+        let lnb = eval_expr_ball(&arena, ln_sq, &[], &mut budget).unwrap();
+        assert!(lnb.contains(2.197_224_577_336_219_6), "lnb={lnb}");
+        let ln_neg = arena.unary(UnaryOp::Ln, neg3, &mut budget).unwrap();
+        assert!(eval_expr_ball(&arena, ln_neg, &[], &mut budget).is_err());
+
+        // (-8)^(1/3) must error in real Ball64 (principal branch is complex!)
+        let neg8 = arena.int(-8, &mut budget).unwrap();
+        let third = arena.rat(ExactRat::Small(1, 3), &mut budget).unwrap();
+        let cbrt_neg = arena.pow(neg8, third, &mut budget).unwrap();
+        assert!(eval_expr_ball(&arena, cbrt_neg, &[], &mut budget).is_err());
+
+        // ln(exp(sqrt(-1))) must NOT bypass inner domain check
+        let neg1 = arena.int(-1, &mut budget).unwrap();
+        let sqrt_n1 = arena.unary(UnaryOp::Sqrt, neg1, &mut budget).unwrap();
+        let exp_s = arena.unary(UnaryOp::Exp, sqrt_n1, &mut budget).unwrap();
+        let ln_exp_s = arena.unary(UnaryOp::Ln, exp_s, &mut budget).unwrap();
+        assert!(eval_expr_ball(&arena, ln_exp_s, &[], &mut budget).is_err());
+
+        // sqrt(exp(1/0)) must NOT bypass division-by-zero check
+        let one = arena.int(1, &mut budget).unwrap();
+        let zero = arena.int(0, &mut budget).unwrap();
+        let m1 = arena.int(-1, &mut budget).unwrap();
+        let inv0 = arena.pow(zero, m1, &mut budget).unwrap();
+        let div0 = arena.mul(alloc::vec![one, inv0], &mut budget).unwrap();
+        let exp_d = arena.unary(UnaryOp::Exp, div0, &mut budget).unwrap();
+        let sq_exp_d = arena.unary(UnaryOp::Sqrt, exp_d, &mut budget).unwrap();
+        assert!(eval_expr_ball(&arena, sq_exp_d, &[], &mut budget).is_err());
+
+        // ln(exp(3*i)) must NOT bypass complex-constant rejection
+        let three = arena.int(3, &mut budget).unwrap();
+        let imag_i = arena.sym_const(ConstKind::ImagI, &mut budget).unwrap();
+        let three_i = arena.mul(alloc::vec![three, imag_i], &mut budget).unwrap();
+        let exp_i = arena.unary(UnaryOp::Exp, three_i, &mut budget).unwrap();
+        let ln_exp_i = arena.unary(UnaryOp::Ln, exp_i, &mut budget).unwrap();
+        assert!(eval_expr_ball(&arena, ln_exp_i, &[], &mut budget).is_err());
     }
 }

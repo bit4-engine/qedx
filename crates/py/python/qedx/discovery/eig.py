@@ -165,3 +165,186 @@ def continuous_eig_bits(
 ) -> float:
     """EIG in bits over a discretized continuous parameter grid."""
     return discrete_eig_bits(grid_prior, grid_predictions, sigma, n_quad=n_quad)
+
+
+# ---------------------------------------------------------------------------
+# Non-Myopic Exact Sequential Dynamic Programming (Bellman Backward Induction)
+# ---------------------------------------------------------------------------
+
+
+def _belief_key(probs: list[float]) -> tuple[int, ...]:
+    return tuple(round(p * 1000.0) for p in probs)
+
+
+def dp_optimal_sequential_eig(
+    prior: list[float],
+    candidate_designs: list[tuple[dict[str, float], float]],
+    predict_fn: Callable[[dict[str, float]], list[float]],
+    sigma: float,
+    max_steps: int,
+    max_cost: float,
+    n_quad: int = 5,
+) -> dict[str, Any]:
+    """Exact Bellman backward induction over `(belief_state, remaining_steps, remaining_budget)`.
+
+    Computes the globally optimal non-myopic expected total information gain (in bits)
+    for small discrete design spaces and returns the optimal step-1 design.
+    """
+    s = max(sigma, 1e-12)
+    z_nodes = _std_normal_quadrature(n_quad)
+    w = 1.0 / len(z_nodes)
+    preds_cache = [predict_fn(inp) for inp, _ in candidate_designs]
+    costs = [float(c) for _, c in candidate_designs]
+    memo: dict[tuple[tuple[int, ...], int, int], tuple[float, int | None]] = {}
+
+    def _solve(belief: list[float], rem_steps: int, rem_cost: float) -> tuple[float, int | None]:
+        h_cur = entropy_bits(belief)
+        if rem_steps <= 0 or h_cur <= 1e-6:
+            return (0.0, None)
+        cost_key = round(rem_cost * 100.0)
+        key = (_belief_key(belief), rem_steps, cost_key)
+        if key in memo:
+            return memo[key]
+
+        best_val = 0.0
+        best_idx: int | None = None
+        for idx, cost in enumerate(costs):
+            if cost > rem_cost + 1e-9:
+                continue
+            preds = preds_cache[idx]
+            exp_total = 0.0
+            for p_h, mu_h in zip(belief, preds):
+                if p_h <= 1e-9:
+                    continue
+                inner = 0.0
+                for z in z_nodes:
+                    y = mu_h + s * z
+                    post = discrete_posterior_update(belief, preds, y, s)
+                    step_ig = max(0.0, h_cur - entropy_bits(post))
+                    future_ig, _ = _solve(post, rem_steps - 1, rem_cost - cost)
+                    inner += w * (step_ig + future_ig)
+                exp_total += p_h * inner
+            if exp_total > best_val + 1e-12:
+                best_val = exp_total
+                best_idx = idx
+        res = (best_val, best_idx)
+        memo[key] = res
+        return res
+
+    total_bits, first_idx = _solve(prior, max_steps, max_cost)
+    return {
+        "dp_total_eig_bits": round(total_bits, 6),
+        "best_first_idx": first_idx,
+        "best_first_design": candidate_designs[first_idx][0] if first_idx is not None else None,
+        "memo_states": len(memo),
+    }
+
+
+def myopic_sequential_eig(
+    prior: list[float],
+    candidate_designs: list[tuple[dict[str, float], float]],
+    predict_fn: Callable[[dict[str, float]], list[float]],
+    sigma: float,
+    max_steps: int,
+    max_cost: float,
+    n_quad: int = 5,
+) -> dict[str, Any]:
+    """Expected total information gain of greedy `EIG/cost` policy under the exact same tree."""
+    s = max(sigma, 1e-12)
+    z_nodes = _std_normal_quadrature(n_quad)
+    w = 1.0 / len(z_nodes)
+    preds_cache = [predict_fn(inp) for inp, _ in candidate_designs]
+    costs = [float(c) for _, c in candidate_designs]
+
+    def _rollout(belief: list[float], rem_steps: int, rem_cost: float) -> float:
+        h_cur = entropy_bits(belief)
+        if rem_steps <= 0 or h_cur <= 1e-6:
+            return 0.0
+        best_voi = -1.0
+        pick: int | None = None
+        for idx, cost in enumerate(costs):
+            if cost > rem_cost + 1e-9:
+                continue
+            eig1 = discrete_eig_bits(belief, preds_cache[idx], s, n_quad=n_quad)
+            voi = eig1 / max(cost, 1e-9)
+            if voi > best_voi + 1e-12:
+                best_voi = voi
+                pick = idx
+        if pick is None:
+            return 0.0
+        preds = preds_cache[pick]
+        cost = costs[pick]
+        exp_total = 0.0
+        for p_h, mu_h in zip(belief, preds):
+            if p_h <= 1e-9:
+                continue
+            inner = 0.0
+            for z in z_nodes:
+                y = mu_h + s * z
+                post = discrete_posterior_update(belief, preds, y, s)
+                step_ig = max(0.0, h_cur - entropy_bits(post))
+                inner += w * (step_ig + _rollout(post, rem_steps - 1, rem_cost - cost))
+            exp_total += p_h * inner
+        return exp_total
+
+    total_bits = _rollout(prior, max_steps, max_cost)
+    return {"myopic_total_eig_bits": round(total_bits, 6)}
+
+
+def measure_myopic_vs_dp_gap(
+    prior: list[float],
+    candidate_designs: list[tuple[dict[str, float], float]],
+    predict_fn: Callable[[dict[str, float]], list[float]],
+    sigma: float,
+    max_steps: int,
+    max_cost: float,
+    n_quad: int = 5,
+) -> dict[str, Any]:
+    """Compare greedy myopic `EIG/cost` against globally optimal non-myopic DP."""
+    dp = dp_optimal_sequential_eig(prior, candidate_designs, predict_fn, sigma, max_steps, max_cost, n_quad=n_quad)
+    my = myopic_sequential_eig(prior, candidate_designs, predict_fn, sigma, max_steps, max_cost, n_quad=n_quad)
+    gap = max(0.0, dp["dp_total_eig_bits"] - my["myopic_total_eig_bits"])
+    gap_pct = (gap / dp["dp_total_eig_bits"] * 100.0) if dp["dp_total_eig_bits"] > 1e-9 else 0.0
+    return {
+        "myopic_bits": my["myopic_total_eig_bits"],
+        "dp_bits": dp["dp_total_eig_bits"],
+        "gap_bits": round(gap, 6),
+        "gap_pct": round(gap_pct, 2),
+        "dp_memo_states": dp["memo_states"],
+        "dp_best_first": dp["best_first_design"],
+    }
+
+
+def measure_knapsack_trap_gap() -> dict[str, Any]:
+    """Canonical 2-step budget-knapsack benchmark where myopic `EIG/cost` is strictly suboptimal.
+
+    Budget = 3.0, max_steps = 2, 4 uniform hypotheses:
+      - `d_greedy`: cost 1.6 -> splits `{0,1}` vs `{2,3}` (EIG = 1.0 bit, VoI = 0.625, leaves 1.4!)
+      - `d_pair_a`: cost 1.5 -> splits `{0}` vs `{1,2,3}` (EIG = 0.811 bit, VoI = 0.541)
+      - `d_pair_b`: cost 1.5 -> splits `{1}` vs `{0,2,3}` (EIG = 0.811 bit, VoI = 0.541)
+      - `d_pair_c`: cost 1.5 -> splits `{2}` vs `{0,1,3}` (EIG = 0.811 bit, VoI = 0.541)
+    Myopic picks `d_greedy` (1.0 bit, cannot afford any 2nd step -> 1.00 bit total).
+    Non-myopic DP picks `d_pair_a` then adapts to `{d_pair_b}` -> **1.50 bits total (33.3% gap!)**.
+    """
+    prior = [0.25, 0.25, 0.25, 0.25]
+    designs = [
+        ({"probe": 0.0}, 1.6),  # greedy trap: 0,1 vs 2,3
+        ({"probe": 1.0}, 1.5),  # isolates h0
+        ({"probe": 2.0}, 1.5),  # isolates h1
+        ({"probe": 3.0}, 1.5),  # isolates h2
+    ]
+    table = {
+        0.0: [0.0, 0.0, 10.0, 10.0],
+        1.0: [10.0, 0.0, 0.0, 0.0],
+        2.0: [0.0, 10.0, 0.0, 0.0],
+        3.0: [0.0, 0.0, 10.0, 0.0],
+    }
+    return measure_myopic_vs_dp_gap(
+        prior,
+        designs,
+        lambda inp: table[inp["probe"]],
+        sigma=0.25,
+        max_steps=2,
+        max_cost=3.0,
+        n_quad=5,
+    )

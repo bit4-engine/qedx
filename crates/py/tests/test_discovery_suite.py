@@ -72,7 +72,12 @@ def test_eig_prefers_informative_design() -> None:
 
 def test_four_stage_verifier_separates_spurious_obs_eq_and_true() -> None:
     eps = build_discovery_suite(seed=2026)
-    rc_ep = next(ep for ep in eps if ep.public_view.episode_id == "disc_law_000_rc_decay")
+    rc_ep = next(
+        ep
+        for ep in eps
+        if ep.hidden_world.world_id == "rc_decay"
+        and ep.public_view.task_family == TaskFamily.LAW_DISCOVERY.value
+    )
     v_true = verify_law_proposal(rc_ep, "5*exp(-t/2)")
     assert v_true.final_status == DiscoveryStatus.TRUE_LAW_DISCOVERED.value, v_true
     assert v_true.symbolic_equiv is True

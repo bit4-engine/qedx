@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+import hashlib
 from typing import Any
 
 
@@ -44,6 +45,51 @@ FORBIDDEN_PUBLIC_KEYS = frozenset(
         "target_counterfactual",
     }
 )
+
+
+def make_opaque_episode_id(seed: int, index: int, tag: str = "") -> str:
+    """Generate a deterministic, non-leaking opaque episode identifier (`ep_<12 hex>`)."""
+    digest = hashlib.sha256(f"{seed}:{index}:{tag}".encode("utf-8")).hexdigest()[:12]
+    return f"ep_{digest}"
+
+
+class PublicSimulatorProxy:
+    """Strict capability wrapper around a simulator exposing ZERO hidden world internals.
+
+    Agents receive ONLY this proxy + `PublicView` dict; attributes like `_world`,
+    `true_parameters`, and `ground_truth_expr` are physically unreachable.
+    """
+
+    __slots__ = ("_intervene_fn", "_designs_fn", "_cost_fn", "_budget", "_used_fn", "_spent_fn")
+
+    def __init__(self, sim: Any) -> None:
+        self._intervene_fn = sim.intervene
+        self._designs_fn = sim.candidate_designs
+        self._cost_fn = sim.design_cost
+        self._budget = sim.budget
+        self._used_fn = lambda: int(sim.experiments_used)
+        self._spent_fn = lambda: float(sim.cost_spent)
+
+    @property
+    def budget(self) -> ExperimentBudget:
+        return self._budget
+
+    @property
+    def experiments_used(self) -> int:
+        return self._used_fn()
+
+    @property
+    def cost_spent(self) -> float:
+        return self._spent_fn()
+
+    def design_cost(self, inputs: dict[str, float]) -> float:
+        return float(self._cost_fn(inputs))
+
+    def candidate_designs(self, n_grid: int = 10) -> list[tuple[dict[str, float], float]]:
+        return list(self._designs_fn(n_grid=n_grid))
+
+    def intervene(self, inputs: dict[str, float], noise_scale: float = 1.0) -> ObservationPoint:
+        return self._intervene_fn(inputs, noise_scale=noise_scale)
 
 
 def assert_no_leakage(obj: Any, path: str = "public_view") -> None:

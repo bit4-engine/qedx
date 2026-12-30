@@ -1,4 +1,4 @@
-"""CLI runner for qedx's MAYA-independent Scientific Discovery Benchmark (`discovery_episode.v1`)."""
+"""CLI runner for qedx's frozen Scientific Discovery Contract v1 (`discovery_episode.v1`)."""
 
 from __future__ import annotations
 
@@ -6,11 +6,55 @@ import argparse
 import json
 from pathlib import Path
 
-from qedx.discovery import audit_discovery_suite, build_discovery_suite, run_baseline_comparison
+from qedx.discovery import (
+    TaskFamily,
+    audit_discovery_suite,
+    build_discovery_suite,
+    compute_novelty_curve,
+    measure_knapsack_trap_gap,
+    ref_verify_abstention,
+    ref_verify_law_proposal,
+    run_baseline_comparison,
+    run_leakage_classifier_audit,
+    verify_abstention,
+    verify_law_proposal,
+)
+
+
+def _cross_check_ref_verifier(episodes: list) -> dict[str, int]:
+    checked = 0
+    mismatches = 0
+    for ep in episodes:
+        d = ep.to_dict()
+        if ep.public_view.task_family == TaskFamily.SCIENTIFIC_UNCERTAINTY.value:
+            for ab in (True, False):
+                s1 = verify_abstention(ep, ab).final_status
+                s2 = ref_verify_abstention(d, ab)
+                checked += 1
+                if s1 != s2:
+                    mismatches += 1
+        elif ep.public_view.task_family in (
+            TaskFamily.LAW_DISCOVERY.value,
+            TaskFamily.HYPOTHESIS_ELIMINATION.value,
+        ):
+            gt = ep.hidden_world.ground_truth_expr
+            s1 = verify_law_proposal(ep, gt).final_status
+            s2 = ref_verify_law_proposal(d, gt)
+            checked += 1
+            if s1 != s2:
+                mismatches += 1
+            if ep.public_view.candidate_hypotheses:
+                alt = ep.public_view.candidate_hypotheses[0].expression
+                a1 = verify_law_proposal(ep, alt).final_status
+                a2 = ref_verify_law_proposal(d, alt)
+                checked += 1
+                if a1 != a2:
+                    mismatches += 1
+    return {"checked": checked, "mismatches": mismatches}
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run qedx Scientific Discovery Benchmark v1")
+    parser = argparse.ArgumentParser(description="Run qedx Scientific Discovery Contract v1 Benchmark")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument(
         "--report",
@@ -22,11 +66,15 @@ def main() -> int:
 
     episodes = build_discovery_suite(seed=args.seed)
     suite_audit = audit_discovery_suite(episodes)
+    leak_audit = run_leakage_classifier_audit(episodes, seed=args.seed)
+    dp_gap = measure_knapsack_trap_gap()
+    novelty_curve = compute_novelty_curve((1_000, 10_000, 100_000), seed=args.seed)
+    ref_xcheck = _cross_check_ref_verifier(episodes)
     baselines = run_baseline_comparison(episodes, seed=args.seed)
 
-    print("### `qedx.discovery` Suite Audit (`discovery_episode.v1`)")
+    print("### `qedx.discovery` Contract v1 Suite Audit (`discovery_episode.v1`)")
     print()
-    print(f"- **Total episodes:** {suite_audit['total_episodes']}")
+    print(f"- **Total episodes:** {suite_audit['total_episodes']} (open-ended: {suite_audit['open_ended_episodes']})")
     print(f"- **Information firewall leaks:** **{suite_audit['firewall_leaks']}**")
     print(f"- **Task families covered:** **{suite_audit['families_covered']} / 7**")
     print(f"- **Isomorphism classes covered:** **{suite_audit['isomorphism_classes_covered']} / 14**")
@@ -42,8 +90,50 @@ def main() -> int:
         f"- **Anonymized (`LSR-Transform`) / Underdetermined:** "
         f"{suite_audit['anonymized_episodes']} / {suite_audit['underdetermined_episodes']}"
     )
+    print(
+        f"- **Independent reference verifier cross-check:** "
+        f"{ref_xcheck['checked']} checks, **{ref_xcheck['mismatches']} mismatches**"
+    )
     print()
-    print("### Baseline Agent Comparison (Strictly `PublicView`-Only)")
+    print("### Empirical Metadata Leakage Classifier")
+    print()
+    ca = leak_audit["candidate_idx_audit"]
+    aa = leak_audit["anonymized_metadata_audit"]
+    cn = leak_audit["canary_leak_detector"]
+    print(
+        f"- **Candidate-index shortcut:** CV acc=`{ca['cv_accuracy']:.3f}` (chance=`{ca['chance_baseline']:.3f}`), "
+        f"`cid_MI={ca['candidate_id_mi_bits']:.4f} bits`, `cdesc_MI={ca['candidate_desc_mi_bits']:.4f} bits`"
+    )
+    print(
+        f"- **Anonymized metadata -> isomorphism:** CV acc=`{aa['cv_accuracy']:.3f}` "
+        f"(chance=`{aa['chance_baseline']:.3f}`), `eid_MI={aa['episode_id_prefix_mi_bits']:.4f} bits`"
+    )
+    print(
+        f"- **Deliberate leak canary:** CV acc=`{cn['injected_leak_cv_accuracy']:.3f}` "
+        f"(detected=`{cn['canary_detected']}`) | **Audit passed=`{leak_audit['passed']}`**"
+    )
+    print()
+    print("### Non-Myopic Exact DP vs Greedy `EIG/cost` (2-Step Knapsack Trap)")
+    print()
+    print(
+        f"- **Myopic `EIG/cost`:** `{dp_gap['myopic_bits']:.4f}` bits | "
+        f"**Exact DP:** `{dp_gap['dp_bits']:.4f}` bits | "
+        f"**Gap:** **`{dp_gap['gap_bits']:.4f}` bits (`{dp_gap['gap_pct']:.1f}%`)** "
+        f"({dp_gap['dp_memo_states']} memoized belief states)"
+    )
+    print()
+    print("### Procedural Structural Novelty Curve (`1K -> 10K -> 100K`)")
+    print()
+    print("| N Episodes | Unique AST | Unique DAG | Unique Composite | Unique Ratio | Marginal Novelty |")
+    print("| :---: | :---: | :---: | :---: | :---: | :---: |")
+    for row in novelty_curve["curve"]:
+        print(
+            f"| {row['n_episodes']:,} | {row['unique_ast_signatures']:,} "
+            f"| {row['unique_causal_dags']:,} | {row['unique_composite_topologies']:,} "
+            f"| {row['unique_ratio_pct']:.2f}% | {row['marginal_novelty_pct']:.2f}% |"
+        )
+    print()
+    print("### Sanity Baseline Comparison (Strictly `PublicView` + `PublicSimulatorProxy`)")
     print()
     print("| Agent | Score | OOD Score | EIG Efficiency | True Law | Spurious Caught | Correct Abstain | False Certainty |")
     print("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
@@ -60,6 +150,10 @@ def main() -> int:
             {
                 "seed": args.seed,
                 "suite_audit": suite_audit,
+                "leakage_audit": leak_audit,
+                "myopic_vs_dp_gap": dp_gap,
+                "novelty_curve": novelty_curve,
+                "ref_verifier_crosscheck": ref_xcheck,
                 "baselines": baselines,
                 "sample_public_view": episodes[0].export_public_only(),
             },
@@ -79,6 +173,10 @@ def main() -> int:
             and suite_audit["families_covered"] == 7
             and suite_audit["isomorphism_classes_covered"] == 14
             and suite_audit["ood_disjoint_verified"]
+            and leak_audit["passed"]
+            and ref_xcheck["mismatches"] == 0
+            and dp_gap["dp_bits"] > dp_gap["myopic_bits"]
+            and novelty_curve["curve"][-1]["unique_composite_topologies"] > novelty_curve["curve"][0]["unique_composite_topologies"]
             and bayes["mean_discovery_score"] > rand["mean_discovery_score"]
             and bayes["mean_eig_efficiency"] > rand["mean_eig_efficiency"]
             and bayes["correct_abstentions"] == suite_audit["underdetermined_episodes"]

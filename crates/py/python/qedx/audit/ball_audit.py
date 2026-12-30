@@ -161,6 +161,8 @@ def run_ball64_mpmath_audit() -> tuple[list[ScientificEpisode], dict[str, Any]]:
             ("(1 + 10^(-12))^2 - 1 - 2*10^(-12)", lambda: mpmath.power(10, -24), False, False),
             ("exp(ln(10^(-250)))", lambda: mpmath.power(10, -250), True, False),
             ("sqrt(10^(-300))^2", lambda: mpmath.power(10, -300), True, False),
+            ("sqrt((-3)^2)", lambda: mpmath.mpf(3), True, False),
+            ("ln((-3)^2)", lambda: mpmath.log(9), True, False),
         ]
         for expr, fn, non_canc, is_sub in chain_specs:
             valid_cases.append((expr, fn, "chained_ops", non_canc, is_sub, True))
@@ -266,6 +268,11 @@ def run_ball64_mpmath_audit() -> tuple[list[ScientificEpisode], dict[str, Any]]:
             ("ln(-1)", "log_negative", "ln(-1) complex"),
             ("tan(pi/2)", "tan_pole", "tan(pi/2) pole"),
             ("1 / (sin(0))", "div_zero", "division by zero ball"),
+            ("(-8)^(1/3)", "complex_branch_cut", "principal cube root of negative is complex"),
+            ("2*ln(-3)", "log_negative_branch", "2*ln(-3) undefined in real Ball64"),
+            ("ln(exp(sqrt(-1)))", "rewrite_domain_guard", "symbolic rewrite must not bypass sqrt(-1)"),
+            ("sqrt(exp(1/0))", "rewrite_div0_guard", "symbolic rewrite must not bypass 1/0"),
+            ("ln(exp(3*i))", "rewrite_complex_guard", "symbolic rewrite must not bypass complex i"),
         ]
         for j, (expr, regime, reason) in enumerate(invalid_cases):
             overflow_underflow_checked += 1 if regime == "exp_overflow" else 0

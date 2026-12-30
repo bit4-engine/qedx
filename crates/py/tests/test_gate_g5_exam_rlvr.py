@@ -92,7 +92,9 @@ def test_exam_v2_evaluator_oracle_and_adversarial_detection() -> None:
         assert cli_rep["nontir_pass1"] == 1.0 and cli_rep["tir_pass1"] == 1.0 and cli_rep["multiturn_pass1"] == 1.0
 
         print(
-            f"EXAM_V2_OK oracle=(1.0,1.0,1.0) forged_tir=0.0 leak_rate={leak_rep['socratic_leak_rate']}"
+            f"EXAM_V2_OK oracle=(1.0,1.0,1.0) "
+            f"oracle_socratic_leak={oracle_rep['socratic_leak_rate']} "
+            f"forged_tir=0.0 injected_leak_recall={leak_rep['socratic_leak_rate']}"
         )
 
 

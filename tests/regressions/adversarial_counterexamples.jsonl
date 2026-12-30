@@ -31,3 +31,5 @@
 {"id":"reg_smiles_pf6_anion","kind":"tir_contains","cmd":"smiles(F[P-](F)(F)(F)(F)F)","must_contain":"F6P^-","note":"Valid octahedral PF6- anion accepted"}
 {"id":"reg_smiles_perchlorate_neutral_cl","kind":"tir_contains","cmd":"smiles(O=Cl(=O)(=O)[O-])","must_contain":"ClO4^-","note":"RDKit-aligned odd halogen valence accepts ClO4-"}
 {"id":"reg_smiles_divalent_cl_reject","kind":"tir_err","cmd":"smiles(CClC)","note":"Neutral divalent Cl rejected by odd halogen valence rule"}
+{"id":"reg_ball64_sqrt_neg3_sq","kind":"ball_enclose","expr":"sqrt((-3)^2)","expected":3.0,"max_rel_rad":1e-9,"note":"Principal real branch sqrt((-3)^2) == +3"}
+{"id":"reg_ball64_ln_neg3_sq","kind":"ball_enclose","expr":"ln((-3)^2)","expected":2.1972245773362196,"max_rel_rad":1e-9,"note":"ln((-3)^2) == ln(9) valid while 2*ln(-3) errors"}
